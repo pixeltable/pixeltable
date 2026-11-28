@@ -158,8 +158,18 @@ def _to_record_batch(
                     f'schema_overrides type {field.type} does not fit the data for column {field.name!r}: {e}',
                 ) from e
         elif isinstance(field.type, pa.FixedShapeTensorType):
-            stacked_arr = np.stack(column_vals[field.name])
-            pa_arrays.append(pa.FixedShapeTensorArray.from_numpy_ndarray(stacked_arr))
+            values = column_vals[field.name]
+            if any(value is None for value in values):
+                if int(pa.__version__.split('.')[0]) < 26:
+                    raise excs.RequestError(
+                        excs.ErrorCode.UNSUPPORTED_OPERATION,
+                        f'Cannot export fixed-shape array column {field.name!r} with null values using '
+                        f'PyArrow {pa.__version__}; upgrade to PyArrow 26 or later, or filter out null rows.',
+                    )
+                pa_arrays.append(pa.array(values, type=field.type))
+            else:
+                stacked_arr = np.stack(values)
+                pa_arrays.append(pa.FixedShapeTensorArray.from_numpy_ndarray(stacked_arr))
         elif pxt_type.is_array_type() and isinstance(field.type, pa.ListType):
             # convert ragged arrays to nested lists
             list_col_vals = [val.tolist() if val is not None else None for val in column_vals[field.name]]

@@ -578,6 +578,26 @@ class TestParquet:
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
 
+    def test_export_null_fixed_shape_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        skip_test_if_not_installed('pyarrow')
+        import pyarrow as pa
+        from pyarrow import parquet
+
+        t = pxt.create_table(p('test_null_array'), {'idx': pxt.Int | None, 'a1': pxt.Array[(2, 2), np.int64] | None})
+        rows = [{'idx': 0, 'a1': np.ones((2, 2), dtype=np.int64)}, {'idx': 1, 'a1': None}]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+
+        export_path = tmp_path / 'export.pq'
+        if int(pa.__version__.split('.')[0]) < 26:
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='PyArrow 26'):
+                pxt.io.export_parquet(t.order_by(t.idx), export_path)
+            return
+
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        exported = parquet.read_table(str(export_path))
+        assert exported.column('a1').to_pylist() == [[1, 1, 1, 1], None]
+
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('test_array1'), {'idx': pxt.Int | None, 'a1': pxt.Array[(None, None), np.int64] | None})

@@ -39,7 +39,7 @@ def export_parquet(
     - Image: binary (when `inline_images=True`)
     - Audio, Video, Document: string (file paths)
     - Array (requires shape to be known):
-        - fixed_shape_tensor for fixed-shape arrays
+        - fixed_shape_tensor for fixed-shape arrays (null elements require PyArrow 26 or later)
         - list for ragged arrays (one or more dimensions are None)
     - Json: struct
 
