@@ -1898,7 +1898,7 @@ class TestExprs:
         # apply() creates a function without a fully-qualified path, which can't be used in a computed column
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c1_str' uses `str\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c1_str' uses `str\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c1_str=t.c1.apply(str))
 
@@ -1976,7 +1976,7 @@ class TestExprs:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('base'), {'c2': pxt.Int | None, 's': pxt.String | None})
         t.insert([{'c2': i, 's': str(i)} for i in range(10)])
-        match = r'was created with `\.apply\(\)` or defined as a local'
+        match = r'has no module path that Pixeltable can import'
 
         # computed column
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):

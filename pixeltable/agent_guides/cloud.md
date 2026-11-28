@@ -15,6 +15,13 @@ Deploying an application file to Pixeltable Cloud with `pxt`: sign-in, hosted da
 - A change to `PIXELTABLE_API_KEY` restarts the daemon at the next command (`pxt guide cli`).
 - `pxt whoami` shows the credential in use, and whether Pixeltable Cloud recognizes it.
 - Without a credential, a command that calls Pixeltable Cloud fails with `MISSING_CREDENTIALS`.
+- Without an account, `pxt new` creates a free trial: an organization with one database (`main`), at most two
+  services and 50 GB of media storage.
+- `pxt new` caches the trial's API key in `$PIXELTABLE_HOME`, and later commands use it.
+- A trial expires, normally 48 hours after creation, and is deleted unless someone claims it through the link that
+  `pxt new` prints.
+- With an API key or a `pxt login` session configured, `pxt new` exits 1 and creates nothing.
+- `pxt logout` removes the trial's key from this machine; `pxt new` then creates another trial.
 
 ## The database entry
 

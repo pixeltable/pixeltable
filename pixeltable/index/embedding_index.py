@@ -77,8 +77,8 @@ class EmbeddingIndex(IndexBase):
         ):
             raise excs.RequestError(
                 excs.ErrorCode.MISSING_REQUIRED,
-                'At least one of `embed`, `string_embed`, `image_embed`, `audio_embed`, '
-                '`video_embed`, or `document_embed` must be specified',
+                'An embedding index needs an embedding function: pass `embedding=`, or one of `string_embed=`, '
+                '`image_embed=`, `audio_embed=`, `video_embed=` or `document_embed=`. See: pxt guide indexes',
             )
 
         metric_names = [m.name.lower() for m in self.Metric]
@@ -96,9 +96,9 @@ class EmbeddingIndex(IndexBase):
             if not resolved_fn.is_storable:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'The {embed_type.name.lower()} embedding `{resolved_fn.display_name}()` was created with '
-                    f'`.apply()` or defined as a local function.\n'
-                    'To use it in an embedding index, define it as a module-level `@pxt.udf` and use that instead.',
+                    f'The {embed_type.name.lower()} embedding `{resolved_fn.display_name}()` has no module path that '
+                    'Pixeltable can import, because it was made with `.apply()` or from a lambda. Define it with '
+                    '`@pxt.udf` in a project module other than the script you run, and import it. See: pxt guide udfs',
                 )
 
         # Validate array column shape

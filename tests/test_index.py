@@ -53,7 +53,10 @@ class TestIndex:
 
         # similarity query should fail because there are multiple indices
         # img_idx1 and img_idx2 on img column in multi_idx_img_tbl
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Column 'img' has multiple embedding indices"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'img' has multiple embedding indices \('img_idx1', 'img_idx2'\); select one with `idx=`",
+        ):
             _ = t.select(t.img.localpath).order_by(t.img.similarity(image=sample_img), asc=False).limit(1).collect()
         # but we can specify the index to use, and the query should work
         query_idx1 = (
@@ -641,12 +644,18 @@ class TestIndex:
         # Update the row with a new image
         repl_row = rows[7]
         repl_row['pkey'] = 0
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"batch_update\(\) cannot update the media column 'img'; use update\(\) with `where=` instead",
+        ):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row again, looking for an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"batch_update\(\) cannot update the media column 'img'; use update\(\) with `where=` instead",
+        ):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
@@ -886,8 +895,8 @@ class TestIndex:
 
         with pxt_raises(
             pxt.ErrorCode.MISSING_REQUIRED,
-            match=r'`embed`, `string_embed`, `image_embed`, `audio_embed`, `video_embed`, or `document_embed` '
-            'must be specified',
+            match=r'An embedding index needs an embedding function: pass `embedding=`, or one of `string_embed=`, '
+            '`image_embed=`, `audio_embed=`, `video_embed=` or `document_embed=`',
         ):
             # no embedding function specified
             img_t.add_embedding_index('img')

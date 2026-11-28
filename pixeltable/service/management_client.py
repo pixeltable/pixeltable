@@ -143,10 +143,9 @@ def _no_credential(purpose: str) -> excs.Error:
     return excs.AuthorizationError(
         excs.ErrorCode.MISSING_CREDENTIALS,
         f'A Pixeltable API key or sign-in is required to {purpose}.\n'
-        'Either run `pxt login`; or, with no account, run `pxt new` for a free trial database; '
-        'or set the `PIXELTABLE_API_KEY` environment variable to an existing key; '
-        'or put `api_key` in the `pixeltable` section of your user configuration file.\n'
-        'For details, see: https://docs.pixeltable.com/platform/configuration',
+        'Run `pxt login`, which needs a person to confirm a code in a browser; or, with no account, run `pxt new` '
+        'for a free trial database; or set `PIXELTABLE_API_KEY` to an existing key, or `api_key` in the '
+        '`[pixeltable]` section of `$PIXELTABLE_HOME/config.toml`. See: pxt guide cloud',
     )
 
 

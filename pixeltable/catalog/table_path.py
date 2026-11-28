@@ -709,8 +709,8 @@ class TableMdPath(TablePath):
                 if len(candidates) > 1 and name is None:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'Column {col_name!r} has multiple {idx_class.display_name()} indices; '
-                        'specify `idx_name` instead',
+                        f'Column {col_name!r} has multiple {idx_class.display_name()} indices '
+                        f'({", ".join(repr(idx_md.name) for idx_md in candidates)}); select one with `idx=`',
                     )
                 if name is not None:
                     named = [idx_md for idx_md in candidates if idx_md.name == name]

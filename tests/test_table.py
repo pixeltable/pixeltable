@@ -3758,7 +3758,7 @@ class TestTable:
         t = pxt.create_table(p('test'), {'c2': pxt.Float | None})
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c9' uses `sqrt\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c9' uses `sqrt\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c9=t.c2.apply(math.sqrt, col_type=pxt.Float))
         # apply() still works as a query expression

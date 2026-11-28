@@ -39,6 +39,10 @@ class Docs(TableModel, name='docs'):
   typed (`pxt guide json`).
 - In a script, `TableModel.bind_all('my_app')` binds each class to its table in `my_app`; then `Docs.insert(...)` and
   `Docs.select(...)` work.
+- `bind_all()` needs the tables to exist: `pxt schema update app.py my_app` creates them.
+- Before `bind_all()`, a method that reads or writes rows, such as `Docs.insert()`, raises
+  `` `Docs` is not bound to a table ``.
+- A service started by `pxt service update` binds its models itself (`pxt guide serving`).
 - `pxt.get_table('my_app.docs')` returns the same table as a `Table`.
 
 ## Primary keys
@@ -106,6 +110,28 @@ docs.delete(where=docs.id == 3)
 - The `where=` argument of `recompute_columns()` restricts the rows.
 - `recompute_columns()` also recomputes the columns that depend on the recomputed column, unless `cascade=False`.
 - The CLI form is `pxt recompute PATH COLUMN`, with `--errors-only` and `--no-cascade`.
+
+## Media destinations
+
+Pixeltable stores the files of media columns at a destination: the `destination=` of a stored computed column, or
+the default destination for input or computed media.
+
+- `destination=` applies only to stored computed columns; the files of an input column go to the default input
+  destination.
+- The defaults, from the highest precedence: `db_input_media_dest` and `db_output_media_dest` in the database entry
+  of `pixeltable.toml`; the environment variables `PIXELTABLE_INPUT_MEDIA_DEST` and `PIXELTABLE_OUTPUT_MEDIA_DEST`;
+  `input_media_dest` and `output_media_dest` in the `[pixeltable]` section of `$PIXELTABLE_HOME/config.toml`.
+- Without a destination, a local database stores media in `$PIXELTABLE_HOME/media`, and a hosted database in its
+  home bucket (`pxt guide cloud`).
+- A destination is a local directory outside the project directory, or an object store URL: `s3://bucket/prefix`,
+  `gs://bucket/prefix`, `wasbs://container@account.blob.core.windows.net/prefix`, or the https endpoint URL of an
+  R2, B2 or Tigris bucket, such as `https://ACCOUNT.r2.cloudflarestorage.com/bucket/prefix`.
+- A local directory inside the project directory is refused, because `pxt db update` uploads the project directory.
+- A hosted table refuses a local directory as its `destination=`.
+- S3 uses the AWS credentials of the environment, or the profile set by `s3_profile` in the `[pixeltable]` section;
+  R2, B2 and Tigris use the profiles set by `r2_profile`, `b2_profile` and `tigris_profile`.
+- Google Cloud Storage uses the Application Default Credentials, and Azure the account set by
+  `storage_account_name` and `storage_account_key` in the `[azure]` section.
 
 ## Changing the schema
 

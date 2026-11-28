@@ -1156,11 +1156,7 @@ def eval_udf(fn: pxt.Function, /, *args: Any, **kwargs: Any) -> Any:
         model_cls = fn.template_query.model_cls
         catalog_dir = model_cls._catalog_dir
         if catalog_dir is None:
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'eval_udf(): {fn.name}() is declared over the model `{model_cls.__name__}`, which is not bound to '
-                'a table; call `bind_all()` on its TableModel base first',
-            )
+            raise model_cls._not_bound_error(f'eval_udf() of {fn.name}(): ')
         # bind_query_templates() leaves the column names unresolved
         call = resolve_query_calls(bind_query_templates(call, catalog_dir))
     return call.eval_without_row()

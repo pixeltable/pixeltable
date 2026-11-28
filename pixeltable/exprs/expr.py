@@ -471,9 +471,9 @@ class Expr(abc.ABC):
             if not fn_call.fn.is_storable:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{context} uses `{fn_call.fn.display_name}()`, which was created with `.apply()` or defined '
-                    f'as a local function. Define it as a module-level `@pxt.udf` and use that instead.\n'
-                    'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+                    f'{context} uses `{fn_call.fn.display_name}()`, which has no module path that Pixeltable can '
+                    'import, because it was made with `.apply()` or from a lambda. Define it with `@pxt.udf` in a '
+                    'project module other than the script you run, and import it. See: pxt guide udfs',
                 )
 
     def check_method_refs(self, error_prefix: str = '') -> None:
@@ -789,9 +789,8 @@ class Expr(abc.ABC):
         return TypeCast(self, col_type)
 
     @deprecated(
-        reason='apply() is deprecated and will be removed in a future version. '
-        'Please define a UDF and use that instead.\n'
-        'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+        reason='apply() is deprecated and will be removed in a future version. Define the function with `@pxt.udf` '
+        'in a project module other than the script you run, and import it. See: pxt guide udfs',
         version='0.5.17',
         category=excs.PixeltableDeprecationWarning,
     )

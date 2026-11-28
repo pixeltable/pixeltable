@@ -24,8 +24,6 @@ from pixeltable.types import FunctionKind, FunctionMetadata
 from .function import function_metadata
 from .signature import Signature
 
-ITERATOR_GUIDE_URL = 'https://docs.pixeltable.com/howto/cookbooks/core/custom-iterators'
-
 # We'd like to say bound=dict, but mypy inexplicably doesn't understand that a TypedDict is a dict (!)
 T = TypeVar('T')
 

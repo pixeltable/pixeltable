@@ -8,6 +8,7 @@ import sys
 import pytest
 
 import pixeltable as pxt
+import pixeltable_cli
 
 pytestmark = pytest.mark.db_roots('local', reason='runs the examples of the agent guides against the local catalog')
 
@@ -67,6 +68,14 @@ class TestAgentGuides:
                 pytest.skip(f'{guide.name} needs {missing.group(1)}')
         finally:
             sys.modules.pop(module_name, None)
+
+    def test_guide_references(self) -> None:
+        """Each `pxt guide AREA` in the code of pixeltable and pixeltable_cli, and in the guides, refers to a guide."""
+        areas = {path.stem for path in GUIDES}
+        packages = (pathlib.Path(pxt.__file__).parent, pathlib.Path(pixeltable_cli.__file__).parent)
+        for source in [*GUIDES, *(path for package in packages for path in package.rglob('*.py'))]:
+            for area in re.findall(r'pxt guide ([a-z_]+)', source.read_text(encoding='utf-8')):
+                assert area in areas, f'{source}: pxt guide {area}'
 
     @pytest.mark.parametrize('guide', GUIDES, ids=[path.stem for path in GUIDES])
     def test_commands(self, guide: pathlib.Path) -> None:

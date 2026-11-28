@@ -156,10 +156,12 @@ class ModelQuery(QueryBase):
     def __getattr__(self, item: str) -> Any:
         """Raise a RequestError if this is a reference to a Query method."""
         if hasattr(pxt.Query, item):
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'{item}(): this query is defined over model `{self.model_cls.__name__}`, which is not bound '
-                f'to a table; create the table with `{self.model_cls.__name__}.create()`, or call this on a '
-                f'query over a bound model.',
-            )
+            model_name = self.model_cls.__name__
+            if self.model_cls.is_bound:
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'{item}(): this query was built before `{model_name}` was bound to a table; '
+                    f'build it again from `{model_name}`.',
+                )
+            raise self.model_cls._not_bound_error(f'{item}(): ')
         raise AttributeError(item)

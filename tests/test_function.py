@@ -578,7 +578,7 @@ class TestFunction:
 
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'f1' uses `f1\(\)`, which was created with `\.apply\(\)` or defined as a local",
+            match=r"Computed column 'f1' uses `f1\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(f1=f1(t.c1, t.c2))
 
@@ -604,7 +604,7 @@ class TestFunction:
         from_local = local_udf.using(c=2.0)
         assert not from_local.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(from_local=from_local(t.c1, t.c2))
 
@@ -632,7 +632,7 @@ class TestFunction:
 
         assert not pickled_q.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(bad=pickled_q(t.c1))
 

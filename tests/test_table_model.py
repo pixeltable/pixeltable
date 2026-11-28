@@ -1540,7 +1540,7 @@ class TestTableModel:
         class Notes(TableModel2, name='notes'):
             doc_id: pxt.Int
 
-        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not yet bound'):
+        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not bound to a table'):
             Docs.join(Notes, on=Docs.id == Notes.doc_id)  # type: ignore[arg-type]
 
     @pytest.mark.skip(reason='PXT-1710: ModelQuery called in a joined Query is never bound')
@@ -2850,10 +2850,10 @@ class TestTableModel:
                 Id: pxt.Float | None
 
         # a Table method that a query cannot provide raises AttributeError while the model is unbound
-        with pytest.raises(AttributeError, match=r'is not yet bound to an actual table'):
+        with pytest.raises(AttributeError, match=r'get_metadata\(\): `ValidTableModel` is not bound to a table'):
             ValidTableModel.get_metadata()
 
-        # every method that reads or writes rows refuses on an unbound model, naming it and how to create it
+        # every method that reads or writes rows refuses on an unbound model, naming it and how to bind it
         for method, args in (
             ('collect', ()),
             ('count', ()),
@@ -2866,8 +2866,9 @@ class TestTableModel:
             ('update', ({'id': 1},)),
         ):
             with pxt_raises(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                match=rf'{method}\(\): `ValidTableModel`, which is not bound to a table, holds no rows',
+                excs.ErrorCode.NOT_BOUND,
+                match=rf'{method}\(\): `ValidTableModel` is not bound to a table: in a script, call '
+                r"`TableModel.bind_all\('DIR'\)`",
             ):
                 getattr(ValidTableModel, method)(*args)
 
@@ -2884,7 +2885,7 @@ class TestTableModel:
 
         # the same refusal from a declared query, rather than from the model
         declared = ValidTableModel.where(ValidTableModel.id > 0)  # type: ignore[arg-type]
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'`ValidTableModel`, which is not bound'):
+        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'collect\(\): `ValidTableModel` is not bound to a table'):
             declared.collect()
 
         # similarity() on a column the model declares no embedding index on has nothing to resolve against
@@ -3932,12 +3933,24 @@ class TestTableModel:
         def labels_after(id: int) -> pxt.Query:
             return Notes.where(Notes.id > id).order_by(Notes.id).select(Notes.label)  # type: ignore[arg-type, operator]
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'call `bind_all\(\)`'):
+        with pxt_raises(
+            pxt.ErrorCode.NOT_BOUND,
+            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table: in a script, call '
+            r"`TableModel.bind_all\('DIR'\)`",
+        ):
             pxt.eval_udf(labels_after, 0)
 
+        first_two = Notes.where(Notes.id <= 2)  # type: ignore[arg-type, operator]
         TableModel.create_all(root)
         pxt.get_table(p('notes')).insert([{'id': 1, 'label': 'a'}, {'id': 2, 'label': 'b'}, {'id': 3, 'label': 'c'}])
         assert pxt.eval_udf(labels_after, 1) == ['b', 'c']
+
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'collect\(\): this query was built before `Notes` was bound to a table; build it again',
+        ):
+            first_two.collect()
+        assert Notes.where(Notes.id <= 2).count() == 2  # type: ignore[arg-type, operator]
 
     def test_update_all_altered_columns_reversed_dependency(
         self, db_root: DatabaseRoot, is_data_versioned: bool

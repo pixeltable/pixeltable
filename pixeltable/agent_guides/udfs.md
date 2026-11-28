@@ -46,6 +46,8 @@ class Tickets(TableModel, name='tickets'):
 - `@pxt.udf` on a function in the main module of a script raises `Defining the UDF 'f' directly in the global
   namespace of a Python script is not allowed`.
 - `@pxt.udf` on a function nested in another function raises `nested functions are not supported`.
+- A function made with `.apply()` or from a lambda has no module path, so a computed column, a view or an embedding
+  index cannot store it. `.apply()` is deprecated.
 - When the UDF's module can no longer be imported, Pixeltable warns `The computed column 'preview' in table
   'tickets' is no longer valid`.
 - The invalid column's stored values stay readable.

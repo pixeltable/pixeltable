@@ -761,8 +761,7 @@ class Query(QueryBase):
             # that, which the current SqlAggregationNode path doesn't do;
             # count() is meant for exploration, so no need to make every corner case work
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                'count() cannot be used with limit() or offset(). Use `select(pxtf.count())` instead.',
+                excs.ErrorCode.UNSUPPORTED_OPERATION, 'count() cannot be used with limit() or offset().'
             )
 
         if not self._from_clause.is_local:

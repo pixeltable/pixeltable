@@ -1535,7 +1535,8 @@ class TableVersion:
                 )
             if col.col_type.is_media_type() and not allow_media:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r} is a media column and cannot be updated'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'batch_update() cannot update the media column {col_name!r}; use update() with `where=` instead',
                 )
 
             # make sure that the value is compatible with the column type, whose dict schemas are closed on update
@@ -2183,7 +2184,8 @@ class TableVersion:
         if len(candidates) > 1 and idx_name is None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column {col.name!r} has multiple {idx_cls.display_name()} indices; specify `idx_name` instead',
+                f'Column {col.name!r} has multiple {idx_cls.display_name()} indices '
+                f'({", ".join(repr(info.name) for info in candidates)}); select one with `idx=`',
             )
         if idx_name is not None and idx_name not in [info.name for info in candidates]:
             raise excs.NotFoundError(

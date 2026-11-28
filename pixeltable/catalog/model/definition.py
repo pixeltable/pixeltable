@@ -871,11 +871,7 @@ class TableModelMeta(type):
                 # a query over what this model defines, which carries the clause this call adds
                 return getattr(ModelQuery.for_model(cls), item)
             if not cls.is_bound and item in ROW_METHODS:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{item}(): `{cls.__name__}`, which is not bound to a table, holds no rows; '
-                    f'create the table with `{cls.__name__}.create()` or `pxt.create_all()` first.',
-                )
+                raise cls._not_bound_error(f'{item}(): ')
             try:
                 return getattr(cls.table, item)
             except excs.RequestError as exc:
@@ -963,9 +959,14 @@ class TableModelMeta(type):
     def table(cls) -> Table:
         """The underlying [`Table`][pixeltable.Table] this model is bound to."""
         if not cls.is_bound:
-            raise excs.RequestError(
-                excs.ErrorCode.NOT_BOUND,
-                f'`{cls.__name__}` is not yet bound to an actual table. You must first call '
-                f'`{cls.__name__}.bind()`, `{cls.__name__}.create()`, `pxt.bind_all()`, or `pxt.create_all()`.',
-            )
+            raise cls._not_bound_error('')
         return cls._resolve_tbl(cls._catalog_dir, if_not_exists='error')
+
+    def _not_bound_error(cls, prefix: str) -> excs.RequestError:
+        base_name = cls.__bases__[0].__name__
+        return excs.RequestError(
+            excs.ErrorCode.NOT_BOUND,
+            f"{prefix}`{cls.__name__}` is not bound to a table: in a script, call `{base_name}.bind_all('DIR')` "
+            f'before using `{cls.__name__}`, after `pxt schema update app.py DIR` has created the tables. '
+            'See: pxt guide tables',
+        )
