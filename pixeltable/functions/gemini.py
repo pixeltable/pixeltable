@@ -448,7 +448,8 @@ async def generate_video(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             'generate_video() supports only the Gemini Developer API, not Vertex AI. Set `GEMINI_API_KEY`, or '
             '`api_key` in the `[gemini]` section of `$PIXELTABLE_HOME/config.toml`; either selects the Developer API '
-            'even when `GOOGLE_GENAI_USE_VERTEXAI` is set. See: pxt guide providers',
+            'even when `GOOGLE_GENAI_USE_VERTEXAI` is set.',
+            guide='providers',
         )
 
     contents: list[dict[str, str]] = []

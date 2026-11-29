@@ -40,6 +40,8 @@ class Chunks(
 
 - `base=` takes a model or a query on a model, such as `Docs.where(...)`.
 - `iterator=` requires `base=`.
+- `iterator=` takes an iterator call on a base column, such as `frame_iterator(Videos.video, fps=1.0)`, not the
+  iterator itself.
 - In the class body, the base's columns and the iterator's outputs are available by name: `title_upper` and `text`
   above.
 - Redeclaring a base column or an iterator output in the class body raises an error such as `'text' is already
@@ -59,15 +61,15 @@ from pixeltable.functions.json import list_iterator
 from pixeltable.functions.video import frame_iterator
 
 pxt.create_dir('media', if_exists='ignore')
-posts = pxt.create_table('media.posts', {'id': pxt.Int, 'tags': pxt.Json[list[str]], 'score': pxt.Int})
+posts = pxt.create_table('media/posts', {'id': pxt.Int, 'tags': pxt.Json[list[str]], 'score': pxt.Int})
 posts.insert([{'id': 1, 'tags': ['a', 'b'], 'score': 12}, {'id': 2, 'tags': [], 'score': 3}])
-top_posts = pxt.create_view('media.top_posts', posts.where(posts.score >= 10))
-tags = pxt.create_view('media.tags', posts, iterator=list_iterator(tag=posts.tags))
+top_posts = pxt.create_view('media/top_posts', posts.where(posts.score >= 10))
+tags = pxt.create_view('media/tags', posts, iterator=list_iterator(tag=posts.tags))
 tags.add_computed_column(tag_upper=tags.tag.upper())
 tag_counts = tags.group_by(tags.id).select(tags.id, n=pxtf.count(tags.pos)).collect()
 
-videos = pxt.create_table('media.videos', {'video': pxt.Video})
-frames = pxt.create_view('media.frames', videos, iterator=frame_iterator(videos.video, fps=1.0))
+videos = pxt.create_table('media/videos', {'video': pxt.Video})
+frames = pxt.create_view('media/frames', videos, iterator=frame_iterator(videos.video, fps=1.0))
 ```
 
 - Creating a view on a base that has rows fills the view in the same call.
@@ -93,8 +95,16 @@ Every iterator view also has `pos`, the row's position within its base row, star
 | `list_iterator()` | `pixeltable.functions.json` | one column per keyword argument, or one per key of the TypedDict of the list's elements |
 | `sam3_for_video_segmentation()` | `pixeltable.functions.huggingface` | `frame` (not stored), `frame_attrs`, `object_ids`, `labels`, `scores`, `boxes`, `masks` |
 
+- An iterator runs only as a view's `iterator=`: calling `frame_iterator()` on a file path in Python raises
+  `argument type String does not match parameter type Video`.
+- To get the frames of a video file, insert the file into a `pxt.Video` column and create a view with
+  `frame_iterator()` on that column.
+- `pxt.eval_udf(pxtf.video.extract_frame, 'clip.mp4', timestamp=1.0)` returns one frame of a video file as a PIL
+  image, without a table.
 - A column that is not stored is decoded again from the base's video or image whenever a query reads it.
 - `frame_attrs.time` is the frame's timestamp in seconds.
+- `frame_iterator(num_frames=...)` needs the duration in the video header and raises `Could not determine duration
+  of video` without one; `fps=` does not need it.
 - For a PDF with `'page'` in `separators`, `page` is the page number, starting at 0; in every other case, `page` is
   null.
 - `heading` applies to HTML, Markdown and Office documents (DOCX, PPTX, XLSX).
@@ -134,23 +144,27 @@ Every iterator view also has `pos`, the row's position within its base row, star
 - `insert()` on a view raises `Cannot insert into a view`, and `delete()` on a view raises `Cannot delete from a view`.
 - `update()` on a view changes only the view's own columns: updating a base column raises `Column 'score' is a base
   table column and cannot be updated`.
-- Dropping a base with views raises an error listing them; `pxt drop PATH --cascade` drops the views too.
+- Dropping a base with views raises an error listing them; `pxt.drop_table(path, force=True)` and
+  `pxt drop PATH --cascade` drop the views too.
 
 ## What a view may reference
 
 - A view's computed columns may use the base's columns (computed ones included), the iterator's outputs and the
   view's earlier columns.
 - Referencing a column of another table raises `The value expression of column ... is not bound by view ...`.
+- A view's computed column can read another table, or aggregate over rows, by calling a `@pxt.query` function
+  (`pxt guide queries`).
 - A base table cannot reference its views.
 - A filtered or iterator view of another view works the same way as a view of a table.
 - A view's base query takes no `group_by()`, `order_by()`, `limit()`, `join()` or aggregate: `` `group_by` cannot be
   used in a view definition``.
+- Call `order_by()`, `limit()`, `group_by()` and `join()` in queries on the view instead.
 - For sampling, a view's base query accepts only `sample(fraction=...)` without `stratify_by=`.
 
 ## Snapshot views
 
 - `pxt.create_snapshot()` freezes the rows of a query, as in
-  `pxt.create_snapshot('media.top_v1', posts.where(posts.score >= 10))`.
+  `pxt.create_snapshot('media/top_v1', posts.where(posts.score >= 10))`.
 - `pxt.create_view(..., is_snapshot=True)` also creates a snapshot of a query.
 - `pxt guide tables` covers snapshots of whole tables.
 - A snapshot's query accepts `sample(n=...)` and `stratify_by=`.
@@ -159,6 +173,8 @@ Every iterator view also has `pos`, the row's position within its base row, star
   to a snapshot.`
 - `similarity()` on a snapshot raises `Snapshot does not support indices`.
 - A model cannot declare a snapshot.
+- A snapshot's rows do not change: `insert()` and `delete()` on a snapshot raise `Cannot insert into a snapshot` and
+  `Cannot delete from a snapshot`.
 
 ```bash
 pxt describe my_app/chunks

@@ -1126,6 +1126,13 @@ class TestFunction:
             t.order_by(t.prompt).select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': 3})).collect()
         )
         assert [r['out'] for r in res] == ['a:3', 'b:3', 'c:3', 'd:3']
+        # a value that differs between rows, for a parameter of a batched udf that is not a Batch
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r'parameter model_kwargs must be a constant value; to pass a value that differs between rows, '
+            r'declare model_kwargs as `Batch\[\.\.\.\]`$',
+        ):
+            _ = t.select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': t.grp})).collect()
 
         # a list, an array, an image, and a dict nested in a dict that isn't constant
         img = PIL.Image.new('RGB', (64, 64))
@@ -1949,8 +1956,16 @@ class TestFunction:
         assert fc_int2.fn.signature == fn.signatures[1]
         assert fc_int2.col_type.is_int_type()
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='has no matching signature'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments \(.*\); expected one of:',
+        ):
             fn(t.c3, t.c3)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z=17\); expected one of:',
+        ):
+            self.overloaded_udf.using(z=17)
 
         res = t.select(fc_str2, fc_int2).order_by(t.c2).collect()
         res_direct = t.select(format('{0}{1}', t.c1, t.c1), t.c2 + t.c2 + 1).order_by(t.c2).collect()

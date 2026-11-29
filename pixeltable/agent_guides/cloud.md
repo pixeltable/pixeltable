@@ -12,8 +12,14 @@ Deploying an application file to Pixeltable Cloud with `pxt`: sign-in, hosted da
 - An API key takes precedence over a session.
 - Pixeltable reads the API key from `PIXELTABLE_API_KEY`, or from `api_key` in the `[pixeltable]` section of
   `$PIXELTABLE_HOME/config.toml`.
+- While a rejected API key is configured, a command that calls Pixeltable Cloud fails, even with a valid `pxt login`
+  session; removing the key makes commands use the session.
 - A change to `PIXELTABLE_API_KEY` restarts the daemon at the next command (`pxt guide cli`).
 - `pxt whoami` shows the credential in use, and whether Pixeltable Cloud recognizes it.
+- `pxt key create NAME` creates an API key with its creator's permissions; with `--grant`, it creates a runtime key,
+  which has only the granted permissions.
+- A command whose credential lacks permission, such as a key of another organization or a runtime key without the
+  grant, fails with `INSUFFICIENT_PRIVILEGES`; `pxt key update NAME --grant ...` adds a grant.
 - Without a credential, a command that calls Pixeltable Cloud fails with `MISSING_CREDENTIALS`.
 - Without an account, `pxt new` creates a free trial: an organization with one database (`main`), at most two
   services and 50 GB of media storage.
@@ -80,7 +86,10 @@ To deploy, run `pxt db update`, then `pxt schema update`, then `pxt service upda
 - After three hours, `pxt db update` stops waiting and exits 2.
 - `--no-wait` returns once Pixeltable Cloud accepts the change.
 - When the update fails, `pxt db update` exits 1 with `next: pxt db retry pxt://acme:main`.
-- `pxt service retry` retries a failed service.
+- `pxt service retry` retries a failed service with the same code.
+- When a hosted service fails to start, `pxt service update` exits 1 with `next:` lines for `pxt service logs` and
+  `pxt service retry`.
+- After fixing the service's code, run `pxt db update`, then `pxt service update`.
 - A change to the entry's settings alone, such as `vars` or a provider section, is applied without uploading the
   project.
 - On `PAYMENT_REQUIRED`, `PLAN_LIMIT` or `STORE_FULL`, the command prints Pixeltable Cloud's reason verbatim; a retry

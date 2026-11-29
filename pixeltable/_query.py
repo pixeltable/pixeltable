@@ -194,7 +194,12 @@ class ResultSet:
             else:
                 col_name = self._col_names[index[1]]
             return self._rows[index[0]][col_name]
-        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Bad index: {index!s}')
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"Bad index: {index!s}. A ResultSet takes `rows[i]` for one row, `rows['col']` for one column's values, "
+            "or `rows[i, 'col']` for one value; for the first n rows, use `list(rows)[:n]`, or `limit(n)` on the "
+            'query.',
+        )
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return (self._row_to_dict(i) for i in range(len(self)))
@@ -570,7 +575,11 @@ class Query(QueryBase):
 
     def _head(self, n: int = 10, *, media_as_urls: bool = False) -> ResultSet:
         if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with order_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with order_by(): head() returns the first rows in insertion order. To get the '
+                'first n rows in the order of order_by(), use `limit(n).collect()`.',
+            )
         if self._has_joins():
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() not supported for joins')
         if self.sample_clause is not None:
@@ -789,7 +798,8 @@ class Query(QueryBase):
             if not isinstance(plan_root, exec.SqlNode):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'count() cannot be used: query plan contains a non-SQL node ({type(plan_root).__name__})',
+                    'count() cannot be used: count() runs in SQL, and this query evaluates part of its where() in '
+                    'Python, such as a UDF call or an image property. Use `len(query.collect())` instead.',
                 )
 
         result = count_query.collect()

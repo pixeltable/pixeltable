@@ -147,21 +147,20 @@ class ModelQuery(QueryBase):
         return pxt.Query._from_query(self, from_clause=FromClause(tbls=[path]), substitution_fn=rebound)
 
     def join(self, *args: Any, **kwargs: Any) -> Self:
+        model_name = self.model_cls.__name__
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
-            f'join(): a query over model `{self.model_cls.__name__}` cannot be joined; '
-            'join the tables the models are bound to instead.',
+            f"join(): a query over model `{model_name}` cannot be joined. To read another model's values, give "
+            f'`{model_name}` a computed column that calls a `@pxt.query` over the other model, and select that '
+            'column.',
+            guide='queries',
         )
 
     def __getattr__(self, item: str) -> Any:
-        """Raise a RequestError if this is a reference to a Query method."""
+        """Bind this query to the model's table and return its attribute item."""
         if hasattr(pxt.Query, item):
-            model_name = self.model_cls.__name__
-            if self.model_cls.is_bound:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{item}(): this query was built before `{model_name}` was bound to a table; '
-                    f'build it again from `{model_name}`.',
-                )
-            raise self.model_cls._not_bound_error(f'{item}(): ')
+            catalog_dir = self.model_cls._catalog_dir
+            if catalog_dir is None:
+                raise self.model_cls._not_bound_error(f'{item}(): ')
+            return getattr(self.bind(catalog_dir), item)
         raise AttributeError(item)

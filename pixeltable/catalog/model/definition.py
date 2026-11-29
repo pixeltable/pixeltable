@@ -39,7 +39,13 @@ from pixeltable.exprs import ColumnRefByName
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
 
-from ..globals import MediaValidation, col_type_from_spec, fold_identifier, is_valid_identifier
+from ..globals import (
+    AGGREGATE_IN_COLUMN_HINT,
+    MediaValidation,
+    col_type_from_spec,
+    fold_identifier,
+    is_valid_identifier,
+)
 from ..table import Table
 from ..table_version_handle import TableVersionHandle
 from ..types import TableVersionMd
@@ -178,7 +184,11 @@ class EmbeddingIndex:
         embeddings = self.resolved_embeddings()
         if col_type._type not in embeddings:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_SCHEMA, f'EmbeddingIndex has no embedding function defined for type: {col_type}'
+                excs.ErrorCode.INVALID_SCHEMA,
+                f'EmbeddingIndex has no embedding function defined for type: {col_type} (column '
+                f'{self.column.name!r}). Pass `embedding=` or `{col_type._type.name.lower()}_embed=` with a function '
+                f'whose parameter has type `{col_type._to_base_str()}`.',
+                guide='indexes',
             )
         return embeddings[col_type._type](self.column)
 
@@ -365,7 +375,8 @@ class _ModelNamespace(dict):
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_SCHEMA,
                     f'Column {name!r} aggregates over the table: {expr!s}\nA computed column is evaluated one '
-                    'row at a time, so it cannot aggregate.',
+                    f'row at a time, so it cannot aggregate. {AGGREGATE_IN_COLUMN_HINT}',
+                    guide='queries',
                 )
             spec = {'value': expr}
         self.known_cols[name] = spec
@@ -518,7 +529,10 @@ class TableModelMeta(type):
             # Validate table name
             if not isinstance(name, str) or not is_valid_identifier(name, allow_hyphens=True):
                 raise excs.RequestError(
-                    excs.ErrorCode.INVALID_ARGUMENT, f'{display_name}: `name` must be a valid Pixeltable identifier.'
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    f"{display_name}: `name` must be a valid Pixeltable identifier, such as `name='videos'`; got "
+                    f'{name!r}. `name` is the table name without a directory; `pxt schema update app.py DIR` creates '
+                    'the table in DIR.',
                 )
             tbl_name = fold_identifier(name)
 
@@ -577,7 +591,9 @@ class TableModelMeta(type):
                 if not isinstance(iterator, func.GeneratingFunctionCall):
                     raise excs.RequestError(
                         excs.ErrorCode.INVALID_ARGUMENT,
-                        f'{display_name}: `iterator` must be a valid iterator reference.',
+                        f'{display_name}: `iterator` must be a valid iterator reference. Pass an iterator call on a '
+                        'column of the base table, as in `iterator=frame_iterator(Videos.video, fps=1.0)`; '
+                        '`pxt functions --kind iterator` lists the iterators.',
                     )
 
             media_validation_ = MediaValidation.validated(media_validation, '`media_validation`')
@@ -636,10 +652,13 @@ class TableModelMeta(type):
     ) -> None:
         for idx in known_idxs:
             if not isinstance(idx.column, exprs.ColumnRefByName):
-                raise excs.RequestError(
-                    excs.ErrorCode.INVALID_SCHEMA,
-                    f'model `{cls_name}`: Invalid {type(idx).__name__} column reference: {idx.column!r}',
+                msg = f'model `{cls_name}`: Invalid {type(idx).__name__} column reference: {idx.column!r}'
+                hint = (
+                    f'Pass the column declared in the class body, `{idx.column}`, not its name as a string.'
+                    if isinstance(idx.column, str)
+                    else 'Pass a column declared in the class body.'
                 )
+                raise excs.RequestError(excs.ErrorCode.INVALID_SCHEMA, f'{msg}. {hint}')
             if (
                 isinstance(idx, EmbeddingIndex)
                 and idx.name is not None
@@ -716,16 +735,22 @@ class TableModelMeta(type):
         bases[0].__registered_models__[namespace.table_spec['name']] = cls
         return cls
 
+    def _bound_path(cls, dir_prefix: str) -> str:
+        """Return the path of this model's table in the directory with dir_prefix (see Path.dir_prefix())."""
+        return f'{dir_prefix}{cls.__table_spec__["name"]}'
+
     def _resolve_tbl(cls, catalog_dir: str, if_not_exists: Literal['error', 'ignore']) -> Table | None:
         import pixeltable as pxt
 
+        bound_path = cls._bound_path(catalog_dir)
         if cls._catalog_dir is not None and catalog_dir != cls._catalog_dir:
             raise excs.RequestError(
                 excs.ErrorCode.ALREADY_BOUND,
-                f'Cannot bind `{cls.__name__}` at {catalog_dir!r}: it is already bound at {cls._catalog_dir!r}.',
+                f'Cannot bind `{cls.__name__}` at {catalog_dir!r}: it is already bound at {cls._catalog_dir!r}. A '
+                f'model binds to one directory per process; open the other table with `pxt.get_table({bound_path!r})`.',
+                guide='tables',
             )
 
-        bound_path = f'{catalog_dir}{cls.__table_spec__["name"]}'
         return pxt.get_table(bound_path, if_not_exists=if_not_exists)
 
     @property
@@ -840,8 +865,7 @@ class TableModelMeta(type):
                 spec['value'] = bind_query_templates(spec['value'], catalog_dir)
             columns[name] = spec
 
-        bound_path = f'{catalog_dir}{table_spec["name"]}'
-        tbl_path = catalog.Path.parse(bound_path)
+        tbl_path = catalog.Path.parse(cls._bound_path(catalog_dir))
 
         cat = get_runtime().get_catalog(tbl_path)
         tbl, was_created = cat.create_from_model(
@@ -966,7 +990,7 @@ class TableModelMeta(type):
         base_name = cls.__bases__[0].__name__
         return excs.RequestError(
             excs.ErrorCode.NOT_BOUND,
-            f"{prefix}`{cls.__name__}` is not bound to a table: in a script, call `{base_name}.bind_all('DIR')` "
-            f'before using `{cls.__name__}`, after `pxt schema update app.py DIR` has created the tables. '
-            'See: pxt guide tables',
+            f'{prefix}`{cls.__name__}` is not bound to a table. Create the tables with `pxt schema update app.py DIR`, '
+            f"then call `{base_name}.bind_all('DIR')` in the script before using `{cls.__name__}`.",
+            guide='tables',
         )

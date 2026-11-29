@@ -1698,14 +1698,16 @@ class TestControlPlaneErrors:
 
         with pxt_raises(
             excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
-            match=r'is valid but is not permitted to start a database: Not a member of acme\.$',
+            match=r'is valid but is not permitted to start a database: Not a member of acme\. Sign in as a member of '
+            r"the organization, or use one of the organization's API keys; `pxt key update NAME --grant \.\.\.` adds "
+            r'a grant to a runtime key\.\nSee: pxt guide cloud$',
         ):
             management_client.api_call(StartDbRequest(org='acme', db='main'))
 
     def test_rejected_api_key(
         self, fresh_plane: ControlPlane, private_home: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A deleted key's rejection is one sentence that states the key's source."""
+        """A deleted key's rejection states the key's source and how to replace the key."""
         monkeypatch.setenv('PIXELTABLE_API_URL', fresh_plane.url)
         monkeypatch.setenv('PIXELTABLE_API_KEY', _A_KEY)
         fresh_plane.status = 401
@@ -1714,7 +1716,8 @@ class TestControlPlaneErrors:
         with pxt_raises(
             excs.ErrorCode.PROVIDER_AUTH_ERROR,
             match=r'^The API key from the PIXELTABLE_API_KEY environment variable was rejected: '
-            r'Pixeltable API key is invalid or expired\.$',
+            r'Pixeltable API key is invalid or expired\. Replace it with a valid key, or remove it and sign in with '
+            r'`pxt login`: an API key takes precedence over a session\.\nSee: pxt guide cloud$',
         ):
             management_client.api_call(ListOrgsRequest())
 

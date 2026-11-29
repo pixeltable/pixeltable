@@ -94,6 +94,11 @@ def embed(text: str) -> pxt.Array[(4,), pxt.Float]:
     return np.zeros(4, dtype=np.float32)
 
 
+@pxt.udf
+def reciprocal(x: float) -> float:
+    return 1 / x
+
+
 class TestTableModel:
     def test_referenced_functions(self, init_env: None) -> None:
         """Every function a declaration persists is reported, whichever declaration holds it."""
@@ -2485,6 +2490,58 @@ class TestTableModel:
         ):
             TableModelV3.update_all(p(''), allow_destructive=True)
 
+        # A new computed column whose expression raises on an existing row
+        ExampleTable.insert([{'id': 1, 'value': 0.0}])
+        TableModelV4 = pxt.model_base()
+
+        class ExampleTableV4(TableModelV4, name='test_table'):
+            id: pxt.Int
+            value: pxt.Float | None
+            img: pxt.Image | None
+            inverse = reciprocal(value)
+
+            __indexes__ = [EmbeddingIndex(img, embedding=dummy_embedding.using(n=768), name='idx')]
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"(?s)^Error while evaluating computed column 'inverse' for an existing row:\n.*division by zero.*"
+            r"\nChange the column's expression to handle that row, or change the row\. Re-run `update_all\(\)`\.\n"
+            r'See: pxt guide tables$',
+        ):
+            TableModelV4.update_all(p(''))
+        assert 'inverse' not in ExampleTable.table.columns()
+
+    def test_bind_all_missing_table(self, db_root: DatabaseRoot) -> None:
+        """bind_all() binds only existing tables; for a missing table or directory, its error gives the
+        `pxt schema update` command that creates them."""
+        p = db_root.make_catalog_path
+        TableModel = pxt.model_base()
+
+        class Notes(TableModel, name='notes'):
+            note_id: pxt.Int
+
+        pxt.create_dir(p('app'))
+        for catalog_dir, code in (
+            (p('app'), excs.ErrorCode.PATH_NOT_FOUND),
+            (p('missing'), excs.ErrorCode.DIRECTORY_NOT_FOUND),
+        ):
+            with pxt_raises(
+                code,
+                match=rf"^Table '{re.escape(catalog_dir)}/notes' does not exist: `TableModel\.bind_all\(\)` binds only "
+                rf'existing tables; `pxt schema update app\.py {re.escape(catalog_dir)}` creates them\.\n'
+                r'See: pxt guide tables$',
+            ):
+                TableModel.bind_all(catalog_dir)
+        if db_root.id == 'local':
+            # for the CLI, the catalog root is '/'
+            with pxt_raises(excs.ErrorCode.PATH_NOT_FOUND, match=r'`pxt schema update app\.py /` creates them'):
+                TableModel.bind_all('')
+
+        TableModel.create_all(p('app'))
+        TableModel.bind_all(p('app'))
+        Notes.insert([{'note_id': 1}])
+        assert Notes.count() == 1
+
     def test_drop_col_with_dependent_view(self, db_root: DatabaseRoot) -> None:
         """update_all() cannot drop a base column a view still reads, whether through an index or an iterator."""
         skip_test_if_not_installed('spacy')
@@ -2726,7 +2783,9 @@ class TestTableModel:
                 __indexes__ = [BtreeIndex(id), 'a string is definitely not an index']
 
         with pxt_raises(
-            excs.ErrorCode.INVALID_SCHEMA, match=r'model `InvalidBtreeIndex`: Invalid BtreeIndex column reference: 42'
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r'model `InvalidBtreeIndex`: Invalid BtreeIndex column reference: 42\. Pass a column declared in the '
+            r'class body\.$',
         ):
 
             class InvalidBtreeIndex(TableModel, name='invalid_btree_index'):
@@ -2743,6 +2802,17 @@ class TestTableModel:
                 id: pxt.Int
 
                 __indexes__ = [EmbeddingIndex(42, embedding=dummy_embedding.using(n=768))]
+
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r"model `StringIndexColumn`: Invalid EmbeddingIndex column reference: 'body'\. Pass the column "
+            r'declared in the class body, `body`, not its name as a string\.$',
+        ):
+
+            class StringIndexColumn(TableModel, name='string_index_column'):
+                body: pxt.String
+
+                __indexes__ = [EmbeddingIndex('body', embedding=dummy_embedding.using(n=768))]
 
         with pxt_raises(
             excs.ErrorCode.INVALID_SCHEMA,
@@ -2867,8 +2937,8 @@ class TestTableModel:
         ):
             with pxt_raises(
                 excs.ErrorCode.NOT_BOUND,
-                match=rf'{method}\(\): `ValidTableModel` is not bound to a table: in a script, call '
-                r"`TableModel.bind_all\('DIR'\)`",
+                match=rf'{method}\(\): `ValidTableModel` is not bound to a table. Create the tables with '
+                r"`pxt schema update app.py DIR`, then call `TableModel.bind_all\('DIR'\)`",
             ):
                 getattr(ValidTableModel, method)(*args)
 
@@ -3935,8 +4005,8 @@ class TestTableModel:
 
         with pxt_raises(
             pxt.ErrorCode.NOT_BOUND,
-            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table: in a script, call '
-            r"`TableModel.bind_all\('DIR'\)`",
+            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table. Create the tables with '
+            r"`pxt schema update app.py DIR`, then call `TableModel.bind_all\('DIR'\)`",
         ):
             pxt.eval_udf(labels_after, 0)
 
@@ -3945,12 +4015,8 @@ class TestTableModel:
         pxt.get_table(p('notes')).insert([{'id': 1, 'label': 'a'}, {'id': 2, 'label': 'b'}, {'id': 3, 'label': 'c'}])
         assert pxt.eval_udf(labels_after, 1) == ['b', 'c']
 
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'collect\(\): this query was built before `Notes` was bound to a table; build it again',
-        ):
-            first_two.collect()
-        assert Notes.where(Notes.id <= 2).count() == 2  # type: ignore[arg-type, operator]
+        # a query built before the model was bound runs over the model's table
+        assert sorted(row['label'] for row in first_two.collect()) == ['a', 'b']
 
     def test_update_all_altered_columns_reversed_dependency(
         self, db_root: DatabaseRoot, is_data_versioned: bool

@@ -22,7 +22,12 @@ class TestPrimaryKeyIndex:
         validate_update_status(t.insert([{'id': 1, 'name': 'alice'}, {'id': 2, 'name': 'bob'}]), expected_rows=2)
 
         # Duplicate PK is rejected with a clear error
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(
+            pxt.ErrorCode.CONSTRAINT_VIOLATION,
+            match=r'^Duplicate primary key value: \(id\)=\(1\) already exists\. To skip the rows whose key exists, '
+            r"pass `if_exists='ignore'` to `insert\(\)`; to update them, call "
+            r"`batch_update\(rows, if_not_exists='insert'\)`\.\nSee: pxt guide tables$",
+        ):
             t.insert([{'id': 1, 'name': 'charlie'}])
         assert t.count() == 2
         assert t.where(t.id == 1).collect()['name'] == ['alice']
@@ -97,7 +102,9 @@ class TestPrimaryKeyIndex:
         )
 
         # Same 'a' with different 'b' is fine — only exact composite match is rejected
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(
+            pxt.ErrorCode.CONSTRAINT_VIOLATION, match=r'Duplicate primary key value: \(a, b\)=\(1, x\) already exists\.'
+        ):
             t.insert([{'a': 1, 'b': 'x', 'val': 30}])
         assert t.count() == 2
 
@@ -116,7 +123,10 @@ class TestPrimaryKeyIndex:
         validate_update_status(t.insert([{'key': base + '_suffix1', 'val': 1}]), expected_rows=1)
 
         # Different string, but first MAX_STRING_LEN chars are identical -- index treats them as duplicates
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(
+            pxt.ErrorCode.CONSTRAINT_VIOLATION,
+            match=rf'Duplicate primary key value: \(key\)=\({base}\) already exists\.',
+        ):
             t.insert([{'key': base + '_suffix2', 'val': 2}])
 
         # String that differs within the first MAX_STRING_LEN chars is fine

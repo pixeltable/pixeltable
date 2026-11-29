@@ -580,6 +580,61 @@ class TestExprs:
             with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=match):
                 _ = make_expr()
 
+    def test_operand_hints(self, db_root: DatabaseRoot) -> None:
+        """The error for an operand of the wrong type says how to compute the intended value, where Pixeltable
+        has a way."""
+        t = pxt.create_table(
+            db_root.make_catalog_path('operands'),
+            {
+                's': pxt.String,
+                'n': pxt.Int,
+                'j': pxt.Json,
+                'ts': pxt.Timestamp,
+                'd': pxt.Date,
+                'b': pxt.Bool,
+                'img': pxt.Image,
+            },
+        )
+        format_hint = "Build the string with `pxtf.string.format()`, as in `pxtf.string.format('Total: {0}', t.n)`."
+        cast_hint = (
+            'Cast the Json value to a String first, as in `t.data.title.astype(pxt.String | None)`.\n'
+            'See: pxt guide json'
+        )
+        ts_hint = (
+            'Shift a Timestamp with a timedelta, as in `ts + timedelta(hours=1)`, or with `ts.add_seconds(n)`.\n'
+            'See: pxt guide expressions'
+        )
+        date_hint = (
+            'Shift a Date with a timedelta of whole days, as in `d + timedelta(days=1)`, or with `d.add_days(n)`.\n'
+            'See: pxt guide expressions'
+        )
+        cases: list[tuple[Callable[[], Expr], str]] = [
+            (lambda: t.s + t.n, f'operands have types `String` and `Int`. {format_hint}'),
+            (lambda: 1 + t.s, f'operands have types `Int` and `String`. {format_hint}'),
+            (lambda: t.n + t.s, f'right operand has type `String`. {format_hint}'),
+            (lambda: t.s + t.j, f'operands have types `String` and `Json`. {cast_hint}'),
+            (lambda: t.j + t.s, f'right operand has type `String`. {cast_hint}'),
+            (lambda: t.ts + 1, f'left operand has type `Timestamp`. {ts_hint}'),
+            (lambda: 1 - t.ts, f'right operand has type `Timestamp`. {ts_hint}'),
+            (lambda: t.d + 1, f'left operand has type `Date`. {date_hint}'),
+            (
+                lambda: t.d - t.d,
+                'left operand has type `Date`. `d2.toordinal() - d1.toordinal()` returns the days between two '
+                'Dates.\nSee: pxt guide expressions',
+            ),
+            (
+                lambda: t.b * 2,
+                'left operand has type `Bool`. Cast a Bool to a number with `astype(pxt.Int)` first.\n'
+                'See: pxt guide expressions',
+            ),
+            (lambda: t.s / t.n, 'left operand has type `String`'),
+            (lambda: t.ts * 2, 'left operand has type `Timestamp`'),
+            (lambda: t.img + 1, 'left operand has type `Image`'),
+        ]
+        for make_expr, tail in cases:
+            with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=f'{re.escape(tail)}$'):
+                _ = make_expr()
+
     @pytest.mark.parametrize('backfill', [True, False], ids=['backfill', 'insert'])
     def test_int_mod(self, db_root: DatabaseRoot, backfill: bool) -> None:
         """Int % matches Python for signed 64-bit boundaries, signs, and nulls in SQL and on insert."""
@@ -1244,6 +1299,17 @@ class TestExprs:
             regex = rf'Invalid JsonPath: cannot resolve {re.escape(errstring)}'
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
+
+        # an index after a key selected on a list applies to each element of the list
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'cannot resolve \[-1\] on primitive type `Int`\. Selecting a key on a list applies the '
+            r'rest of the path to each element, so index the list before the key, as in `stops\[-1\]\.delay` rather '
+            r'than `stops\.delay\[-1\]`\.\nSee: pxt guide json$',
+        ):
+            _ = t.col.f4.f4a[-1]
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'cannot resolve \[3\] on primitive type `String`$'):
+            _ = t.col.f1[3]
 
         # an unknown method/property on such a json path raises, like any missing attribute
         with pytest.raises(AttributeError):
@@ -2200,7 +2266,7 @@ class TestExprs:
         _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).show(100)
 
         # conflicting ordering requirements
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
@@ -2209,8 +2275,14 @@ class TestExprs:
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Incompatible ordering requirements'):
-            _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2).collect()
+        for asc, ordering in ((True, 'c2'), (False, 'c2 descending')):
+            match = (
+                re.escape(f'Incompatible ordering requirements: order_by() sorts the rows by {ordering}, but ')
+                + '.*'
+                + re.escape(' needs them sorted by c4, c3. Start order_by() with c4, c3')
+            )
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+                _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2, asc=asc).collect()
 
         # backfill works
         t.add_computed_column(c9=pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3))
@@ -2380,7 +2452,7 @@ class TestExprs:
         from pixeltable.functions import count, sum
 
         # check that aggregates don't show up in the wrong places
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'where\(\) cannot contain aggregate functions'):
             # aggregate in where clause
             _ = t.group_by(t.c2 % 2).where(sum(t.c2) > 0).select(sum(t.c2)).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
@@ -2395,6 +2467,11 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
             # uncalled method in group_by clause
             _ = t.group_by(t.c1.upper).select(count(t.c2)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Function 'count' has no matching signature for arguments \(\): missing a required argument: 'val'",
+        ):
+            _ = count()
 
     def test_agg_row_independent_exprs(self, db_root: DatabaseRoot) -> None:
         """An expression that references no column is valid inside, beside and combined with an aggregate."""

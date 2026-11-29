@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import sys
+import typing
 
 import pytest
 
@@ -70,8 +71,11 @@ class TestAgentGuides:
             sys.modules.pop(module_name, None)
 
     def test_guide_references(self) -> None:
-        """Each `pxt guide AREA` in the code of pixeltable and pixeltable_cli, and in the guides, refers to a guide."""
+        """GuideArea lists every guide except review.md, and each `pxt guide AREA` in pixeltable, pixeltable_cli
+        and the guides refers to an existing guide."""
         areas = {path.stem for path in GUIDES}
+        # review.md has the lint rules and is no error's guide
+        assert set(typing.get_args(pxt.exceptions.GuideArea)) == areas - {'review'}
         packages = (pathlib.Path(pxt.__file__).parent, pathlib.Path(pixeltable_cli.__file__).parent)
         for source in [*GUIDES, *(path for package in packages for path in package.rglob('*.py'))]:
             for area in re.findall(r'pxt guide ([a-z_]+)', source.read_text(encoding='utf-8')):

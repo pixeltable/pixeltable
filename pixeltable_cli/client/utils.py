@@ -364,6 +364,7 @@ class RequestFailedError(Exception):
     detail: str  # the reason, without the status
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
+    guide: str | None  # the area of the agent guide that explains the error, such as 'tables'
 
     def __init__(
         self,
@@ -376,6 +377,7 @@ class RequestFailedError(Exception):
         detail: str | None = None,
         as_written: bool = False,
         retry_after: float | None = None,
+        guide: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -385,6 +387,7 @@ class RequestFailedError(Exception):
         self.detail = detail or message
         self.as_written = as_written
         self.retry_after = retry_after
+        self.guide = guide
 
     @classmethod
     def from_response(cls, e: urllib.error.HTTPError) -> 'RequestFailedError':
@@ -398,6 +401,7 @@ class RequestFailedError(Exception):
         retryable = body.get('retryable')
         error_code = body.get('error_code')
         retry_after = body.get('retry_after')
+        guide = body.get('guide')
         if not isinstance(error_code, str):
             # the daemon's HTTP layer answers an unknown route, a refused host or an oversized body with no code
             error_code = 'INTERNAL_ERROR' if e.code >= 500 else f'HTTP_{e.code}'
@@ -412,6 +416,7 @@ class RequestFailedError(Exception):
             detail=detail,
             as_written=as_written,
             retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
+            guide=guide if isinstance(guide, str) else None,
         )
 
     @property
@@ -426,7 +431,9 @@ class RequestFailedError(Exception):
 
     def report(self) -> None:
         if json_requested():
-            print_error_document(self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after)
+            print_error_document(
+                self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after, guide=self.guide
+            )
             sys.stdout.flush()
         if self.as_written:
             line = str(self)
@@ -641,11 +648,14 @@ def error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> dict[str, Any]:
-    """A failure's --json fields: error_code, message, retryable, retry_after, next."""
+    """A failure's --json fields: error_code, message, retryable, retry_after, guide, next."""
     doc: dict[str, Any] = {'error_code': error_code, 'message': message, 'retryable': retryable}
     if retry_after is not None:
         doc['retry_after'] = retry_after
+    if guide is not None:
+        doc['guide'] = guide
     if next_steps is not None:
         doc['next'] = next_steps
     return doc
@@ -658,9 +668,12 @@ def print_error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> None:
     """Prints a failure as the one --json document on stdout."""
-    doc = error_document(error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after)
+    doc = error_document(
+        error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after, guide=guide
+    )
     print(json.dumps(doc, indent=2))
 
 

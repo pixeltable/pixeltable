@@ -70,11 +70,21 @@ class TestView:
         p = db_root.make_catalog_path
         t = self.create_tbl(p)
         v = pxt.create_view(p('test_view'), t)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.'):
+        base_hint = r"instead; the view's rows follow from the base table's rows\.\nSee: pxt guide views$"
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf'Cannot insert into a view\. Insert into its base table {base_hint}',
+        ):
             _ = v.insert([{'bad_col': 1}])
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf'Cannot insert into a view\. Insert into its base table {base_hint}',
+        ):
             _ = v.insert(bad_col=1)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot delete from a view\.'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf'Cannot delete from a view\. Delete from its base table {base_hint}',
+        ):
             _ = v.delete()
 
         # base-query clauses that create_view() rejects

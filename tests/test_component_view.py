@@ -253,6 +253,25 @@ class TestComponentView:
             _ = pxt.create_view(p('test_view'), video_t, iterator=frame_iterator(1, fps=1))
         assert 'argument type Int does not match parameter type Video' in str(excinfo.value)
 
+        # a path or URL string for a Video parameter, as a literal and as a String column
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH,
+            match=r'An iterator runs only as the `iterator=` of a view, on a media column of the base table\.\n'
+            r'See: pxt guide views$',
+        ):
+            _ = frame_iterator('clip.mp4', fps=1)
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH,
+            match=r'Call the function on a file path or URL with `pxt\.eval_udf\(\)`\.\nSee: pxt guide expressions$',
+        ):
+            _ = pxtf.video.extract_frame('clip.mp4', timestamp=1.0)
+        paths_t = pxt.create_table(p('paths_tbl'), {'path': pxt.String})
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH,
+            match=r'Store the paths or URLs in a `pxt\.Video` column, which takes a file path or URL on insert\.$',
+        ):
+            _ = pxt.create_view(p('test_view'), paths_t, iterator=frame_iterator(paths_t.path, fps=1))
+
         # uncalled method
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'video\.reverse is the method reverse\(\)'):
             _ = pxt.create_view(p('test_view'), video_t, iterator=frame_iterator(video_t.video.reverse, fps=1))

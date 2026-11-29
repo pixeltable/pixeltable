@@ -184,10 +184,30 @@ class TestFastAPIModels:
         with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match="unknown column 'nosuchcol'"):
             router.add_delete_route(Notes, path='/e', match_columns=['nosuchcol'])
         # a view cannot be inserted into or deleted from, whether it is named by a model or by a table
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot insert into view'):
+        base_hint = r"Add the route on its base table instead; the view's rows follow from the base table's rows\.$"
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf"cannot insert into view 'big_notes'\. {base_hint}"
+        ):
             router.add_insert_route(BigNotes, path='/e')
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot delete from view'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf"cannot delete from view 'big_notes'\. {base_hint}"
+        ):
             router.add_delete_route(BigNotes, path='/e')
+        # a snapshot takes no insert, delete or compute route
+        snap_base = pxt.create_table(p('snap_base'), {'id': pxt.Int}, primary_key='id')
+        snap = pxt.create_snapshot(p('snap'), snap_base)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"cannot insert into snapshot '\w+': a snapshot's rows do not change\.$",
+        ):
+            router.add_insert_route(snap, path='/e')
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"cannot delete from snapshot '\w+': a snapshot's rows do not change\.$",
+        ):
+            router.add_delete_route(snap, path='/e')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"cannot compute snapshot '\w+'\.$"):
+            router.add_compute_route(snap, path='/e')
 
         # serving a route whose router was never bound names the route and its model
         @pxt.query

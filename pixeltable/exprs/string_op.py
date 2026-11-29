@@ -14,6 +14,13 @@ from .row_builder import RowBuilder
 from .sql_element_cache import SqlElementCache
 
 
+def concat_hint(other_type: ts.ColumnType) -> tuple[str, excs.GuideArea | None]:
+    """Return the hint for + between a String and a value of other_type, with the guide that explains it."""
+    if other_type.is_json_type():
+        return 'Cast the Json value to a String first, as in `t.data.title.astype(pxt.String | None)`.', 'json'
+    return "Build the string with `pxtf.string.format()`, as in `pxtf.string.format('Total: {0}', t.n)`.", None
+
+
 class StringOp(Expr):
     """
     Allows operations on strings
@@ -28,10 +35,13 @@ class StringOp(Expr):
         match operator:
             case StringOperator.CONCAT:
                 if not op1.col_type.is_string_type() or not op2.col_type.is_string_type():
+                    other_type = op2.col_type if op1.col_type.is_string_type() else op1.col_type
+                    hint, guide = concat_hint(other_type)
                     raise excs.RequestError(
                         excs.ErrorCode.TYPE_MISMATCH,
                         f'{self!s}: {operator} on strings requires `String` and `String`, '
-                        f'but operands have types `{op1.col_type}` and `{op2.col_type}`',
+                        f'but operands have types `{op1.col_type}` and `{op2.col_type}`. {hint}',
+                        guide=guide,
                     )
             case StringOperator.REPEAT:
                 if not (op1.col_type.is_string_type() and op2.col_type.is_int_type()) and not (

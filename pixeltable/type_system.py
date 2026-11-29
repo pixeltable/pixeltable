@@ -570,7 +570,11 @@ class ColumnType:
                     excs.ErrorCode.INVALID_TYPE,
                     f'Standard Python type `{name}` cannot be used here; use `{suggestion}` instead',
                 )
-        raise excs.RequestError(excs.ErrorCode.INVALID_TYPE, f'Unknown type: {t}')
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_TYPE,
+            f'Unknown type: {t!r}. Use a Pixeltable type, such as `pxt.String` or `pxt.Float`.',
+            guide='tables',
+        )
 
     @classmethod
     def from_json_schema(cls, schema: dict[str, Any]) -> ColumnType | None:
@@ -730,7 +734,12 @@ class ColumnType:
             return self._to_json_schema()
 
     def _to_json_schema(self) -> dict[str, Any]:
-        raise excs.RequestError(excs.ErrorCode.INVALID_TYPE, f'Pixeltable type {self} is not a valid JSON type')
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_TYPE,
+            f'Pixeltable type {self} is not a valid JSON type; the valid ones are String, Int, Float, Bool, UUID, '
+            'Array and Json.',
+            guide='udfs',
+        )
 
     def to_pydantic_type(self) -> Any:
         """Return the nominal Python type used to represent values of this column type in a Pydantic field type."""
@@ -1046,7 +1055,9 @@ class JsonType(ColumnType):
         result = cls.from_json_type_arg_r(json_type_arg)
         if not isinstance(result, JsonType):
             raise ValueError(
-                f'Invalid type schema: type argument does not represent a valid JSON type: {json_type_arg}'
+                f'Invalid type schema: type argument does not represent a valid JSON type: {json_type_arg}. '
+                '`pxt.Json[...]` takes a TypedDict, a Pydantic model, `list[...]`, `tuple[...]` or a dict of types, '
+                "such as `{'a': pxt.Int}`; a scalar column takes its own type, such as `pxt.Int`."
             )
         return result
 
@@ -1203,7 +1214,11 @@ class JsonType(ColumnType):
         if isinstance(val, pydantic.BaseModel):
             val = val.model_dump()
         if not self.__is_valid_json_literal(val):
-            raise TypeError(f'That literal is not a valid Pixeltable JSON object: {val!s}')
+            raise TypeError(
+                f'That literal is not a valid Pixeltable JSON object: {val!s}. A Json value can contain dicts with '
+                'string keys, lists, strings, numbers, booleans, None, images, NumPy arrays and bytes; convert '
+                'other values first, such as a `datetime` with `isoformat()`.\nSee: pxt guide json'
+            )
         if self.type_schema is not None:
             self.type_schema.validate_literal(val)
 
@@ -1937,7 +1952,8 @@ class _PxtType:
     """
 
     def __init__(self) -> None:
-        raise TypeError(f'Type `{type(self)}` cannot be instantiated.')
+        name = type(self).__name__
+        raise TypeError(f'Type `pxt.{name}` cannot be instantiated; write `pxt.{name}` without parentheses.')
 
     @classmethod
     def as_col_type(cls, nullable: bool) -> ColumnType:
@@ -1982,11 +1998,14 @@ class Array(np.ndarray, _PxtType):
         shape: tuple | None = None
         dtype: ColumnType | np.dtype | None = None
         if not any(typing.get_origin(param) is typing.Annotated or isinstance(param, type) for param in params):
-            raise TypeError('Array type parameter must include a dtype.')
+            raise TypeError('Array type parameter must include a dtype, such as `pxt.Array[(None, 512), pxt.Float]`.')
         for param in params:
             if isinstance(param, tuple):
                 if not all(n is None or (isinstance(n, int) and n >= 1) for n in param):
-                    raise TypeError(f'Invalid Array type parameter: {param}')
+                    raise TypeError(
+                        f'Invalid Array type parameter: {param}. The shape is a tuple of positive ints or None, '
+                        'such as `pxt.Array[(None, 512), pxt.Float]`.'
+                    )
                 if shape is not None:
                     raise TypeError(f'Duplicate Array type parameter: {param}')
                 shape = param
@@ -1998,7 +2017,10 @@ class Array(np.ndarray, _PxtType):
                 else:
                     dtype = ColumnType.normalize_type(param, allow_builtin_types=False)
             else:
-                raise TypeError(f'Invalid Array type parameter: {param}')
+                raise TypeError(
+                    f'Invalid Array type parameter: {param!r}. Pass a shape tuple and a dtype, such as '
+                    '`pxt.Array[(None, 512), pxt.Float]`.'
+                )
         return typing.Annotated[np.ndarray, ArrayType(shape=shape, dtype=dtype, nullable=False)]
 
     @classmethod

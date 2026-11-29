@@ -3,10 +3,16 @@ from __future__ import annotations
 import enum
 import traceback
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, NoReturn, Self
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, Self
+from uuid import UUID
 
 if TYPE_CHECKING:
     from pixeltable import exprs
+
+# an error's agent guide: pxt guide AREA prints pixeltable/agent_guides/AREA.md
+GuideArea = Literal[
+    'cli', 'cloud', 'expressions', 'indexes', 'json', 'providers', 'queries', 'serving', 'tables', 'udfs', 'views'
+]
 
 
 class ErrorCode(enum.Enum):
@@ -109,7 +115,17 @@ class Error(Exception):
     # Diagnostic text (e.g. an evaluation-environment stack trace)
     detail: str | None
 
-    def __init__(self, error_code: ErrorCode, message: str = '', *, retry_after: float | None = None) -> None:
+    # the agent guide that explains the error further; str() adds a 'See: pxt guide AREA' line
+    guide: GuideArea | None
+
+    def __init__(
+        self,
+        error_code: ErrorCode,
+        message: str = '',
+        *,
+        retry_after: float | None = None,
+        guide: GuideArea | None = None,
+    ) -> None:
         cls = type(self)
         # every error names what kind it is, so that a caller can catch one kind without catching all of them
         assert cls is not Error, 'raise a subclass of Error, not Error itself'
@@ -120,6 +136,7 @@ class Error(Exception):
         self.error_code = error_code
         self.retry_after = retry_after
         self.detail = None
+        self.guide = guide
 
     @property
     def message(self) -> str:
@@ -127,7 +144,12 @@ class Error(Exception):
         return self.args[0] if len(self.args) > 0 else ''
 
     def __str__(self) -> str:
-        return self.message if self.detail is None else f'{self.message}\n{self.detail}'
+        lines = [self.message]
+        if self.guide is not None:
+            lines.append(f'See: pxt guide {self.guide}')
+        if self.detail is not None:
+            lines.append(self.detail)
+        return '\n'.join(lines)
 
     def __reduce__(self) -> tuple[Any, ...]:
         """Supports copy and pickle, which would otherwise call __init__() with only the message."""
@@ -164,6 +186,8 @@ class Error(Exception):
             d['cause'] = self.__cause__.message
         if self.retry_after is not None:
             d['retry_after'] = self.retry_after
+        if self.guide is not None:
+            d['guide'] = self.guide
         if with_detail and self.detail is not None:
             d['detail'] = self.detail
         return d
@@ -183,7 +207,7 @@ class Error(Exception):
         """Build an instance of this class from to_dict() output. Subclasses with extra serialized state
         override this to restore it. Bypasses __init__ (which may require args not on the wire)."""
         err = cls.__new__(cls)
-        Error.__init__(err, error_code, d.get('message', ''), retry_after=d.get('retry_after'))
+        Error.__init__(err, error_code, d.get('message', ''), retry_after=d.get('retry_after'), guide=d.get('guide'))
         err.detail = d.get('detail')
         return err
 
@@ -235,11 +259,12 @@ class ExternalServiceError(Error):
         message: str = '',
         *,
         retry_after: float | None = None,
+        guide: GuideArea | None = None,
         provider: str | None = None,
         status_code: int | None = None,
         provider_error_code: str | None = None,
     ) -> None:
-        super().__init__(error_code, message, retry_after=retry_after)
+        super().__init__(error_code, message, retry_after=retry_after, guide=guide)
         self.provider = provider
         self.provider_http_status_code = status_code
         self.provider_error_code = provider_error_code
@@ -322,7 +347,8 @@ def raise_from_expr_eval_err(e: ExprEvalError) -> NoReturn:
     from pixeltable import exprs
 
     expr_msg = _truncate(e.expr_msg, _MAX_TEXT_LEN)
-    exc_msg = _truncate(str(e.exc), _MAX_TEXT_LEN)
+    # without the guide line and detail that str() adds: with_message() keeps the guide, and detail is set below
+    exc_msg = _truncate(e.exc.message if isinstance(e.exc, Error) else str(e.exc), _MAX_TEXT_LEN)
     msg = f'In row {e.row_num} the {expr_msg} encountered exception {type(e.exc).__name__}:\n{exc_msg}'
     if len(e.input_vals) > 0:
         input_msgs = []
@@ -359,14 +385,19 @@ class PixeltableDeprecationWarning(DeprecationWarning, PixeltableWarning):
     pass
 
 
-def table_was_dropped(identifier: Any = None) -> NotFoundError:
-    """
-    Creates an error to indicate that a table is not found (was dropped).
-
-    identifier (optional) can be a table ID or name
-    """
-    msg = 'Table was dropped' if identifier is None else f'Table was dropped (no record found for {identifier})'
-    return NotFoundError(ErrorCode.TABLE_NOT_FOUND, msg)
+def table_was_dropped(tbl_id: UUID | None = None, tbl_name: str | None = None) -> NotFoundError:
+    """Create the error for an operation on a table that was dropped or replaced."""
+    if tbl_name is not None:
+        msg = f'Table was dropped or replaced (table {tbl_name!r})'
+    elif tbl_id is not None:
+        msg = f'Table was dropped or replaced (table id {tbl_id})'
+    else:
+        msg = 'Table was dropped or replaced'
+    return NotFoundError(
+        ErrorCode.TABLE_NOT_FOUND,
+        f'{msg}. A Table handle or query from before the drop refers to the old table; '
+        'get the current table with `pxt.get_table()`.',
+    )
 
 
 def is_table_not_found_error(e: BaseException) -> bool:

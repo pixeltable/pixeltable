@@ -347,7 +347,10 @@ def get_module_services(module: ModuleType, file: str) -> tuple[fastapi.FastAPI 
     if len(routers) == 0 and len(apps) == 0:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
-            f'{file}: needs to have at least one FastAPIRouter or FastAPI application object',
+            f'{file}: needs to have at least one FastAPIRouter or FastAPI application object. Declare a router, such '
+            'as `api = FastAPIRouter()` (from `pixeltable.serving`). To create the tables of a file without routes, '
+            'run `pxt schema update` instead.',
+            guide='serving',
         )
     if len(apps) > 1:
         raise excs.RequestError(

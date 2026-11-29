@@ -72,3 +72,28 @@ class TestExceptions:
                 'a detail',
             )
             assert (clone.provider, clone.provider_http_status_code) == ('bedrock', 429)
+
+    def test_guide(self) -> None:
+        """str() adds a line with `pxt guide AREA` between the message and the detail; the guide survives
+        serialization, copy, pickle and with_message()."""
+        err = excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, 'Bad name.', guide='tables')
+        err.detail = 'a detail'
+        assert err.message == 'Bad name.'
+        assert str(err) == 'Bad name.\nSee: pxt guide tables\na detail'
+        assert err.to_dict() == {
+            'error_code': 'INVALID_COLUMN_NAME',
+            'message': 'Bad name.',
+            'retryable': False,
+            'guide': 'tables',
+        }
+        for clone in (
+            excs.Error.from_dict(err.to_dict(with_detail=True)),
+            copy.copy(err),
+            pickle.loads(pickle.dumps(err)),
+        ):
+            assert str(clone) == 'Bad name.\nSee: pxt guide tables\na detail'
+        assert str(err.with_message('Other name.')) == 'Other name.\nSee: pxt guide tables'
+
+        err = excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, 'Bad name.')
+        assert str(err) == 'Bad name.'
+        assert 'guide' not in err.to_dict()

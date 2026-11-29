@@ -777,7 +777,9 @@ class TestQuery:
         # Python-only filter forces a non-SQL plan
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=re.escape('count() cannot be used: query plan contains a non-SQL node'),
+            match=re.escape(
+                'count() cannot be used: count() runs in SQL, and this query evaluates part of its where() in Python'
+            ),
         ):
             _ = t.where(t.img.width > 100).count()
 

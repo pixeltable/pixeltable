@@ -419,8 +419,8 @@ def reject_local_dest_in_project(dest: str, setting: str, error_code: excs.Error
         raise excs.RequestError(
             error_code,
             f'{setting} {dest!r} is inside the project directory {project_root}, which `pxt db update` uploads. '
-            'Use a directory outside the project, or an object store URL such as `s3://bucket/prefix`. '
-            'See: pxt guide tables',
+            'Use a directory outside the project, or an object store URL such as `s3://bucket/prefix`.',
+            guide='tables',
         )
 
 
@@ -607,7 +607,8 @@ class ObjectOps:
                     excs.ErrorCode.INVALID_ARGUMENT,
                     f'{error_col_str}: a local filesystem `destination` is not supported for a hosted table. Omit '
                     '`destination=` to use the default destination, or pass an object store URL such as '
-                    '`s3://bucket/prefix`. See: pxt guide tables',
+                    '`s3://bucket/prefix`.',
+                    guide='tables',
                 )
         if dest is not None:
             reject_local_dest_in_project(dest, f'{error_col_str}: `destination`', excs.ErrorCode.INVALID_ARGUMENT)

@@ -141,7 +141,9 @@ class frame_iterator(pxt.PxtIterator[Frame]):
         # TODO: determine the duration when the headers don't record it, without scanning the whole file
         if self.video_duration is None and self.num_frames is not None:
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Could not determine duration of video: {video}'
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Could not determine duration of video: {video}. `num_frames=` needs the duration in the video '
+                'header; pass `fps=` instead.',
             )
 
         # If self.fps or self.num_frames is specified, we cannot rely on knowing in advance which frame positions will

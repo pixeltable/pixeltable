@@ -431,7 +431,10 @@ def create_view(
 
         if iterator is not None and not isinstance(iterator, func.GeneratingFunctionCall):
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_EXPRESSION, 'The specified `iterator` is not a valid Pixeltable iterator'
+                excs.ErrorCode.INVALID_EXPRESSION,
+                'The specified `iterator` is not a valid Pixeltable iterator. Pass an iterator call on a column of the '
+                'base table, as in `iterator=frame_iterator(videos.video, fps=1.0)`; `pxt functions --kind iterator` '
+                'lists the iterators.',
             )
 
         if comment is not None and not isinstance(comment, str):
