@@ -16,7 +16,7 @@ class PathArgHint(NamedTuple):
     """What to do instead of passing a file path or URL string to a media parameter."""
 
     text: str
-    guide: excs.GuideArea
+    guide: excs.GuideTopic
 
 
 @dataclasses.dataclass

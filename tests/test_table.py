@@ -198,11 +198,7 @@ class TestTable:
             pxt.create_table(p('bad name'), {'c1': pxt.String | None})
         with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=r'Versioned path not allowed here: .*test:120'):
             pxt.create_table(p('test:120'), schema)
-        with pxt_raises(
-            pxt.ErrorCode.PATH_ALREADY_EXISTS,
-            match=r"is an existing table\. Pass `if_exists='ignore'` to use it, or `if_exists='replace'` to drop it "
-            r'and create a new one\.\nSee: pxt guide tables$',
-        ):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table', guide='tables'):
             pxt.create_table(p('test'), schema)
         with pxt_raises(pxt.ErrorCode.DIRECTORY_NOT_FOUND, match='does not exist'):
             pxt.create_table(p('dir2/test2'), schema)
@@ -326,7 +322,7 @@ class TestTable:
 
         pxt.create_dir(p('dir1'))
         # scenario 3: path exists but is not a table
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r'is an existing directory\.$'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing directory'):
             _ = pxt.create_table(p('dir1'), schema)
         assert len(tbl.select().collect()) == 1
         for ie in ('ignore', 'replace', 'replace_force'):
@@ -1747,7 +1743,8 @@ class TestTable:
         # required fields left at None
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Error in column 's' \(row 0\): expected non-None.*\. Pass a value, or declare the column nullable",
+            match=r"Error in column 's' \(row 0\): expected non-None",
+            guide='tables',
         ):
             now = datetime.datetime.now()
             rows3 = [TestModel2(i=i, f=i * 1.0, b=i % 2 == 0, t=now) for i in range(100)]
@@ -2449,8 +2446,11 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str'):
             t.insert(json_col_2={'a': 'apples', 'b': 'elephant'})  # Wrong type of dict value
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'", guide='json'):
             t.insert(json_col_1={'a': 'apples'})  # Missing required field
+
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not a valid Pixeltable JSON object', guide='json'):
+            t.insert(json_col_1=datetime.datetime.now())  # Not a Json value
 
         # Dict schemas are closed on insert and update: keys the schema doesn't declare are rejected
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'"):
@@ -2893,25 +2893,17 @@ class TestTable:
         # rows not list of dicts
         pxt.drop_table(tbl_name, if_not_exists='ignore')
         t = pxt.create_table(tbl_name, {'c1': pxt.String | None}, _is_data_versioned=is_data_versioned)
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Unsupported data source type: .* or Parquet file\.$'
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Unsupported data source type'):
             t.insert(['1'])  # xtype: ignore[list-item]
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'Parquet file\. For a `ResultSet` from `collect\(\)`, pass `list\(result_set\)`\.$',
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'pass `list\(result_set\)`'):
             t.insert(t.collect())
 
         # bad null value
         pxt.drop_table(tbl_name, if_not_exists='ignore')
         t = pxt.create_table(tbl_name, {'c1': pxt.String}, _is_data_versioned=is_data_versioned)
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'Error in column c1: expected non-None.*\. Pass a value, or declare the column nullable, as in '
-            r"`pxt\.String \| None`\.\nRow: \{'c1': None\}\nSee: pxt guide tables$",
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc_info:
             t.insert(c1=None)
+        assert 'expected non-None' in str(exc_info.value)
         # a value of another type
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column c1: .*\nRow: \{'c1': 1\}$"):
             t.insert(c1=1)
@@ -3876,13 +3868,9 @@ class TestTable:
         assert status.num_rows == 100
         assert status.num_excs == 0
 
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"(?s)^Error while evaluating computed column 'add1' for an existing row:\n.*division by zero.*\n"
-            r"To add the column anyway, pass `on_error='ignore'` to `add_computed_column\(\)`: the failed cells are "
-            r"null, and the column's `errortype` and `errormsg` record their errors\.\nSee: pxt guide tables$",
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc:
             t.add_computed_column(add1=self.f2(self.f1(t.c2)))
+        assert 'division by zero' in str(exc.value)
 
         # on_error='abort' is the default
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc:

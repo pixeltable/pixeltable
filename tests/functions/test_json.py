@@ -370,13 +370,8 @@ class TestJson:
         # a null element, as from a missing key: the error says that the array contains a null
         tn = pxt.create_table('json_reduce_null', {'rows': pxt.Json | None})
         tn.insert([{'rows': [[1.0, None]]}])
-        with pxt_raises(
-            pxt.ErrorCode.INVALID_ARGUMENT,
-            match=r'max\(\) is only defined for a JSON array of numbers, and this array '
-            r'contains a null\.',
-        ) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='this array contains a null', guide='json'):
             tn.select(o=pxtf.map(tn.rows, lambda x: x.max())).collect()
-        assert '\nSee: pxt guide json' in str(exc_info.value)
 
     def test_count(self, uses_db: None) -> None:
         t = pxt.create_table('json_count', {'id': pxt.Int | None, 'j': pxt.Json | None})

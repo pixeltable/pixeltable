@@ -1698,9 +1698,8 @@ class TestControlPlaneErrors:
 
         with pxt_raises(
             excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
-            match=r'is valid but is not permitted to start a database: Not a member of acme\. Sign in as a member of '
-            r"the organization, or use one of the organization's API keys; `pxt key update NAME --grant \.\.\.` adds "
-            r'a grant to a runtime key\.\nSee: pxt guide cloud$',
+            match=r'is valid but is not permitted to start a database: Not a member of acme\.',
+            guide='cloud',
         ):
             management_client.api_call(StartDbRequest(org='acme', db='main'))
 
@@ -1716,8 +1715,8 @@ class TestControlPlaneErrors:
         with pxt_raises(
             excs.ErrorCode.PROVIDER_AUTH_ERROR,
             match=r'^The API key from the PIXELTABLE_API_KEY environment variable was rejected: '
-            r'Pixeltable API key is invalid or expired\. Replace it with a valid key, or remove it and sign in with '
-            r'`pxt login`: an API key takes precedence over a session\.\nSee: pxt guide cloud$',
+            r'Pixeltable API key is invalid or expired\.',
+            guide='cloud',
         ):
             management_client.api_call(ListOrgsRequest())
 

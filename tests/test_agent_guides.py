@@ -71,15 +71,15 @@ class TestAgentGuides:
             sys.modules.pop(module_name, None)
 
     def test_guide_references(self) -> None:
-        """GuideArea lists every guide except review.md, and each `pxt guide AREA` in pixeltable, pixeltable_cli
+        """GuideTopic lists every guide except review.md, and each `pxt guide TOPIC` in pixeltable, pixeltable_cli
         and the guides refers to an existing guide."""
-        areas = {path.stem for path in GUIDES}
+        topics = {path.stem for path in GUIDES}
         # review.md has the lint rules and is no error's guide
-        assert set(typing.get_args(pxt.exceptions.GuideArea)) == areas - {'review'}
+        assert set(typing.get_args(pxt.exceptions.GuideTopic)) == topics - {'review'}
         packages = (pathlib.Path(pxt.__file__).parent, pathlib.Path(pixeltable_cli.__file__).parent)
         for source in [*GUIDES, *(path for package in packages for path in package.rglob('*.py'))]:
-            for area in re.findall(r'pxt guide ([a-z_]+)', source.read_text(encoding='utf-8')):
-                assert area in areas, f'{source}: pxt guide {area}'
+            for topic in re.findall(r'pxt guide ([a-z_]+)', source.read_text(encoding='utf-8')):
+                assert topic in topics, f'{source}: pxt guide {topic}'
 
     @pytest.mark.parametrize('guide', GUIDES, ids=[path.stem for path in GUIDES])
     def test_commands(self, guide: pathlib.Path) -> None:

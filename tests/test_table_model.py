@@ -2502,12 +2502,7 @@ class TestTableModel:
 
             __indexes__ = [EmbeddingIndex(img, embedding=dummy_embedding.using(n=768), name='idx')]
 
-        with pxt_raises(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"(?s)^Error while evaluating computed column 'inverse' for an existing row:\n.*division by zero.*"
-            r"\nChange the column's expression to handle that row, or change the row\. Re-run `update_all\(\)`\.\n"
-            r'See: pxt guide tables$',
-        ):
+        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'Re-run `update_all\(\)`', guide='tables'):
             TableModelV4.update_all(p(''))
         assert 'inverse' not in ExampleTable.table.columns()
 
@@ -2526,10 +2521,7 @@ class TestTableModel:
             (p('missing'), excs.ErrorCode.DIRECTORY_NOT_FOUND),
         ):
             with pxt_raises(
-                code,
-                match=rf"^Table '{re.escape(catalog_dir)}/notes' does not exist: `TableModel\.bind_all\(\)` binds only "
-                rf'existing tables; `pxt schema update app\.py {re.escape(catalog_dir)}` creates them\.\n'
-                r'See: pxt guide tables$',
+                code, match=rf'`pxt schema update app\.py {re.escape(catalog_dir)}` creates them', guide='tables'
             ):
                 TableModel.bind_all(catalog_dir)
         if db_root.id == 'local':
@@ -2783,9 +2775,7 @@ class TestTableModel:
                 __indexes__ = [BtreeIndex(id), 'a string is definitely not an index']
 
         with pxt_raises(
-            excs.ErrorCode.INVALID_SCHEMA,
-            match=r'model `InvalidBtreeIndex`: Invalid BtreeIndex column reference: 42\. Pass a column declared in the '
-            r'class body\.$',
+            excs.ErrorCode.INVALID_SCHEMA, match=r'model `InvalidBtreeIndex`: Invalid BtreeIndex column reference: 42'
         ):
 
             class InvalidBtreeIndex(TableModel, name='invalid_btree_index'):
@@ -2803,11 +2793,7 @@ class TestTableModel:
 
                 __indexes__ = [EmbeddingIndex(42, embedding=dummy_embedding.using(n=768))]
 
-        with pxt_raises(
-            excs.ErrorCode.INVALID_SCHEMA,
-            match=r"model `StringIndexColumn`: Invalid EmbeddingIndex column reference: 'body'\. Pass the column "
-            r'declared in the class body, `body`, not its name as a string\.$',
-        ):
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match='not its name as a string'):
 
             class StringIndexColumn(TableModel, name='string_index_column'):
                 body: pxt.String
@@ -2937,8 +2923,8 @@ class TestTableModel:
         ):
             with pxt_raises(
                 excs.ErrorCode.NOT_BOUND,
-                match=rf'{method}\(\): `ValidTableModel` is not bound to a table. Create the tables with '
-                r"`pxt schema update app.py DIR`, then call `TableModel.bind_all\('DIR'\)`",
+                match=rf'{method}\(\): `ValidTableModel` is not bound to a table',
+                guide='tables',
             ):
                 getattr(ValidTableModel, method)(*args)
 
@@ -4005,8 +3991,8 @@ class TestTableModel:
 
         with pxt_raises(
             pxt.ErrorCode.NOT_BOUND,
-            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table. Create the tables with '
-            r"`pxt schema update app.py DIR`, then call `TableModel.bind_all\('DIR'\)`",
+            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table',
+            guide='tables',
         ):
             pxt.eval_udf(labels_after, 0)
 

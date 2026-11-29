@@ -14,7 +14,7 @@ from .row_builder import RowBuilder
 from .sql_element_cache import SqlElementCache
 
 
-def concat_hint(other_type: ts.ColumnType) -> tuple[str, excs.GuideArea | None]:
+def concat_hint(other_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
     """Return the hint for + between a String and a value of other_type, with the guide that explains it."""
     if other_type.is_json_type():
         return 'Cast the Json value to a String first, as in `t.data.title.astype(pxt.String | None)`.', 'json'

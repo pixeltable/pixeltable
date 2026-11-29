@@ -43,10 +43,13 @@ if TYPE_CHECKING:
     from pixeltable.api import RowData, TableDataSource
 
 
-def _invalid_value_detail(e: TypeError, val: Any) -> str:
+def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
+    """Return the detail of the error for val, which col_type refuses with e, and the guide that explains it."""
     msg = str(e)
     detail = msg[0].lower() + msg[1:]
-    return f'{detail}. {NULLABLE_HINT}' if val is None else detail
+    if val is None:
+        return f'{detail}. {NULLABLE_HINT}', 'tables'
+    return detail, 'json' if col_type.is_json_type() else None
 
 
 class TableDataConduitFormat(str, enum.Enum):
@@ -307,10 +310,11 @@ class RowDataTableDataConduit(TableDataConduit):
             try:
                 checked_val = self.pxt_schema[col_name].create_literal(val)
             except TypeError as e:
+                detail, guide = _invalid_value_detail(e, val, self.pxt_schema[col_name])
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Error in column {col_name}: {_invalid_value_detail(e, val)}\nRow: {row}',
-                    guide='tables' if val is None else None,
+                    f'Error in column {col_name}: {detail}\nRow: {row}',
+                    guide=guide,
                 ) from e
             output_row[col_name] = checked_val
         return output_row
@@ -846,10 +850,11 @@ class PydanticTableDataConduit(TableDataConduit):
             try:
                 pxt_row[col_name] = col_type.create_literal(val)
             except TypeError as e:
+                detail, guide = _invalid_value_detail(e, val, col_type)
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Error in column {col_name!r} (row {i}): {_invalid_value_detail(e, val)}',
-                    guide='tables' if val is None else None,
+                    f'Error in column {col_name!r} (row {i}): {detail}',
+                    guide=guide,
                 ) from e
         return pxt_row
 

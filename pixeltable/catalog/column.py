@@ -517,6 +517,8 @@ class Column:
         self.value_expr_dict = self._value_expr.as_dict()
 
     def check_value_expr(self) -> None:
+        from .utils import check_no_cellmd_refs  # utils imports this module
+
         assert self._value_expr is not None
         self._value_expr.check_method_refs(f'Column {self.name!r}: ')
         self._value_expr.validate_storable(f'Computed column {self.name!r}')
@@ -656,16 +658,3 @@ class Column:
         assert self.tbl_handle is not None
         assert other.tbl_handle is not None
         return self.tbl_handle.id == other.tbl_handle.id and self.id == other.id
-
-
-def check_no_cellmd_refs(value_expr: exprs.Expr) -> None:
-    """Raise if value_expr reads the errortype or errormsg property of a column."""
-    for e in value_expr.subexprs(expr_class=exprs.ColumnPropertyRef, traverse_matches=False):
-        if e.is_cellmd_prop():
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Use of a reference to the {e.prop.name.lower()!r} property of another column '
-                f'is not allowed in a computed column. Read it in a query instead, such as '
-                f'`t.where(t.{e!s} != None)`.',
-                guide='tables',
-            )

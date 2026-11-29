@@ -9,8 +9,8 @@ from uuid import UUID
 if TYPE_CHECKING:
     from pixeltable import exprs
 
-# an error's agent guide: pxt guide AREA prints pixeltable/agent_guides/AREA.md
-GuideArea = Literal[
+# an error's agent guide: pxt guide TOPIC prints pixeltable/agent_guides/TOPIC.md
+GuideTopic = Literal[
     'cli', 'cloud', 'expressions', 'indexes', 'json', 'providers', 'queries', 'serving', 'tables', 'udfs', 'views'
 ]
 
@@ -115,8 +115,8 @@ class Error(Exception):
     # Diagnostic text (e.g. an evaluation-environment stack trace)
     detail: str | None
 
-    # the agent guide that explains the error further; str() adds a 'See: pxt guide AREA' line
-    guide: GuideArea | None
+    # the agent guide that explains the error further; str() adds a 'See: pxt guide TOPIC' line
+    guide: GuideTopic | None
 
     def __init__(
         self,
@@ -124,7 +124,7 @@ class Error(Exception):
         message: str = '',
         *,
         retry_after: float | None = None,
-        guide: GuideArea | None = None,
+        guide: GuideTopic | None = None,
     ) -> None:
         cls = type(self)
         # every error names what kind it is, so that a caller can catch one kind without catching all of them
@@ -259,7 +259,7 @@ class ExternalServiceError(Error):
         message: str = '',
         *,
         retry_after: float | None = None,
-        guide: GuideArea | None = None,
+        guide: GuideTopic | None = None,
         provider: str | None = None,
         status_code: int | None = None,
         provider_error_code: str | None = None,

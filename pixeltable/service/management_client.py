@@ -235,7 +235,7 @@ def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> ex
             'to a runtime key.',
             guide='cloud',
         )
-    guide: excs.GuideArea | None = None
+    guide: excs.GuideTopic | None = None
     if sent.kind == 'session':
         message = f'Your Pixeltable session was rejected: {reason}. {auth.SIGN_IN_AGAIN}'
     elif sent.kind == 'trial':

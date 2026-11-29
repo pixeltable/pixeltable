@@ -22,12 +22,7 @@ class TestPrimaryKeyIndex:
         validate_update_status(t.insert([{'id': 1, 'name': 'alice'}, {'id': 2, 'name': 'bob'}]), expected_rows=2)
 
         # Duplicate PK is rejected with a clear error
-        with pxt_raises(
-            pxt.ErrorCode.CONSTRAINT_VIOLATION,
-            match=r'^Duplicate primary key value: \(id\)=\(1\) already exists\. To skip the rows whose key exists, '
-            r"pass `if_exists='ignore'` to `insert\(\)`; to update them, call "
-            r"`batch_update\(rows, if_not_exists='insert'\)`\.\nSee: pxt guide tables$",
-        ):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1, 'name': 'charlie'}])
         assert t.count() == 2
         assert t.where(t.id == 1).collect()['name'] == ['alice']

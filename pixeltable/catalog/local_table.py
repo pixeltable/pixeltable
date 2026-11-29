@@ -30,7 +30,7 @@ from pixeltable.utils.formatter import Formatter
 from ..exprs import ColumnRef
 from ..utils.description_helper import DescriptionHelper
 from ..utils.filecache import FileCache
-from .column import Column, check_no_cellmd_refs
+from .column import Column
 from .globals import (
     _ROWID_COLUMN_NAME,
     IfExistsParam,
@@ -47,6 +47,7 @@ from .table_path import TableVersionPath
 from .table_version_handle import TableVersionHandle
 from .types import QColumnId
 from .update_status import UpdateStatus
+from .utils import check_no_cellmd_refs
 
 if TYPE_CHECKING:
     import torch.utils.data

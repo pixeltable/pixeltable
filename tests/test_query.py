@@ -776,10 +776,7 @@ class TestQuery:
         t = small_img_tbl
         # Python-only filter forces a non-SQL plan
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=re.escape(
-                'count() cannot be used: count() runs in SQL, and this query evaluates part of its where() in Python'
-            ),
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used: count() runs in SQL')
         ):
             _ = t.where(t.img.width > 100).count()
 

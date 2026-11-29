@@ -1217,7 +1217,7 @@ class JsonType(ColumnType):
             raise TypeError(
                 f'That literal is not a valid Pixeltable JSON object: {val!s}. A Json value can contain dicts with '
                 'string keys, lists, strings, numbers, booleans, None, images, NumPy arrays and bytes; convert '
-                'other values first, such as a `datetime` with `isoformat()`.\nSee: pxt guide json'
+                'other values first, such as a `datetime` with `isoformat()`.'
             )
         if self.type_schema is not None:
             self.type_schema.validate_literal(val)

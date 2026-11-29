@@ -244,17 +244,14 @@ class TestSnapshot:
         snap_name = p('snap')
         snap = pxt.create_snapshot(snap_name, tbl)
         display_str = f'snapshot {snap_name!r}'
-        snapshot_hint = r"A snapshot's rows do not change\.\nSee: pxt guide views$"
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=rf'{display_str}: Cannot insert into a snapshot\. {snapshot_hint}',
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'{display_str}: Cannot insert into a snapshot.', guide='views'
         ):
             _ = snap.insert([{'c3': 1.0}])
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=rf'{display_str}: Cannot insert into a snapshot\. {snapshot_hint}',
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'{display_str}: Cannot insert into a snapshot.', guide='views'
         ):
             _ = snap.insert(c3=1.0)
 
@@ -266,8 +263,7 @@ class TestSnapshot:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'{display_str}: Cannot add columns to a snapshot.'):
             snap.add_columns({'non_existing_col1': pxt.String | None, 'non_existing_col2': pxt.String | None})
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=rf'{display_str}: Cannot delete from a snapshot\. {snapshot_hint}',
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'{display_str}: Cannot delete from a snapshot.', guide='views'
         ):
             _ = snap.delete()
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'{display_str}: Cannot update a snapshot.'):

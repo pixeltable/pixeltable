@@ -74,7 +74,7 @@ class TestExceptions:
             assert (clone.provider, clone.provider_http_status_code) == ('bedrock', 429)
 
     def test_guide(self) -> None:
-        """str() adds a line with `pxt guide AREA` between the message and the detail; the guide survives
+        """str() adds a line with `pxt guide TOPIC` between the message and the detail; the guide survives
         serialization, copy, pickle and with_message()."""
         err = excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, 'Bad name.', guide='tables')
         err.detail = 'a detail'

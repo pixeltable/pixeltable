@@ -364,7 +364,7 @@ class RequestFailedError(Exception):
     detail: str  # the reason, without the status
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
-    guide: str | None  # the area of the agent guide that explains the error, such as 'tables'
+    guide: str | None  # the topic of the agent guide that explains the error, such as 'tables'
 
     def __init__(
         self,

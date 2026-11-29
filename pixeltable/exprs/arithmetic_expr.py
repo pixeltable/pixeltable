@@ -62,7 +62,7 @@ class ArithmeticExpr(Expr):
 
     def _operand_hint(
         self, operand_type: ts.ColumnType, other_type: ts.ColumnType
-    ) -> tuple[str, excs.GuideArea | None]:
+    ) -> tuple[str, excs.GuideTopic | None]:
         """Return the hint for an operand of operand_type that is not numeric, with the guide that explains it."""
         if operand_type.is_string_type() and self.operator == ArithmeticOperator.ADD:
             return concat_hint(other_type)

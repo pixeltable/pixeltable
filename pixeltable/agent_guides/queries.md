@@ -135,9 +135,12 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   key.
 - Known issue (PXT-1802): a window function in `where()` selects the wrong rows. Select the window function instead,
   and filter the results in Python.
-- A window function sorts the rows by its `group_by=` expressions, then by its `order_by=` expressions. An
-  `order_by()` that starts with other expressions raises `Incompatible ordering requirements`; start `order_by()` with
-  the window function's expressions, or sort the collected rows.
+- A query with a window function returns its rows sorted by the function's `group_by=` expressions, then by its
+  `order_by=` expressions in ascending order.
+- `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`
+  expression may sort descending. With the running total above, `order_by(t.region)` and
+  `order_by(t.region, t.id, t.amount)` work, while `order_by(t.amount)` and `order_by(t.region, t.amount)` raise
+  `Incompatible ordering requirements`; sort the collected rows instead.
 - Two window functions whose sort orders conflict raise the same error; compute them in separate queries.
 - `distinct()` removes duplicate rows.
 - Defining a computed column with an aggregate raises `aggregate functions are not supported in computed columns`.

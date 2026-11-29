@@ -126,7 +126,7 @@ ingest.add_query_route(path='/find', query=find_doc)
 - On a Pixeltable error, a route returns the HTTP status of the error code and
   `{"detail": {"error_code": ..., "message": ..., "retryable": ...}}`.
 - When the error has a retry delay, the response also has `retry_after` and a `Retry-After` header.
-- When a guide explains the error, `detail` also has `guide`, the area of `pxt guide AREA`.
+- When a guide explains the error, `detail` also has `guide`, the topic of `pxt guide TOPIC`.
 - On a duplicate primary key, a route returns 422 `CONSTRAINT_VIOLATION`.
 - When a computed column's expression raises an exception, the route returns 400 and stores nothing; `message`
   contains the exception.
