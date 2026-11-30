@@ -1960,9 +1960,15 @@ class TestFunction:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='has no matching signature'):
             fn(t.c3, t.c3)
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'has no matching signature for arguments to using\(\) \(z=17\)'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z\); expected one of',
         ):
             self.overloaded_udf.using(z=17)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z, api_key\); expected one of',
+        ):
+            self.overloaded_udf.using(z='b', api_key='sk-123')
 
         res = t.select(fc_str2, fc_int2).order_by(t.c2).collect()
         res_direct = t.select(format('{0}{1}', t.c1, t.c1), t.c2 + t.c2 + 1).order_by(t.c2).collect()

@@ -425,10 +425,10 @@ class Function(ABC):
                 except (TypeError, excs.Error):
                     continue
             if len(templates) == 0:
-                provided = ', '.join(f'{k}={v!r}' for k, v in kwargs.items())
+                arg_names = ', '.join(kwargs)
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Function {self.name!r} has no matching signature for arguments to using() ({provided}); '
+                    f'Function {self.name!r} has no matching signature for arguments to using() ({arg_names}); '
                     f'expected one of:\n{self._signatures_str()}',
                 )
             return ExprTemplateFunction(templates)
