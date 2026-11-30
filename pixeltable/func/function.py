@@ -199,26 +199,36 @@ class Function(ABC):
     def __call__(self, *args: Any, **kwargs: Any) -> 'exprs.FunctionCall':
         from pixeltable import exprs
 
-        args = [exprs.Expr.from_object(arg) for arg in args]
-        kwargs = {k: exprs.Expr.from_object(v) for k, v in kwargs.items()}
+        arg_exprs, kwarg_exprs = self._create_call_args(args, kwargs)
+        resolved_fn, bound_args = self._bind_to_matching_signature(arg_exprs, kwarg_exprs)
+        return_type = resolved_fn.call_return_type(bound_args)
 
-        for i, expr in enumerate(args):
+        return exprs.FunctionCall(resolved_fn, arg_exprs, kwarg_exprs, return_type)
+
+    def _create_call_args(
+        self, args: Sequence[Any], kwargs: dict[str, Any]
+    ) -> tuple[list[exprs.Expr], dict[str, exprs.Expr]]:
+        from pixeltable import exprs
+
+        arg_exprs: list[exprs.Expr] = []
+        for i, arg in enumerate(args):
+            expr = exprs.Expr.from_object(arg)
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
                     f'Argument {i + 1} in call to {self.self_path!r} is not a valid Pixeltable expression',
                 )
-        for param_name, expr in kwargs.items():
+            arg_exprs.append(expr)
+        kwarg_exprs: dict[str, exprs.Expr] = {}
+        for param_name, arg in kwargs.items():
+            expr = exprs.Expr.from_object(arg)
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
                     f'Argument {param_name!r} in call to {self.self_path!r} is not a valid Pixeltable expression',
                 )
-
-        resolved_fn, bound_args = self._bind_to_matching_signature(args, kwargs)
-        return_type = resolved_fn.call_return_type(bound_args)
-
-        return exprs.FunctionCall(resolved_fn, args, kwargs, return_type)
+            kwarg_exprs[param_name] = expr
+        return arg_exprs, kwarg_exprs
 
     def _bind_to_matching_signature(self, args: Sequence[Any], kwargs: dict[str, Any]) -> tuple[Self, dict[str, Any]]:
         result: int = -1

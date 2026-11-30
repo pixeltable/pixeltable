@@ -162,9 +162,9 @@ def model_base(cls_name: str = 'TableModel') -> type[TableModelMeta]:
                 'One or more tables cannot be updated, because their models are inconsistent '
                 'with the existing table(s) in the catalog.\n'
                 f'{detail}\n'
-                'Revert these changes in the models. To change such a property of a column, add a column with the '
-                'new property under another name, copy the values into it with `update()`, and then remove the old '
-                'column.',
+                'Revert these changes in the models, or give the changed model a new table name. To change such a '
+                'property of a column other than `primary_key`, add a column with the new property under another '
+                'name, copy the values of an input column into it with `update()`, and then remove the old column.',
                 guide='tables',
             )
 

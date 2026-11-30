@@ -3336,17 +3336,18 @@ class Catalog(CatalogBase):
 
         is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
         is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
+        has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
 
         # IfExistsParam.ERROR: Error given there is existing schema object
         if if_exists == IfExistsParam.ERROR:
             msg = f'Path {path!r} is an existing {obj._display_name()}.'
             if not is_expected_type:
                 raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg)
-            raise excs.AlreadyExistsError(
-                excs.ErrorCode.PATH_ALREADY_EXISTS,
-                f"{msg} Pass `if_exists='ignore'` to use it, or `if_exists='replace'` to drop it and create a new one.",
-                guide='tables',
-            )
+            if has_other_base:
+                msg += " It has a different base table; pass `if_exists='replace'` to drop it and create a new one."
+            else:
+                msg += " Pass `if_exists='ignore'` to use it, or `if_exists='replace'` to drop it and create a new one."
+            raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg, guide='tables')
 
         # IfExistsParam.IGNORE: Return existing object if it matches expected type (and base table for views/snapshots)
         if if_exists == IfExistsParam.IGNORE:
@@ -3363,16 +3364,12 @@ class Catalog(CatalogBase):
                 raise excs.AlreadyExistsError(
                     excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} already exists and is not a {obj_type_str}'
                 )
-            # for views/snapshots, verify the base table matches
-            if isinstance(obj, View):
-                obj_base = obj._base_tbl_id
-                new_base = base.tbl_id if base is not None else None
-                if obj_base != new_base:
-                    obj_type_str = 'snapshot' if expected_snapshot else 'view'
-                    raise excs.AlreadyExistsError(
-                        excs.ErrorCode.PATH_ALREADY_EXISTS,
-                        f'Path {path!r} already exists as a {obj_type_str} with a different base table',
-                    )
+            if has_other_base:
+                obj_type_str = 'snapshot' if expected_snapshot else 'view'
+                raise excs.AlreadyExistsError(
+                    excs.ErrorCode.PATH_ALREADY_EXISTS,
+                    f'Path {path!r} already exists as a {obj_type_str} with a different base table',
+                )
             return obj
 
         # IfExistsParam.REPLACE or IfExistsParam.REPLACE_FORCE

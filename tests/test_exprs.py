@@ -2524,6 +2524,17 @@ class TestExprs:
             match=r"Argument 'eggs' in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression",
         ):
             udf1(eggs=bool)
+        # sum() has several signatures, count() one
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 2 in call to 'pixeltable.functions.globals.sum' is not a valid Pixeltable expression",
+        ):
+            pxtf.sum(t.c2, bool)
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 1 in call to 'pixeltable.functions.globals.count' is not a valid Pixeltable expression",
+        ):
+            pxtf.count(bool)
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):

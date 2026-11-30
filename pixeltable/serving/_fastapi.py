@@ -417,11 +417,11 @@ def _validate_type_hint(annot: TypeForm, col_type: ts.ColumnType, *, subject: st
     """Check that a type annotation is interpretable and compatible with a ColumnType."""
     # media values are served as /media URL strings
     expected_col_type = ts.StringType(nullable=col_type.nullable) if col_type.is_media_type() else col_type
-    fix = (
-        'The route passes a media value as a URL string, so annotate it with `str`.'
-        if col_type.is_media_type()
-        else f'Annotate it with a type that accepts {expected_col_type}.'
-    )
+    if col_type.is_media_type():
+        str_annot = 'str | None' if col_type.nullable else 'str'
+        fix = f'The route passes a media value as a URL string, so annotate it with `{str_annot}`.'
+    else:
+        fix = f'Annotate it with a type that accepts {expected_col_type}.'
 
     annot_col_type = ts.ColumnType.from_python_type(annot)
     if annot_col_type is None:

@@ -264,7 +264,9 @@ class TestView:
             _ = pxt.create_view(p('test_view'), t, if_exists='invalid')  # type: ignore[arg-type]
 
         # scenario 1: a view exists at the path already
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view'):
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"is an existing view\. Pass `if_exists='ignore'`", guide='tables'
+        ):
             pxt.create_view(p('test_view'), t)
         # if_exists='ignore' should return the existing view
         v2 = pxt.create_view(p('test_view'), t, if_exists='ignore')
@@ -323,6 +325,12 @@ class TestView:
         pxt.drop_table(p('not_view'))
         other_base = pxt.create_table(p('other_base'), {'c1': pxt.String | None})
         _ = pxt.create_view(p('view_with_base'), t)
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS,
+            match=r"is an existing view\. It has a different base table; pass `if_exists='replace'`",
+            guide='tables',
+        ):
+            _ = pxt.create_view(p('view_with_base'), other_base)
         with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='already exists'):
             _ = pxt.create_view(p('view_with_base'), other_base, if_exists='ignore')
 

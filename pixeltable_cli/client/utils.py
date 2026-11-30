@@ -773,11 +773,12 @@ def fail(
     *,
     retryable: bool = False,
     retry_after: int | None = None,
+    guide: str | None = None,
     exit_code: int = EXIT_ERROR,
 ) -> NoReturn:
     """Report a failure of prog on stderr, and with as_json also as the --json document on stdout; then exit."""
     if as_json:
-        print_error_document(error_code, message, retryable=retryable, retry_after=retry_after)
+        print_error_document(error_code, message, retryable=retryable, retry_after=retry_after, guide=guide)
     flush_stdout()
     print(f'{prog}: {message}', file=sys.stderr)
     sys.exit(exit_code)

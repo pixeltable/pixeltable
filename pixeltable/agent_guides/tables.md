@@ -182,13 +182,15 @@ the default destination for input or computed media.
 | An input column becoming nullable (`pxt.String` to `pxt.String \| None`) | additive; unsupported if a non-nullable computed column in the table or in one of its views references the column | Altered in place; the refusal lists those computed columns |
 | A removed column | destructive | Applied only with `--allow-destructive`; the column's data is dropped |
 | Any other change to a column: its type, `primary_key`, `stored`, `media_validation`, `destination`, `comment` or `custom_metadata` | unsupported | Refused |
+| A change to the model's `base=` (adding or removing it, or its `where()` or `sample()`), `iterator=`, `has_default_idxs=`, `media_validation=`, `comment=` or `custom_metadata=` | unsupported | Refused |
 
 A new input column on a table with rows must be nullable, as in `pxt.String | None`; a non-nullable one is refused.
 
 To make an unsupported change to a column, declare a column with the new properties under another name, and run
 `pxt schema update`. For an input column, copy the values into the new column with `update()`. Then remove the old
 declaration and run `pxt schema update --allow-destructive`, which drops the old column and its data. A primary key
-cannot be added this way (see Primary keys above).
+cannot be added this way (see Primary keys above). To make an unsupported change to the model itself, give the model a
+new table name: `pxt schema update` creates a new table or view.
 
 If `pxt schema update` refuses one change, it applies none of the changes of that `pxt.model_base()`; in an app file
 with several bases, the bases before it stay updated. Each table changes in its own transaction: an error while
