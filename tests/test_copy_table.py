@@ -20,22 +20,21 @@ from pixeltable.utils.object_stores import ObjectOps, StorageTarget
 
 from . import test_destination
 from .fault_injection import ExceptionFault
+from .serving import test_cloud_errors
 from .utils import (
     DatabaseRoot,
     assert_resultset_eq,
+    create_all_datatypes_tbl,
     dummy_embedding,
     get_image_files,
     pxt_raises,
+    reload_catalog,
     schema_from_tbl_md,
     skip_test_if_not_installed,
 )
 
-# These UDFs exist only in the test process, so that a hosted database and the local proxy daemon cannot load them.
+# This UDF exists only in the test process, so that a hosted database and the local proxy daemon cannot load it.
 if not os.environ.get('PIXELTABLE_PROXY_DAEMON') and not os.environ.get('PXTCLOUD_DB'):
-
-    @pxt.udf
-    def local_only_udf(n: int) -> int:
-        return n + 1
 
     @pxt.udf
     def local_only_embed(s: str) -> pxt.Array[(3,), pxt.Float]:
@@ -51,6 +50,7 @@ class TestCopyTable:
         t = pxt.create_table(
             'src',
             {'id': pxt.Int, 's': pxt.String, 'img': pxt.Image, 'arr': pxt.Array[(32, 32), np.float32], 'j': pxt.Json},
+            primary_key='id',
             comment='source table',
             custom_metadata={'k': 'v'},
             media_validation='on_read',
@@ -59,6 +59,7 @@ class TestCopyTable:
         # a nondeterministic column: a copy that computed it again would not reproduce its values
         t.add_computed_column(u=pxtf.uuid.uuid4())
         t.add_computed_column(upper=t.s.upper())
+        t.add_computed_column(lower=t.s.lower(), stored=False)  # a query of the copy computes this column
         t.add_computed_column(rot=t.img.rotate(90))  # a computed image, stored in the local media dir
         t.add_computed_column(ratio=(t.j.f - 2) / (t.j.f - 2), on_error='ignore')  # an error for id == 2
         t.add_embedding_index(t.s, embedding=dummy_embedding.using(n=8))
@@ -84,6 +85,7 @@ class TestCopyTable:
                     tbl.s,
                     tbl.u,
                     tbl.upper,
+                    tbl.lower,
                     tbl.arr,
                     tbl.j,
                     tbl.img,
@@ -130,6 +132,11 @@ class TestCopyTable:
                 with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot revert version 0'):
                     copy.revert()
 
+        # the copy has the same rows after a catalog reload
+        reload_catalog()
+        t2 = pxt.get_table(p('dst'))
+        assert_resultset_eq(rows(t2), src_rows, compare_col_names=True)
+
         # the copy still reads its rows after drop_table() deletes the source and its computed images
         pxt.drop_table('src')
         FileCache.get().clear()  # so that reading the images fetches them from the destination
@@ -154,6 +161,18 @@ class TestCopyTable:
         rows_only = pxt.create_table(p('rows_only'), source=empty2.select())
         assert rows_only.collect()['upper'] == ['A']
         assert not rows_only.get_metadata()['columns']['upper']['is_computed']
+
+        # A table with a column of each type. The test drops the audio, video and document columns, because they
+        # return local file paths, which differ in the copy.
+        all_types = create_all_datatypes_tbl(is_data_versioned=is_data_versioned)
+        for col_name in ('c_audio', 'c_video', 'c_document'):
+            all_types.drop_column(col_name)
+        all_types_copy = pxt.create_table(p('all_types_dst'), source=all_types)
+        assert_resultset_eq(
+            all_types_copy.order_by(all_types_copy.row_id).collect(),
+            all_types.order_by(all_types.row_id).collect(),
+            compare_col_names=True,
+        )
 
     def test_copy_table_media(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
         skip_test_if_not_installed('imagehash')
@@ -241,6 +260,7 @@ class TestCopyTable:
         FileCache.get().clear()
         assert_resultset_eq(t2.select(t2.id, t2.rot).order_by(t2.id).collect(), src_rows)
 
+    # PXT-1343: a @pxt.query UDF's table is not in the operation's lock set
     @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')
     def test_copy_table_errors(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
@@ -339,7 +359,7 @@ class TestCopyTable:
         if is_other_db:
             # a UDF that the destination cannot load
             t4 = pxt.create_table('src4', {'n': pxt.Int})
-            t4.add_computed_column(n1=local_only_udf(t4.n))
+            t4.add_computed_column(n1=test_cloud_errors.local_only_udf(t4.n))
             t4.insert([{'n': 1}])
             with pxt_raises(pxt.ErrorCode.FUNCTION_NOT_FOUND, match=r"computed column 'n1'(.|\n)*pxt db update"):
                 pxt.create_table(p('dst'), source=t4)
@@ -349,7 +369,7 @@ class TestCopyTable:
             # The copy succeeds when a dropped column calls a UDF that the destination cannot load. The input column of
             # the UDF is dropped as well.
             t5 = pxt.create_table('src5', {'n': pxt.Int, 'k': pxt.Int})
-            t5.add_computed_column(n1=local_only_udf(t5.n))
+            t5.add_computed_column(n1=test_cloud_errors.local_only_udf(t5.n))
             t5.drop_column('n1')
             t5.drop_column('n')
             assert pxt.create_table(p('dst5'), source=t5).columns() == ['k']

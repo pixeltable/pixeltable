@@ -1,4 +1,5 @@
 import base64
+import functools
 import gc
 import http
 import io
@@ -37,6 +38,7 @@ from pixeltable.catalog.types import TableVersionMd
 from pixeltable.catalog.update_status import RowCountStats
 from pixeltable.config import Config
 from pixeltable.env import Env
+from pixeltable.metadata import VERSION as MD_SCHEMA_VERSION
 from pixeltable.runtime import get_runtime
 from pixeltable.service import proxy_client, proxy_daemon, proxy_dispatch, proxy_protocol
 from pixeltable.service.management_client import Credential
@@ -1093,7 +1095,9 @@ class TestProxyDaemon:
         return cat, copy_path, export.md, chunk
 
     @pytest.mark.db_roots('proxy', 'cloud', reason='sends import_table() requests to a daemon')
-    def test_import_table_refused(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+    def test_import_table_refused(
+        self, db_root: DatabaseRoot, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         cat, copy_path, md, chunk = self._export_copy(db_root, tmp_path)
         rows_file = str(chunk.rows_file)
 
@@ -1131,6 +1135,20 @@ class TestProxyDaemon:
                 [table_copy.CopyChunk(shifted_rows_file, chunk.new_media)],
                 IfExistsParam.ERROR,
             )
+
+        # metadata of another version than the version of the database
+        with monkeypatch.context() as m:
+            m.setattr(
+                proxy_client,
+                'ProxyRequest',
+                functools.partial(proxy_protocol.ProxyRequest, schema_version=MD_SCHEMA_VERSION - 1),
+            )
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_CONFIGURATION, match='Cannot create a table from metadata of version'
+            ):
+                cat.import_table(
+                    copy_path, uuid.uuid4(), md, [table_copy.CopyChunk(rows_file, chunk.new_media)], IfExistsParam.ERROR
+                )
 
         # a refused request creates nothing
         assert pxt.get_table(db_root.make_catalog_path('copy'), if_not_exists='ignore') is None
