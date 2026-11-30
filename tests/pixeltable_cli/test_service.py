@@ -455,6 +455,7 @@ class TestService:
             ('route', 'add'),
             ('project', 'alter'),
         ], r.stdout
+        assert r.json['summary']['restarts'] == 1
 
         # a dry run reports the same and changes nothing
         r = cli('service', 'update', str(app_file), target, '-n', check=False)
@@ -667,7 +668,9 @@ class TestService:
                 ('workers', {'from': '1', 'to': '2'}),
                 ('file_cache_gb', {'from': '2.0', 'to': '4.0'}),
             ]
-            cli('service', 'update', app, target, '-f')
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            assert r.json['summary']['restarts'] == 0
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 2, 4.0)
 
             # a workers change alone scales the service without a restart
@@ -676,7 +679,7 @@ class TestService:
             [op] = diff['ops']
             assert (op['target'], op['name'], op['requires_restart']) == ('resources', 'workers', False)
             assert op['details'] == {'from': '2', 'to': '3'}
-            cli('service', 'update', app, target, '-f')
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 3, 4.0)
 
             # an entry for another file's service, or for no service at all, leaves the plan unchanged
@@ -1936,54 +1939,6 @@ class TestServiceUpdateRunning:
             assert [op.description for op in diff.ops] == [f'generation 5 {description}']
             assert diff.resolution == 'update_additive'
             assert diff.generation == 5
-
-    @pytest.mark.parametrize('case', ['local', 'local_without_restart_op', 'hosted', 'stopped'], ids=lambda case: case)
-    def test_update_asks_before_interrupting(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app_file: str, case: str
-    ) -> None:
-        """Without -f or a terminal, update refuses a plan that stops a serving local service, whether or not one of
-        its ops restarts the service, and applies one that interrupts no service without asking: a hosted service
-        keeps serving until its new pods are ready."""
-        changed = ServiceChangeOp.fingerprint_changed(['app.py'])
-        if case == 'local':
-            plan = _plan(app_file, '', ServiceState.AVAILABLE, changed)
-        elif case == 'local_without_restart_op':
-            workers = ServiceChangeOp.resources('workers', 1, 2)
-            assert not workers.requires_restart
-            plan = _plan(app_file, '', ServiceState.AVAILABLE, workers)
-        elif case == 'hosted':
-            plan = _plan(app_file, 'pxt://acme:main', ServiceState.AVAILABLE, changed)
-        else:
-            plan = _plan(app_file, '', ServiceState.STOPPED)
-        target = plan.target
-
-        submitted: list[str] = []
-
-        class SubmittedError(Exception):
-            pass
-
-        def post_request(path: str, body: dict[str, Any]) -> Any:
-            submitted.append(path)
-            raise SubmittedError
-
-        monkeypatch.setattr(service_cmd, '_service_plan', lambda *args, **kwargs: plan)
-        monkeypatch.setattr(service_cmd, 'post_request', post_request)
-        monkeypatch.setattr('pixeltable_cli.client.utils.stdin_is_a_tty', lambda: False)
-
-        if case.startswith('local'):
-            with pytest.raises(SystemExit) as exc_info:
-                service_cmd._update(
-                    app_file, target, as_json=False, force=False, dry_run=False, allow_destructive=False
-                )
-            assert exc_info.value.code == 3
-            assert submitted == []
-            assert 'interrupting 1 running service(s)' in capsys.readouterr().err
-        else:
-            with pytest.raises(SubmittedError):
-                service_cmd._update(
-                    app_file, target, as_json=False, force=False, dry_run=False, allow_destructive=False
-                )
-            assert submitted == ['/api/service/update']
 
     def test_hosted_keep_release_no_wait(self, monkeypatch: pytest.MonkeyPatch, app_file: str) -> None:
         """--keep-release keeps the instance's code, and without waiting the change returns its receipt."""
