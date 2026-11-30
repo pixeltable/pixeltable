@@ -849,8 +849,8 @@ def serialize_args(args: dict[str, Any], sink: PartSink) -> dict[str, Any]:
 
 
 def deserialize_request(request: ProxyRequest, args: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Decode args, a part of request.args (all of request.args by default), recording each uploaded file's
-    temp-path-to-original-name mapping on the request."""
+    """Decode args, which default to request.args. Record the original name of each uploaded file in
+    request._uploaded_names."""
     return _deserialize(
         request.args if args is None else args,
         request._binary_parts,

@@ -389,7 +389,7 @@ class TestCopyTable:
 
         if db_root.id == 'local':
             # A failed copy with 'replace' leaves the existing table unchanged and deletes the media files that it
-            # stored. No table references these files, and the test counts all files in the media directory instead.
+            # stored. Because no table references these files, the test counts all files in the media directory.
             num_media_files = sum(f.is_file() for f in Env.get().media_dir.rglob('*'))
             fault = ExceptionFault(pxt.RequestError(pxt.ErrorCode.INVALID_STATE, 'injected failure'))
             get_runtime().fault_manager.inject_fault(FaultLocation.CATALOG_IMPORT_TABLE_BEFORE_MD_COMMITTED, fault)
