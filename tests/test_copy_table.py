@@ -192,16 +192,23 @@ class TestCopyTable:
         # and revert() of the source delete that prefix. The copy keeps any other remote url.
         img_file = img_files[0]
         downloaded: list[tuple[str, bool]] = []  # (url, whether a transaction is open)
+        exports: list[table_copy._TableExport] = []
+        export_table = table_copy._export_table
 
         def download(url: str, dest_path: pathlib.Path) -> None:
             downloaded.append((url, get_runtime().in_xact))
             shutil.copy(img_file, dest_path)
+
+        def record_export(*args: Any, **kwargs: Any) -> table_copy._TableExport:
+            exports.append(export_table(*args, **kwargs))
+            return exports[-1]
 
         with monkeypatch.context() as m:
             # every download returns a copy of img_file
             m.setattr(ObjectOps, 'copy_object_to_local_file', download)
             # each chunk has one object
             m.setattr(table_copy, '_MAX_CHUNK_OBJECTS', 1)
+            m.setattr(table_copy, '_export_table', record_export)
             t = pxt.create_table('bucket_src', {'img': pxt.Image})
             prefix = t._id.hex
             source_urls = [f's3://bucket/media/{prefix}/ab/abcd/{prefix}_1_1_{uuid.uuid4().hex}.jpg' for _ in range(2)]
@@ -209,6 +216,7 @@ class TestCopyTable:
             t.insert([{'img': other_url}, {'img': source_urls[0]}, {'img': source_urls[1]}])
             downloaded.clear()
             t2 = pxt.create_table(p('bucket_dst'), source=t)
+            assert [len(chunk.new_objects) for chunk in exports[0].chunks] == [1, 1]
             # no download runs inside a transaction
             assert sorted(downloaded) == sorted((url, False) for url in source_urls)
             urls = t2.select(t2.img.fileurl).collect()['img_fileurl']
