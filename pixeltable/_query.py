@@ -798,8 +798,9 @@ class Query(QueryBase):
             if not isinstance(plan_root, exec.SqlNode):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    'count() cannot be used: count() runs in SQL, and this query evaluates part of its where() in '
-                    'Python, such as a UDF call or an image property. Use `len(query.collect())` instead.',
+                    'count() cannot be used: count() runs in SQL, and part of this query runs in Python, such as a '
+                    'UDF call or an image property in where(), or a group_by() or distinct() over a Json column. '
+                    'Use `len(query.collect())` instead.',
                 )
 
         result = count_query.collect()

@@ -781,6 +781,10 @@ class TestQuery:
             _ = t.where(t.img.width > 100).count()
 
         t = test_tbl
+        # grouping by a Json column runs in Python
+        for q in (t.group_by(t.c6), t.select(t.c6).distinct()):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('or distinct() over a Json column')):
+                _ = q.count()
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used with limit() or offset()')
         ):

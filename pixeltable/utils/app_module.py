@@ -20,7 +20,7 @@ from pixeltable.catalog.model import diff
 from pixeltable.config import Config
 from pixeltable.env import Env
 from pixeltable.func import FunctionRegistry
-from pixeltable.func.symbols import load_error_msg
+from pixeltable.func.symbols import load_error
 from pixeltable.utils.project import in_environment
 from pixeltable_cli.types import CheckReport, RouteSpec, ServiceSpec
 
@@ -78,7 +78,7 @@ def load_app_module(file: str, *, subject: str) -> ModuleType:
             excs.ErrorCode.UNSUPPORTED_OPERATION, _prohibited_write_msg(str(path), subject, e)
         ) from e
     except Exception as e:
-        raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, load_error_msg(file, e)) from e
+        raise load_error(file, e) from e
 
 
 def _no_root_msg(path: Path, subject: str, root: Path | None) -> str:

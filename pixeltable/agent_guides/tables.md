@@ -145,9 +145,13 @@ the default destination for input or computed media.
 
 - `destination=` applies only to stored computed columns; the files of an input column go to the default input
   destination.
-- The defaults, from the highest precedence: `db_input_media_dest` and `db_output_media_dest` in the database entry
-  of `pixeltable.toml`; the environment variables `PIXELTABLE_INPUT_MEDIA_DEST` and `PIXELTABLE_OUTPUT_MEDIA_DEST`;
-  `input_media_dest` and `output_media_dest` in the `[pixeltable]` section of `$PIXELTABLE_HOME/config.toml`.
+- The defaults come from the first of these that sets them:
+  1. `db_input_media_dest` and `db_output_media_dest` in the database entry of `pixeltable.toml`
+  2. `pxt.init({'pixeltable.input_media_dest': ..., 'pixeltable.output_media_dest': ...})`
+  3. the environment variables `PIXELTABLE_INPUT_MEDIA_DEST` and `PIXELTABLE_OUTPUT_MEDIA_DEST`
+  4. `input_media_dest` and `output_media_dest` in the `[pixeltable]` section of the project's `pixeltable.toml`, or
+     in `[tool.pixeltable]` of its `pyproject.toml`
+  5. the same keys in the `[pixeltable]` section of `$PIXELTABLE_HOME/config.toml`
 - Without a destination, a local database stores media in `$PIXELTABLE_HOME/media`, and a hosted database in its
   home bucket (`pxt guide cloud`).
 - A destination is a local directory outside the project directory, or an object store URL: `s3://bucket/prefix`,

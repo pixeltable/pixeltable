@@ -455,11 +455,17 @@ class StoreBase:
                         for row in row_batch:
                             if abort_on_exc and row.has_exc():
                                 exc = row.get_first_exc()
+                                exc_msg = str(exc)
+                                guide: excs.GuideTopic = 'tables'
+                                if isinstance(exc, excs.Error):
+                                    exc_msg = exc.message
+                                    if exc.guide is not None:
+                                        guide = exc.guide
                                 raise excs.RequestError(
                                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                                     f'Error while evaluating computed column {col.name!r} for an existing row:\n'
-                                    f'{exc}\n{fix_hint}',
-                                    guide='tables',
+                                    f'{exc_msg}\n{fix_hint}',
+                                    guide=guide,
                                 ) from exc
                             table_row, num_row_exc = row_builder.create_store_table_row(row, None, row.pk)
                             num_excs += num_row_exc

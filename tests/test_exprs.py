@@ -1351,8 +1351,12 @@ class TestExprs:
             assert row3['output'] == row_col['out3']
             assert row4['output'] == row_col['out4']
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.', guide='json'):
             t.c6.f5.map(lambda x: x and False)
+        # an error in the lambda keeps its guide
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Shift a Timestamp', guide='expressions') as exc:
+            t.c6.f5.map(lambda x: x.astype(pxt.Timestamp) + 1)
+        assert str(exc.value).count('See: pxt guide') == 1
 
         reload_tester.run_reload_test()
 
@@ -1405,7 +1409,9 @@ class TestExprs:
         assert all(r1['output'] == rc['fout1'] for r1, rc in zip(res1, res_col))
         assert all(r3['output'] == rc['fout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.', guide='json'
+        ):
             t.c6.f5.filter(lambda x: x and False)
 
         reload_tester.run_reload_test()
@@ -1464,7 +1470,7 @@ class TestExprs:
         assert all(r2['output'] == rc['sout2'] for r2, rc in zip(res2, res_col))
         assert all(r3['output'] == rc['sout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.', guide='json'):
             t.c6.f5.sort(key=lambda x: x and False)
 
         reload_tester.run_reload_test()

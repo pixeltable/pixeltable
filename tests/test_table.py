@@ -3885,6 +3885,13 @@ class TestTable:
         msgs = t.select(msg=t.add1.errormsg).collect()['msg']
         assert sum('division by zero' in msg for msg in msgs if msg is not None) == 10
 
+        # an error with its own guide keeps that guide
+        t = pxt.create_table(p('test_guided_exc'), {'scores': pxt.String}, _is_data_versioned=is_data_versioned)
+        t.insert([{'scores': '[1.0, null]'}])
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='this array contains a null', guide='json') as exc:
+            t.add_computed_column(best=pxtf.json.loads(t.scores).max())
+        assert str(exc.value).count('See: pxt guide') == 1
+
     def test_computed_col_error_keeps_its_fields(self, db_root: DatabaseRoot) -> None:
         t = pxt.create_table(db_root.make_catalog_path('test'), {'x': pxt.Int})
         t.add_computed_column(y=provider_fails(t.x))

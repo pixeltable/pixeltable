@@ -336,11 +336,18 @@ def _validate_mapper_fn_expr(mapper_name: str, fn_expr: exprs.Expr) -> None:
 
 
 def _element_fn_error(what: str, param_name: str, e: Exception) -> excs.RequestError:
+    cause = str(e)
+    guide: excs.GuideTopic = 'json'
+    if isinstance(e, excs.Error):
+        cause = e.message
+        if e.guide is not None:
+            guide = e.guide
     return excs.RequestError(
         excs.ErrorCode.UNSUPPORTED_OPERATION,
-        f'Failed to evaluate {what}: {e}\n`{param_name}` receives a Pixeltable expression for one list element: '
+        f'Failed to evaluate {what}: {cause}\n`{param_name}` receives a Pixeltable expression for one list element: '
         'apply Pixeltable operators and methods to it, such as `&`, `|`, `~` and `x.len()`, not Python `and`, `or`, '
         '`not` or `len(x)`.',
+        guide=guide,
     )
 
 

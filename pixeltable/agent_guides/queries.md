@@ -105,7 +105,8 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 - `count()` counts rows, or groups after `group_by()`.
 - `count()` after `limit()` raises `count() cannot be used with limit() or offset()`.
 - `count()` requires a query that runs entirely in SQL. A UDF call or an image property such as `t.img.width` in
-  `where()` makes it raise `count() cannot be used`; use `len(query.collect())` instead.
+  `where()`, or a `group_by()` or `distinct()` over a Json column, makes it raise `count() cannot be used`; use
+  `len(query.collect())` instead.
 - `head(n)` and `tail(n)` follow insertion order.
 - `head()` and `tail()` refuse a query with `order_by()`, `group_by()`, `sample()` or a join.
 - For the first rows in another order, use `order_by(...).limit(n).collect()`.
