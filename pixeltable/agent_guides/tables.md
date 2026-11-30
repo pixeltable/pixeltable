@@ -114,7 +114,8 @@ docs.delete(where=docs.id == 3)
   rows, as in `keys = t.where(t.img.width > 100).select(t.id).collect()['id']`, then pass `where=t.id.isin(keys)`.
 - On a table with a composite primary key, such as `(sku, region)`, collect the keys of the matching rows, as in
   `rows = t.where(t.img.width > 100).select(t.sku, t.region).collect()`, then combine one condition per row with `|`:
-  `where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in rows])`.
+  `where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in rows])`. If `rows`
+  is empty, skip the call: `functools.reduce()` raises `TypeError` on an empty list.
 - Known issue (PXT-1889): building that condition with `|` takes time quadratic in the number of rows. Split more than
   a few thousand rows over several calls.
 - On a table without a primary key, add a computed column with the condition, as in
@@ -189,8 +190,11 @@ A new input column on a table with rows must be nullable, as in `pxt.String | No
 To make an unsupported change to a column, declare a column with the new properties under another name, and run
 `pxt schema update`. For an input column, copy the values into the new column with `update()`. Then remove the old
 declaration and run `pxt schema update --allow-destructive`, which drops the old column and its data. A primary key
-cannot be added this way (see Primary keys above). To make an unsupported change to the model itself, give the model a
-new table name: `pxt schema update` creates a new table or view.
+cannot be added this way (see Primary keys above). On a table with rows, the new input column stays nullable.
+
+To make an unsupported change to the model itself, or to keep a changed input column non-nullable, give the model a
+new table name: `pxt schema update` creates a new table or view. Copy the rows of the old table into the new one with
+`insert()`, as in `new_t.insert(old_t.select(...))`.
 
 If `pxt schema update` refuses one change, it applies none of the changes of that `pxt.model_base()`; in an app file
 with several bases, the bases before it stay updated. Each table changes in its own transaction: an error while

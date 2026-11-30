@@ -2141,7 +2141,8 @@ class TestTableModel:
         with pxt_raises(
             excs.ErrorCode.SCHEMA_MISMATCH,
             match=r'(?s)One or more tables cannot be updated, because their models are inconsistent with the existing.*'
-            r'give the changed model a new table name\. To change such a property of a column other than `primary_key`',
+            r'give the changed model a new table name\. To change such a property of a column other than `primary_key`'
+            r'.*On a table with rows, the new input column must be nullable\.',
             guide='tables',
         ):
             TableModelV2.update_all(root)

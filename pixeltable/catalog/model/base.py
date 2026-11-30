@@ -164,7 +164,8 @@ def model_base(cls_name: str = 'TableModel') -> type[TableModelMeta]:
                 f'{detail}\n'
                 'Revert these changes in the models, or give the changed model a new table name. To change such a '
                 'property of a column other than `primary_key`, add a column with the new property under another '
-                'name, copy the values of an input column into it with `update()`, and then remove the old column.',
+                'name, copy the values of an input column into it with `update()`, and then remove the old column. '
+                'On a table with rows, the new input column must be nullable.',
                 guide='tables',
             )
 
