@@ -10,6 +10,7 @@ import pixeltable as pxt
 import pixeltable.functions as pxtf
 import pixeltable.type_system as ts
 from pixeltable.config import Config
+from tests.utils import NETWORK_ERROR_PATTERNS
 
 from ..conftest import SampleFileServer
 from ..utils import (
@@ -401,6 +402,7 @@ class TestOpenai:
         assert res[0]['tool_calls'] == {'get_customer_info': [[{'customer_id': 'Q371A', 'name': 'Aaron Siegel'}]]}
 
     @pytest.mark.expensive
+    @rerun(reruns=3, reruns_delay=15, only_rerun=[*NETWORK_ERROR_PATTERNS, 'AssertionError'])
     def test_gpt_vision(self, uses_db: None) -> None:
         skip_test_if_not_installed('openai')
         skip_test_if_no_client('openai')
