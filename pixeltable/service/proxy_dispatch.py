@@ -178,8 +178,8 @@ def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: 
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION, f'Unsupported proxy method: {request.class_name}.{request.method}'
         )
-    # _import_table() localizes the uploaded files one chunk at a time, so that temp disk contains the files of only
-    # one chunk
+    # _import_table() localizes the uploaded files one chunk at a time, so that the temp disk contains the media files
+    # of only one chunk
     if key != ('CatalogBase', 'import_table'):
         _prefetch_remote_parts(request)
     result = handler(request)

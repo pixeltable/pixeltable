@@ -95,12 +95,13 @@ def create_table(
     source format and/or schema can be specified directly via the `source_format` and `schema_overrides` parameters.
 
     If `source` is a table, then the new table is a copy of the current version of that table, with its columns,
-    computed columns, indexes and rows. The copy has no version history: it starts at version 0 and cannot be
-    reverted. A local table can be copied to the same database or to a hosted database. A hosted table can be copied
-    only within its own database. The copy keeps the stored values of computed columns and embedding indexes and does
-    not compute them again. The new table gets its own copies of the local media files of the source table and of the
-    files that the source table stored in a bucket. Other media URLs stay unchanged. To copy only the rows of a table,
-    pass a query such as `tbl.select()` as `source`.
+    computed columns, primary key, indexes and rows. The copy has no version history: its first version is 0, and
+    [`Table.revert()`][pixeltable.Table.revert] cannot go back past version 0. A local table can be copied to the same
+    database or to a hosted database. A hosted table can be copied only within its own database. The copy keeps the
+    stored values of computed columns and embedding indexes and does not compute them again. The new table gets its own
+    copies of the local media files of the source table and of the files that the source table stored in a bucket.
+    Other media URLs stay unchanged. To copy only the rows of a table, pass a query such as
+    [`tbl.select()`][pixeltable.Table.select] as `source`.
 
     If `schema_source` is provided, then an empty table will be created with the columns, computed columns, primary
     key, indexes and settings of that table.
@@ -271,7 +272,7 @@ def create_table(
                 f'`{src_tbl_arg}` must be a local table or a table of the database of {path!r}, not '
                 f'{src_tbl._display_str()}',
             )
-        # the new table takes these settings from src_tbl, and passing any of them is an error
+        # the new table takes its schema and settings from src_tbl, and the data import arguments do not apply
         is_arg_given = {
             'source_format': source_format is not None,
             'schema_overrides': schema_overrides is not None,
@@ -287,8 +288,8 @@ def create_table(
         if given_args_str != '':
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_ARGUMENT,
-                f'`{src_tbl_arg}` cannot be combined with {given_args_str}: the new table takes them from '
-                f'{src_tbl._display_str()}',
+                f'`{src_tbl_arg}` cannot be combined with {given_args_str}: the new table takes its schema and '
+                f'settings from {src_tbl._display_str()}',
             )
 
     data_source: TableDataConduit | None = None

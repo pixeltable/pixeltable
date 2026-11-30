@@ -72,7 +72,7 @@ class TestCopyTable:
         t.insert((row(i) for i in range(4, 6)), on_error='ignore')
         t.update({'s': 'updated'}, where=t.id == 1)
         t.delete(where=t.id == 0)
-        # the copy succeeds with a dropped column that has a value in a live row
+        # the copy succeeds when a dropped column has a value in a row of the current version
         t.add_column(note=pxt.String | None)
         t.update({'note': 'a note'}, where=t.id == 3)
         t.drop_column('note')
@@ -245,7 +245,7 @@ class TestCopyTable:
     def test_copy_table_errors(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         is_other_db = db_root.id != 'local'
-        # mypy checks the values of an inline `**{like_arg: t}` against every keyword parameter of create_table() and
+        # mypy checks the values of an inline **{like_arg: t} against every keyword parameter of create_table() and
         # rejects them
         kwargs: dict[str, Any]
         t = pxt.create_table('src', {'id': pxt.Int, 'img': pxt.Image})

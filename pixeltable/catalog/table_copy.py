@@ -48,8 +48,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 _ROW_BATCH_SIZE = 1_000
-# A chunk is a rows file and the media files that first appear in its rows. The destination downloads and stores one
-# chunk at a time. These bounds limit the temp disk space that the destination uses.
+# A chunk is a rows file and the media files that first appear in its rows. The destination keeps every rows file
+# until the insert, and stores the media files of one chunk at a time. The media bounds limit its temp disk use.
 _MAX_CHUNK_ROW_BYTES = 64 * 2**20
 _MAX_CHUNK_MEDIA_BYTES = 512 * 2**20
 # The export cannot know the size of a bucket object, because the object is downloaded after the export's
@@ -515,8 +515,7 @@ def _local_media_dirs(tv: TableVersion, cols: list[Column]) -> list[FsPath]:
 
 def _check_stored_url(tv: TableVersion, url: str, local_media_dirs: list[FsPath]) -> str:
     # A query returns the content of the local file in a cell. Without this check, a row could refer to any file on
-    # this machine, such as a credential file. A copy within one database also passes this check, because the export
-    # sends every local file of the rows, and the copy replaces each local url with a stored url.
+    # this machine, such as a credential file.
     path = parse_local_file_path(url)
     if path is not None and not any(d in path.resolve().parents for d in local_media_dirs):
         raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'{url!r} is not a media file of {tv.name!r}')
