@@ -1,4 +1,6 @@
 import concurrent.futures
+import contextlib
+import gc
 import http
 import http.server
 import io
@@ -16,7 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+import warnings
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 import httpx
@@ -444,7 +447,7 @@ class TestProxyDaemon:
         local_sink = HttpTransport('http://127.0.0.1:1').new_part_sink()
         assert type(local_sink) is proxy_protocol.InlinePartSink
 
-        gateway = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://h')
+        gateway = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://h', 'svc.pxt.run')
         remote_sink = gateway.new_part_sink()
         next_sink = gateway.new_part_sink()
         assert type(remote_sink) is PxtArchivePartSink
@@ -958,7 +961,7 @@ class TestProxyDaemon:
         client = (
             ProxyClient.local('http://127.0.0.1:1', db='db1')
             if org == 'local'
-            else ProxyClient.remote(org, 'db1', lambda: _KEY, 'https://h')
+            else ProxyClient.remote(org, 'db1', lambda: _KEY, 'https://h', 'svc.pxt.run')
         )
         response = proxy_protocol.encode_response(
             {
@@ -1021,7 +1024,7 @@ class TestProxyDaemon:
     def test_client_trusts_protocol_version_fields(self, table_method: bool, monkeypatch: pytest.MonkeyPatch) -> None:
         """The sentence says the database is newer. The fields say this client is, and they win."""
         sentence = 'Unsupported proxy protocol version: 1 (server expects 2)'
-        client = ProxyClient.remote('org1', 'db1', lambda: _KEY, 'https://h')
+        client = ProxyClient.remote('org1', 'db1', lambda: _KEY, 'https://h', 'svc.pxt.run')
         response = proxy_protocol.encode_response(
             {
                 'error': {
@@ -1104,20 +1107,66 @@ class TestProxyDaemon:
             shutil.rmtree(proxy_daemon.proxy_home(db))
 
 
+@contextlib.contextmanager
 def _gateway(
-    answers: list[httpx.Response | BaseException], credential_cb: Callable[[], Credential] = lambda: _KEY
-) -> tuple[GatewayTransport, list[httpx.Request]]:
-    """A transport whose gateway answers each request with the next of `answers`, and the requests it received."""
+    answers: Iterable[httpx.Response | None], credential_cb: Callable[[], Credential] = lambda: _KEY
+) -> Iterator[tuple[GatewayTransport, list[httpx.Request]]]:
+    """A transport to a loopback gateway that answers each request with the next of `answers`, and the requests it
+    received. None closes the connection without an answer, as a daemon that dies holding the request does."""
     requests: list[httpx.Request] = []
+    next_answers = iter(answers)
+
+    class Gateway(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'  # keeps the connection open after the answer
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            requests.append(httpx.Request(self.command, self.path, headers=self.headers.items()))
+            answer = next(next_answers)
+            if answer is None:
+                self.close_connection = True
+                return
+            self.send_response(answer.status_code)
+            for name, value in answer.headers.items():
+                if name != 'content-length':
+                    self.send_header(name, value)
+            self.send_header('Content-Length', str(len(answer.content)))
+            self.end_headers()
+            self.wfile.write(answer.content)
+
+        def do_GET(self) -> None:
+            self.do_POST()
+
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f'http://127.0.0.1:{server.server_port}'
+        transport = GatewayTransport('org1', 'db1', credential_cb, origin, 'svc.pxt.run')
+        try:
+            yield transport, requests
+        finally:
+            transport.close()
+            server.shutdown()
+
+
+def _mock_gateway(answers: Iterable[httpx.Response | BaseException]) -> tuple[GatewayTransport, list[httpx.Request]]:
+    """A transport whose httpx client answers each request with the next of `answers`, and the requests it received.
+    An exception in `answers` is raised the way httpx raises it.
+
+    The client is on an httpx.MockTransport because a loopback gateway cannot refuse one connection and accept the
+    next, and a loopback HTTPS proxy cannot fail once and then pass a request on to a gateway with a trusted
+    certificate.
+    """
+    requests: list[httpx.Request] = []
+    next_answers = iter(answers)
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        answer = answers.pop(0)
+        answer = next(next_answers)
         if isinstance(answer, BaseException):
             raise answer
         return answer
 
-    transport = GatewayTransport('org1', 'db1', credential_cb, 'https://org1-db1.svc.pxt.run')
+    transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run', 'svc.pxt.run')
     transport._http = httpx.Client(base_url=transport._endpoint, transport=httpx.MockTransport(handle))
     return transport, requests
 
@@ -1144,24 +1193,31 @@ class TestGatewayRetries:
         for name in ('HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'):
             monkeypatch.delenv(name, raising=False)
 
+    @pytest.fixture
+    def short_retry_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Cut the retry budget from 90 s to 0.5 s, so that a test that spends it does not wait 90 s. No public
+        setting changes it."""
+        monkeypatch.setattr(proxy_client, '_RETRY_MAX_DELAY', 0.5)
+
     @pytest.mark.parametrize(
         'failure',
         [
-            httpx.ReadError('Connection reset by peer'),
+            # the connection closes without an answer
+            None,
             # the daemon's own 500, which the gateway passes on without its error body
             httpx.Response(500, content=b'Internal Server Error'),
             # a load balancer's 502 when a gateway pod dies during the request
             httpx.Response(502, content=b'<html>502 Bad Gateway</html>'),
         ],
     )
-    def test_a_daemon_that_dies_holding_the_request_is_not_retried(
-        self, failure: httpx.Response | BaseException
-    ) -> None:
+    def test_a_daemon_that_dies_holding_the_request_is_not_retried(self, failure: httpx.Response | None) -> None:
         """The failure that motivated this: the daemon is OOM-killed mid-request, so reissuing it just
         kills the daemon again."""
-        transport, requests = _gateway([failure] * 3)
-        with pxt_raises(
-            pxt.ErrorCode.INTERNAL_ERROR, match=r'became unresponsive while handling this request: pxt://org1:db1'
+        with (
+            _gateway([failure] * 3) as (transport, requests),
+            pxt_raises(
+                pxt.ErrorCode.INTERNAL_ERROR, match=r'became unresponsive while handling this request: pxt://org1:db1'
+            ),
         ):
             transport.post(b'body')
         assert len(requests) == 1  # no reissue
@@ -1186,8 +1242,11 @@ class TestGatewayRetries:
     )
     def test_a_gateway_error_is_raised_at_once(self, status: int, error_code: str, message: str) -> None:
         """An error that the gateway marks as not retryable is raised with the gateway's code and message."""
-        transport, requests = _gateway([_gateway_answer(status, error_code, message)] * 2)
-        with pxt_raises(excs.ErrorCode[error_code], match=re.escape(f'pxt://org1:db1: {message}')):
+        answers = [_gateway_answer(status, error_code, message)] * 2
+        with (
+            _gateway(answers) as (transport, requests),
+            pxt_raises(excs.ErrorCode[error_code], match=re.escape(f'pxt://org1:db1: {message}')),
+        ):
             transport.post(b'body')
         assert len(requests) == 1
 
@@ -1201,7 +1260,7 @@ class TestGatewayRetries:
     )
     def test_a_request_that_never_landed_is_retried(self, failure: BaseException) -> None:
         """A connection that fails leaves the daemon with nothing to act on, so the request can go again."""
-        transport, requests = _gateway([failure, httpx.Response(200, content=b'second')])
+        transport, requests = _mock_gateway([failure, httpx.Response(200, content=b'second')])
         assert transport.post(b'body') == b'second'
         assert len(requests) == 2
 
@@ -1221,38 +1280,62 @@ class TestGatewayRetries:
         ],
     )
     def test_an_answer_that_says_to_retry_is_retried(self, answer: httpx.Response) -> None:
-        transport, requests = _gateway([answer, answer, httpx.Response(200, content=b'third')])
-        assert transport.post(b'body') == b'third'
+        with _gateway([answer, answer, httpx.Response(200, content=b'third')]) as (transport, requests):
+            assert transport.post(b'body') == b'third'
         assert len(requests) == 3
 
-    def test_a_zero_retry_after_still_backs_off(self) -> None:
-        """A Retry-After of 0 would otherwise resend at once for the whole budget."""
-        transport, requests = _gateway([httpx.Response(429, headers={'Retry-After': '0'}), httpx.Response(200)])
-        started_at = time.monotonic()
-        transport.post(b'body')
-        # the shortest exponential backoff is 0.5 s
-        assert time.monotonic() - started_at >= 0.5
+    @pytest.mark.parametrize(
+        'retry_after',
+        [
+            # a Retry-After of 0 would otherwise resend at once for the whole budget
+            '0',
+            # a Retry-After longer than the budget waits only as long as the budget
+            '3600',
+        ],
+    )
+    def test_the_wait_for_a_retry_after_is_bounded(self, retry_after: str, short_retry_budget: None) -> None:
+        answers = [httpx.Response(429, headers={'Retry-After': retry_after}), httpx.Response(200)]
+        with _gateway(answers) as (transport, requests):
+            started_at = time.monotonic()
+            transport.post(b'body')
+            # the shortest exponential backoff and the budget are both 0.5 s
+            assert 0.5 <= time.monotonic() - started_at < 5.0
         assert len(requests) == 2
 
-    def test_a_starting_database_is_waited_for(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_starting_database_is_waited_for(self, short_retry_budget: None) -> None:
         """A database takes about 2 minutes to start, which is longer than the budget for other retries. A failed
         connection in between does not shorten the wait."""
-        monkeypatch.setattr(proxy_client, '_RETRY_MAX_DELAY', 0.5)
         starting = _gateway_answer(503, 'DATABASE_UNAVAILABLE', 'This database is starting.', True, 1)
-        transport, requests = _gateway([starting, _connect_refused(), starting, httpx.Response(200, content=b'up')])
+        transport, requests = _mock_gateway(
+            [starting, _connect_refused(), starting, httpx.Response(200, content=b'up')]
+        )
         assert transport.post(b'body') == b'up'
         assert len(requests) == 4
 
-    def test_a_retryable_answer_past_the_budget_is_raised(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        ('answer', 'error_code', 'message'),
+        [
+            (
+                _gateway_answer(429, 'RATE_LIMITED', 'Too many requests with this API key.', True, 1),
+                excs.ErrorCode.RATE_LIMITED,
+                r'\Apxt://org1:db1: Too many requests with this API key\.\Z',
+            ),
+            # a load balancer's 503 with a Retry-After does not get the longer wait of a database that is starting
+            (
+                httpx.Response(503, headers={'Retry-After': '1'}, content=b'unavailable'),
+                excs.ErrorCode.DATABASE_UNAVAILABLE,
+                r'\Apxt://org1:db1 is unavailable \(HTTP 503\)\.\Z',
+            ),
+        ],
+    )
+    def test_a_retryable_answer_past_the_budget_is_raised(
+        self, answer: httpx.Response, error_code: excs.ErrorCode, message: str, short_retry_budget: None
+    ) -> None:
         """The gateway answered, so the error is its own, without advice about the network."""
-        monkeypatch.setattr(proxy_client, '_RETRY_MAX_DELAY', 0.5)
-        limited = _gateway_answer(429, 'RATE_LIMITED', 'Too many requests with this API key.', True, 1)
-        transport, requests = _gateway([limited] * 50)
-        with pxt_raises(
-            excs.ErrorCode.RATE_LIMITED, match=r'\Apxt://org1:db1: Too many requests with this API key\.\Z'
-        ):
+        # one answer more than the budget needs, so that a longer budget gets a closed connection
+        with _gateway([answer] * 3) as (transport, requests), pxt_raises(error_code, match=message):
             transport.post(b'body')
-        assert len(requests) > 1
+        assert len(requests) == 2
 
     @pytest.mark.parametrize(
         ('environ', 'address'),
@@ -1295,7 +1378,7 @@ class TestGatewayRetries:
         monkeypatch.setattr(socket, 'create_connection', deny)
         for name, value in environ.items():
             monkeypatch.setenv(name, value)
-        transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run')
+        transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run', 'svc.pxt.run')
         with pxt_raises(
             excs.ErrorCode.DATABASE_UNAVAILABLE,
             match=r'\ACannot reach pxt://org1:db1: the OS denied the connection \(\[Errno 1\] Operation not '
@@ -1318,7 +1401,7 @@ class TestGatewayRetries:
         """The error leaves out the URL, which can contain the proxy password."""
         monkeypatch.setenv('HTTPS_PROXY', proxy_url)
         with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match=r'\AHTTPS_PROXY is not a valid URL\.\Z') as info:
-            GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run')
+            GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run', 'svc.pxt.run')
         assert 'secret' not in str(info.value)
         assert info.value.__cause__ is None and info.value.__suppress_context__
 
@@ -1346,7 +1429,9 @@ class TestGatewayRetries:
         monkeypatch.setattr(socket, 'create_connection', record)
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Daemon) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            transport = GatewayTransport('org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}')
+            transport = GatewayTransport(
+                'org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}', 'svc.pxt.run'
+            )
             assert transport.post(b'body') == b'ok'
             [sock] = sockets
             assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
@@ -1373,12 +1458,40 @@ class TestGatewayRetries:
 
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Daemon) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            transport = GatewayTransport('org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}')
+            transport = GatewayTransport(
+                'org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}', 'svc.pxt.run'
+            )
             with concurrent.futures.ThreadPoolExecutor(concurrent_requests) as pool:
                 answers = list(pool.map(lambda _: transport.post(b'body'), range(concurrent_requests)))
             transport.close()
             server.shutdown()
         assert answers == [b'ok'] * concurrent_requests
+
+    def test_a_collected_transport_closes_its_connections(self) -> None:
+        """A transport dropped without close(), as when the runtime holding it is discarded, closes its pooled
+        connections when it is collected. A socket that is collected without being closed warns."""
+
+        class Daemon(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'  # keeps the connection open after the answer
+
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200)
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Daemon) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            origin = f'http://127.0.0.1:{server.server_port}'
+            transport = GatewayTransport('org1', 'db1', lambda: _KEY, origin, 'svc.pxt.run')
+            assert transport.post(b'body') == b'ok'
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always', ResourceWarning)
+                del transport
+                gc.collect()
+            server.shutdown()
+        assert [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)] == []
 
     @pytest.mark.parametrize(
         ('https_proxy', 'failure', 'advice'),
@@ -1399,14 +1512,18 @@ class TestGatewayRetries:
         ],
     )
     def test_every_try_failing_to_connect_names_the_host(
-        self, https_proxy: str | None, failure: BaseException, advice: str, monkeypatch: pytest.MonkeyPatch
+        self,
+        https_proxy: str | None,
+        failure: BaseException,
+        advice: str,
+        short_retry_budget: None,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A network that blocks the gateway refuses or drops every try: after the budget, an error that says
         what to allow, rather than a bare transport error."""
-        monkeypatch.setattr(proxy_client, '_RETRY_MAX_DELAY', 0.5)
         if https_proxy is not None:
             monkeypatch.setenv('HTTPS_PROXY', https_proxy)
-        transport, requests = _gateway([failure] * 50)
+        transport, requests = _mock_gateway([failure] * 50)
         with pxt_raises(excs.ErrorCode.DATABASE_UNAVAILABLE, match=rf'\ACannot reach pxt://org1:db1: .*\.\n{advice}\Z'):
             transport.post(b'body')
         assert len(requests) > 1
@@ -1439,7 +1556,7 @@ class TestGatewayRetries:
     ) -> None:
         """The error says what to change in the proxy or in HTTPS_PROXY."""
         monkeypatch.setenv('HTTPS_PROXY', https_proxy)
-        transport, requests = _gateway([httpx.ProxyError(answer)] * 2)
+        transport, requests = _mock_gateway([httpx.ProxyError(answer)] * 2)
         with pxt_raises(excs.ErrorCode.DATABASE_UNAVAILABLE, match=error):
             transport.post(b'body')
         assert len(requests) == 1
@@ -1480,7 +1597,7 @@ class TestGatewayRetries:
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Proxy) as proxy:
             threading.Thread(target=proxy.serve_forever, daemon=True).start()
             monkeypatch.setenv('HTTPS_PROXY', f'http://{userinfo}127.0.0.1:{proxy.server_port}')
-            transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run')
+            transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run', 'svc.pxt.run')
             with pxt_raises(excs.ErrorCode.DATABASE_UNAVAILABLE, match=error):
                 transport.post(b'body')
             proxy.shutdown()
@@ -1492,27 +1609,32 @@ class TestGatewayRetries:
         def refuse() -> Credential:
             raise excs.AuthorizationError(excs.ErrorCode.MISSING_CREDENTIALS, 'no credential in this test')
 
-        transport, requests = _gateway([httpx.Response(200, content=b'ok')], refuse)
-        with pxt_raises(excs.ErrorCode.MISSING_CREDENTIALS, match='no credential in this test'):
+        with (
+            _gateway([httpx.Response(200, content=b'ok')], refuse) as (transport, requests),
+            pxt_raises(excs.ErrorCode.MISSING_CREDENTIALS, match='no credential in this test'),
+        ):
             transport.post(b'body')
         assert requests == []
 
     def test_each_request_sends_the_current_credential(self) -> None:
         """A session renewed between two requests reaches the second: the credential is resolved per request."""
         credentials = iter([Credential('session', token, 'a test') for token in ('first-token', 'renewed-token')])
-        transport, requests = _gateway([httpx.Response(200, content=b'ok')] * 2, lambda: next(credentials))
-        assert transport.post(b'one') == b'ok'
-        assert transport.post(b'two') == b'ok'
+        answers = [httpx.Response(200, content=b'ok')] * 2
+        with _gateway(answers, lambda: next(credentials)) as (transport, requests):
+            assert transport.post(b'one') == b'ok'
+            assert transport.post(b'two') == b'ok'
         assert [r.headers['Authorization'] for r in requests] == ['Bearer first-token', 'Bearer renewed-token']
         assert [r.headers['Content-Length'] for r in requests] == ['3', '3']
 
     def test_a_rejected_key_names_its_source_and_is_not_retried(self) -> None:
         answer = _gateway_answer(401, 'MISSING_CREDENTIALS', 'Missing or invalid API key.')
-        transport, requests = _gateway([answer] * 2)
-        with pxt_raises(
-            excs.ErrorCode.PROVIDER_AUTH_ERROR,
-            match=r'The API key from the PIXELTABLE_API_KEY environment variable was rejected: Missing or invalid API '
-            r'key\.\Z',
+        with (
+            _gateway([answer] * 2) as (transport, requests),
+            pxt_raises(
+                excs.ErrorCode.PROVIDER_AUTH_ERROR,
+                match=r'The API key from the PIXELTABLE_API_KEY environment variable was rejected: Missing or invalid '
+                r'API key\.\Z',
+            ),
         ):
             transport.post(b'body')
         assert len(requests) == 1
@@ -1520,9 +1642,12 @@ class TestGatewayRetries:
 
     def test_a_key_without_access_to_the_database_is_refused(self) -> None:
         answer = _gateway_answer(403, 'INSUFFICIENT_PRIVILEGES', 'This API key is not permitted to call this service.')
-        transport, requests = _gateway([answer] * 2)
-        with pxt_raises(
-            excs.ErrorCode.INSUFFICIENT_PRIVILEGES, match='is valid but is not permitted to connect to pxt://org1:db1'
+        with (
+            _gateway([answer] * 2) as (transport, requests),
+            pxt_raises(
+                excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
+                match='is valid but is not permitted to connect to pxt://org1:db1',
+            ),
         ):
             transport.post(b'body')
         assert len(requests) == 1
@@ -1539,14 +1664,18 @@ class TestGatewayRetries:
             httpx.Response(409, content=b'conflict'),
             # httpx does not follow redirects
             httpx.Response(302, headers={'Location': 'https://elsewhere/'}),
+            # an error code from a newer gateway, which this client cannot rebuild
+            _gateway_answer(400, 'A_NEWER_CODE', 'A refusal this client does not know.'),
         ],
     )
     def test_an_unexpected_answer_is_not_retried(self, answer: httpx.Response) -> None:
         """Only the gateway's own refusals read as a refused credential."""
-        transport, requests = _gateway([answer] * 2)
-        with pxt_raises(
-            excs.ErrorCode.PROVIDER_UNEXPECTED_RESPONSE,
-            match=re.escape(f'A request to pxt://org1:db1 got an unexpected answer (HTTP {answer.status_code}).'),
+        with (
+            _gateway([answer] * 2) as (transport, requests),
+            pxt_raises(
+                excs.ErrorCode.PROVIDER_UNEXPECTED_RESPONSE,
+                match=re.escape(f'A request to pxt://org1:db1 got an unexpected answer (HTTP {answer.status_code}).'),
+            ),
         ):
             transport.post(b'body')
         assert len(requests) == 1
@@ -1564,7 +1693,7 @@ class TestGatewayRetries:
         monkeypatch.setattr(ssl.SSLContext, 'wrap_socket', refuse_certificate)
         with socket.create_server(('127.0.0.1', 0)) as inspecting_proxy:
             origin = f'https://127.0.0.1:{inspecting_proxy.getsockname()[1]}'
-            transport = GatewayTransport('org1', 'db1', lambda: _KEY, origin)
+            transport = GatewayTransport('org1', 'db1', lambda: _KEY, origin, 'svc.pxt.run')
             with pxt_raises(
                 excs.ErrorCode.DATABASE_UNAVAILABLE,
                 match=r'Cannot reach pxt://org1:db1: the TLS certificate did not verify .*\n'
@@ -1578,28 +1707,37 @@ class TestGatewayRetries:
         """The gateway checks every request, so a media download goes through the transport, not fetch_url();
         a URL anywhere else still goes to fetch_url()."""
         monkeypatch.setattr(proxy_client, 'fetch_url', lambda url: pathlib.Path(f'/fetched{url}'))
-        transport, requests = _gateway([httpx.Response(200, content=b'jpeg bytes')])
-        fetched = transport.fetch(transport.media_url('a/b.jpg'))
-        assert fetched.suffix == '.jpg'
-        assert fetched.read_bytes() == b'jpeg bytes'
-        [request] = requests
-        assert (request.method, request.url.path, request.headers['X-api-key']) == ('GET', '/db/media/a/b.jpg', 'key')
-        assert transport.fetch('https://elsewhere/x.jpg') == pathlib.Path('/fetchedhttps://elsewhere/x.jpg')
+        with _gateway([httpx.Response(200, content=b'jpeg bytes')]) as (transport, requests):
+            fetched = transport.fetch(transport.media_url('a/b.jpg'))
+            assert fetched.suffix == '.jpg'
+            assert fetched.read_bytes() == b'jpeg bytes'
+            [request] = requests
+            assert (request.method, request.url.path, request.headers['X-api-key']) == (
+                'GET',
+                '/db/media/a/b.jpg',
+                'key',
+            )
+            assert transport.fetch('https://elsewhere/x.jpg') == pathlib.Path('/fetchedhttps://elsewhere/x.jpg')
 
     @pytest.mark.parametrize(
         'failure',
         [
-            httpx.ReadError('Connection reset by peer'),
+            # the connection closes without an answer
+            None,
             # a load balancer's 502 when a gateway pod dies during the request
             httpx.Response(502, content=b'<html>502 Bad Gateway</html>'),
+            # the gateway's 502 when the daemon dies during the request
+            _gateway_answer(
+                502, 'INTERNAL_ERROR', 'The service or database did not answer. A write may already have been applied.'
+            ),
         ],
     )
     def test_a_media_download_that_fails_midway_is_retried(
-        self, failure: httpx.Response | BaseException, init_env: None
+        self, failure: httpx.Response | None, init_env: None
     ) -> None:
         """A GET changes nothing, so it can go again after the daemon received it."""
-        transport, requests = _gateway([failure, httpx.Response(200, content=b'jpeg bytes')])
-        assert transport.fetch(transport.media_url('a/b.jpg')).read_bytes() == b'jpeg bytes'
+        with _gateway([failure, httpx.Response(200, content=b'jpeg bytes')]) as (transport, requests):
+            assert transport.fetch(transport.media_url('a/b.jpg')).read_bytes() == b'jpeg bytes'
         assert len(requests) == 2
 
 
@@ -1695,7 +1833,7 @@ class TestHostedMediaReads:
     @staticmethod
     def _client(monkeypatch: pytest.MonkeyPatch) -> tuple[ProxyClient, list[str], list[str]]:
         """A client on the gateway, with the paths it GETs from the daemon and the URLs it passes to fetch_url()."""
-        transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://h')
+        transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://h', 'svc.pxt.run')
         daemon_gets: list[str] = []
         fetched: list[str] = []
 

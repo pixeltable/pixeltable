@@ -163,8 +163,11 @@ class Runtime:
         # session. It is passed as a callable because this client is cached: reading it once would pin a
         # session token that expires long before the process does.
         purpose = f'connect to hosted database {catalog_uri!r}'
-        origin = Env.get().gateway_origin(catalog_uri.org, catalog_uri.db)
-        client = ProxyClient.remote(catalog_uri.org, catalog_uri.db, lambda: resolve(purpose), origin)
+        env = Env.get()
+        origin = env.gateway_origin(catalog_uri.org, catalog_uri.db)
+        client = ProxyClient.remote(
+            catalog_uri.org, catalog_uri.db, lambda: resolve(purpose), origin, env.gateway_domain()
+        )
         return CatalogProxy(catalog_uri, client)
 
     @property

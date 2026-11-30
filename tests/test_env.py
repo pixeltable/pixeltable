@@ -392,17 +392,21 @@ class TestEnsureConnected:
 
 class TestGatewayOrigin:
     @pytest.mark.parametrize(
-        ('cloud_host', 'expected'),
-        [(None, 'https://acme-main.svc.pxt.run'), ('dev.pxt.run', 'https://acme-main.svc.dev.pxt.run')],
+        ('cloud_host', 'domain', 'origin'),
+        [
+            (None, 'svc.pxt.run', 'https://acme-main.svc.pxt.run'),
+            ('dev.pxt.run', 'svc.dev.pxt.run', 'https://acme-main.svc.dev.pxt.run'),
+        ],
     )
     def test_gateway_origin(
-        self, cloud_host: str | None, expected: str, init_env: None, monkeypatch: pytest.MonkeyPatch
+        self, cloud_host: str | None, domain: str, origin: str, init_env: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         if cloud_host is None:
             monkeypatch.delenv('PIXELTABLE_CLOUD_HOST', raising=False)
         else:
             monkeypatch.setenv('PIXELTABLE_CLOUD_HOST', cloud_host)
-        assert Env.get().gateway_origin('acme', 'main') == expected
+        assert Env.get().gateway_domain() == domain
+        assert Env.get().gateway_origin('acme', 'main') == origin
 
     @pytest.mark.parametrize('cloud_host', ['pxt.run:9000', 'https://dev.pxt.run'])
     def test_gateway_origin_rejects_a_scheme_or_port(

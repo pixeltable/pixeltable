@@ -29,7 +29,6 @@ from tenacity import (
     before_sleep_log,
     retry,
     retry_if_exception_type,
-    retry_if_result,
     stop_after_attempt,
     stop_after_delay,
     wait_exponential_jitter,
@@ -110,7 +109,8 @@ class Transport(abc.ABC):
         self._endpoint = endpoint
         self._http = http
         # closes the pooled connections when the transport is collected without close(), as when the runtime holding
-        # it is discarded
+        # it is discarded. The callback is not self.close: the finalizer holds its callback, and a bound method of
+        # self would keep the transport from ever being collected.
         weakref.finalize(self, self._http.close)
 
     @abc.abstractmethod
@@ -198,7 +198,6 @@ def _https_proxy(host: str) -> urllib.parse.SplitResult | None:
     if url is None or urllib.request.proxy_bypass(f'{host}:443'):
         return None
     try:
-        # a proxy without a scheme is an http:// one, such as 'proxy.example.com:3128'
         proxy = urllib.parse.urlsplit(url if '://' in url else f'http://{url}')
         _ = proxy.port  # raises ValueError for a port outside 0-65535, which httpx would accept
     except ValueError:
@@ -245,21 +244,34 @@ def _unanswered(uri: str) -> excs.InternalError:
     )
 
 
-def _last_answer_error(retry_state: RetryCallState) -> excs.Error | None:
-    """Return the error in the answer to the last try; None when the try raised or succeeded."""
-    outcome = retry_state.outcome
-    if outcome is None or outcome.failed:
-        return None
-    result = outcome.result()
-    return result if isinstance(result, excs.Error) else None
+class _RetryableError(Exception):
+    """A failed try after which the request can go again. error is the error to raise when the retry budget runs
+    out."""
+
+    error: excs.Error
+    # the gateway answered that the database is starting, which takes longer than the budget for other retries
+    starting: bool
+
+    def __init__(self, error: excs.Error, *, starting: bool = False) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.starting = starting
+
+
+def _last_failure(retry_state: RetryCallState) -> _RetryableError:
+    """Return the failure of the last try. tenacity waits and stops only after a try that raised a _RetryableError."""
+    assert retry_state.outcome is not None
+    failure = retry_state.outcome.exception()
+    assert isinstance(failure, _RetryableError)
+    return failure
 
 
 def _wait(retry_state: RetryCallState) -> float:
     """Wait for the Retry-After of the last answer, otherwise back off exponentially."""
-    error = _last_answer_error(retry_state)
+    retry_after = _last_failure(retry_state).error.retry_after
     # a Retry-After of 0 would resend at once for the whole budget
-    if error is not None and error.retry_after is not None and error.retry_after > 0:
-        return min(error.retry_after, _RETRY_MAX_DELAY)
+    if retry_after is not None and retry_after > 0:
+        return min(retry_after, _RETRY_MAX_DELAY)
     return wait_exponential_jitter(initial=0.5, max=5.0)(retry_state)
 
 
@@ -273,15 +285,8 @@ class _RetryBudget:
         self._starting = False
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        error = _last_answer_error(retry_state)
-        # a request to a database that was stopped for being idle starts it, and the gateway answers
-        # DATABASE_UNAVAILABLE with a Retry-After until it is up. A failed connection in between keeps the longer wait.
-        if (
-            error is not None
-            and error.error_code == excs.ErrorCode.DATABASE_UNAVAILABLE
-            and error.retry_after is not None
-        ):
-            self._starting = True
+        # a failed connection while the database starts keeps the longer wait
+        self._starting = self._starting or _last_failure(retry_state).starting
         return stop_after_delay(_START_MAX_DELAY if self._starting else _RETRY_MAX_DELAY)(retry_state)
 
 
@@ -299,15 +304,16 @@ class GatewayTransport(Transport):
     _hosts_to_allow: str
     _proxy: urllib.parse.SplitResult | None
 
-    def __init__(self, org: str, db: str, credential_cb: Callable[[], Credential], origin: str):
+    def __init__(
+        self, org: str, db: str, credential_cb: Callable[[], Credential], origin: str, gateway_domain: str
+    ) -> None:
         self._org = org
         self._db = db
         self._uri = f'pxt://{org}:{db}'
         self._credential_cb = credential_cb
         host = urllib.parse.urlsplit(origin).hostname or ''
-        # the gateway host is <org>-<db>.svc.<domain>, so its domain without the first label covers every database.
-        # Some sandboxes allow only exact hosts, so the host comes first.
-        self._hosts_to_allow = f'{host} (or *.{host.partition(".")[2]} for every database)'
+        # some sandboxes allow only exact hosts, so the host comes first
+        self._hosts_to_allow = f'{host} (or *.{gateway_domain} for every database)'
         self._proxy = _https_proxy(host)
         # the gateway forwards /db/rpc and /db/media/{ref} to the daemon
         endpoint = f'{origin}/db'
@@ -334,32 +340,22 @@ class GatewayTransport(Transport):
         super().__init__(endpoint, http)
 
     def _request(self, method: str, path: str, body: bytes | None = None) -> bytes:
-        """Issue one request with the current credential and return the raw body.
+        """Send one request with the current credential and return the body of the answer.
 
-        body is an encoded /rpc request, or None for a GET. A failure that leaves the request undelivered (no
-        connection, the request could not be written, or the HTTPS proxy answered 5xx or 429) is retried with backoff.
-        So is an error the gateway marks retryable, or a 429 or 503 without the gateway's error body, after its
-        Retry-After. Retries stop after _RETRY_MAX_DELAY, or after _START_MAX_DELAY once the gateway has answered that
-        the database is starting. A refused credential, a socket the OS denies (PermissionError), a TLS certificate
-        that does not verify, a proxy that refuses the connection and any other answer are not retried.
-
-        A failure after the daemon received the request, a broken connection or a 5xx without the gateway's error
-        body, is retried only for a GET, which changes nothing. Any other request may have crashed the daemon, and a
-        write may already be applied.
+        body is an encoded /rpc request, or None for a GET. A try that fails with a _RetryableError goes again until
+        the retry budget runs out.
         """
         idempotent = method == 'GET'
 
         @retry(
-            retry=retry_if_exception_type(ConnectionError)
-            | retry_if_result(lambda result: isinstance(result, excs.Error)),
+            retry=retry_if_exception_type(_RetryableError),
             wait=_wait,
             stop=_RetryBudget(),
             before_sleep=before_sleep_log(_logger, logging.DEBUG),
-            # the last try's content or error, or the exception it raised
-            retry_error_callback=lambda retry_state: retry_state.outcome.result(),
+            reraise=True,
         )
-        def _attempt() -> bytes | excs.Error:
-            """Return the content, or an error that allows a retry. Raise any other error."""
+        def _attempt() -> bytes:
+            """Return the content of the answer. A failure that allows another try raises a _RetryableError."""
             # before connecting: renewing a session is a round trip of its own, and a refused credential needs no socket
             credential = self._credential_cb()
             try:
@@ -369,16 +365,13 @@ class GatewayTransport(Transport):
                 # retry, and a refusal cannot.
                 status = str(exc).partition(' ')[0]
                 if status == '429' or status.startswith('5'):
-                    raise ConnectionError(f'the HTTPS proxy answered {exc}') from exc
+                    raise _RetryableError(self._unreachable(f'the HTTPS proxy answered {exc}')) from exc
                 raise self._proxy_refusal(str(exc)) from exc
             except _UNDELIVERED_EXC as exc:
                 denied = _find_cause(exc, PermissionError)
                 if denied is not None:
                     # a firewall or sandbox that denies the socket denies it again on a retry
-                    raise excs.ServiceUnavailableError(
-                        excs.ErrorCode.DATABASE_UNAVAILABLE,
-                        f'Cannot reach {self._uri}: the OS denied the connection ({denied}).\n{self._network_advice()}',
-                    ) from exc
+                    raise self._unreachable(f'the OS denied the connection ({denied})') from exc
                 cert_error = _find_cause(exc, ssl.SSLCertVerificationError)
                 if cert_error is not None:
                     # a proxy or firewall that inspects TLS presents the same certificate on every try
@@ -388,42 +381,40 @@ class GatewayTransport(Transport):
                         f'A proxy or firewall on this network may inspect TLS: have it pass {self._hosts_to_allow} '
                         'through uninspected, or set SSL_CERT_FILE to a file with its CA certificate.',
                     ) from exc
-                raise ConnectionError(f'{method} {path}: {exc}') from exc
+                raise _RetryableError(self._unreachable(f'{method} {path}: {exc}')) from exc
             except _UNANSWERED_EXC as exc:
                 if not idempotent:
                     raise _unanswered(self._uri) from exc
-                return excs.ServiceUnavailableError(
-                    excs.ErrorCode.DATABASE_UNAVAILABLE,
-                    f'The connection to {self._uri} failed during {method} {path}: {exc}.',
-                )
+                raise _RetryableError(
+                    excs.ServiceUnavailableError(
+                        excs.ErrorCode.DATABASE_UNAVAILABLE,
+                        f'The connection to {self._uri} failed during {method} {path}: {exc}.',
+                    )
+                ) from exc
             if response.status_code == 200:
                 return response.content
-            error, allows_retry = self._answer_error(response, credential, idempotent)
-            if not allows_retry:
-                raise error
-            return error
+            raise self._answer_error(response, credential, idempotent)
 
         try:
-            result = _attempt()
-        except ConnectionError as exc:
-            # every try within the budget failed to reach the gateway
-            raise excs.ServiceUnavailableError(
-                excs.ErrorCode.DATABASE_UNAVAILABLE, f'Cannot reach {self._uri}: {exc}.\n{self._network_advice()}'
-            ) from exc
-        if isinstance(result, excs.Error):
-            raise result
-        return result
+            return _attempt()
+        except _RetryableError as exc:
+            raise exc.error from exc.__cause__
 
-    def _network_advice(self) -> str:
-        """Return what to allow on a network that limits outbound HTTPS."""
+    def _unreachable(self, reason: str) -> excs.Error:
+        """Return the error for a request that did not reach the gateway, with what to allow on a network that limits
+        outbound HTTPS."""
         if self._proxy is None:
-            return (
+            advice = (
                 f'If this network limits outbound HTTPS, allow {self._hosts_to_allow} on port 443, or set HTTPS_PROXY '
                 'to the proxy it uses.'
             )
-        return (
-            f'Check that the proxy in HTTPS_PROXY ({self._proxy.hostname}) answers. If the HTTPS proxy limits '
-            f'outbound traffic, allow {self._hosts_to_allow} on port 443 in the proxy.'
+        else:
+            advice = (
+                f'Check that the proxy in HTTPS_PROXY ({self._proxy.hostname}) answers. If the HTTPS proxy limits '
+                f'outbound traffic, allow {self._hosts_to_allow} on port 443 in the proxy.'
+            )
+        return excs.ServiceUnavailableError(
+            excs.ErrorCode.DATABASE_UNAVAILABLE, f'Cannot reach {self._uri}: {reason}.\n{advice}'
         )
 
     def _proxy_refusal(self, answer: str) -> excs.Error:
@@ -448,13 +439,10 @@ class GatewayTransport(Transport):
             f'Allow {self._hosts_to_allow} on port 443 in the proxy, or exempt it with NO_PROXY.',
         )
 
-    def _answer_error(self, response: httpx.Response, sent: Credential, idempotent: bool) -> tuple[excs.Error, bool]:
-        """Return the error for an answer other than 200, and whether the request can be sent again.
-
-        An error the gateway marks retryable, or a 429 or 503 without the gateway's error body, allows a retry: each
-        comes before the request reaches the daemon. Any other 5xx without that body allows a retry only for an
-        idempotent request, because the daemon or a load balancer can send it after the daemon received the request.
-        """
+    def _answer_error(
+        self, response: httpx.Response, sent: Credential, idempotent: bool
+    ) -> excs.Error | _RetryableError:
+        """Return the exception for an answer other than 200: a _RetryableError when the request can go again."""
         status = response.status_code
         detail = _gateway_detail(response)
         if detail is not None:
@@ -462,31 +450,39 @@ class GatewayTransport(Transport):
             if status in (401, 403):
                 # a refused credential reads like one the control plane refused, and says where the credential came
                 # from. refusal() adds its own final period.
-                return refusal(status, reason.rstrip('.'), sent, f'connect to {self._uri}'), False
+                return refusal(status, reason.rstrip('.'), sent, f'connect to {self._uri}')
             # every retryable error of the gateway comes with a Retry-After header, but not always with a retry_after
             error = excs.Error.from_dict(
                 {**detail, 'message': f'{self._uri}: {reason}', 'retry_after': retry_after_seconds(response)}
             )
-            return error, detail.get('retryable') is True
+            if detail.get('retryable') is True:
+                # a request to a database that was stopped for being idle starts it, and the gateway answers
+                # DATABASE_UNAVAILABLE until it is up
+                return _RetryableError(error, starting=error.error_code == excs.ErrorCode.DATABASE_UNAVAILABLE)
+            # the gateway answers 502 or 504 when the daemon did not answer, and a GET changes nothing
+            if idempotent and status in (502, 504):
+                return _RetryableError(error)
+            return error
         if status in (429, 503) or (idempotent and status >= 500):
             # a load balancer answers 429 or 503 without passing the request on, and a GET can go again after any 5xx
-            error = excs.ServiceUnavailableError(
-                excs.ErrorCode.DATABASE_UNAVAILABLE,
-                f'{self._uri} is unavailable (HTTP {status}).',
-                retry_after=retry_after_seconds(response),
+            return _RetryableError(
+                excs.ServiceUnavailableError(
+                    excs.ErrorCode.DATABASE_UNAVAILABLE,
+                    f'{self._uri} is unavailable (HTTP {status}).',
+                    retry_after=retry_after_seconds(response),
+                )
             )
-            return error, True
         if status >= 500:
-            return _unanswered(self._uri), False
+            # the daemon or a load balancer can send any other 5xx after the daemon received the request
+            return _unanswered(self._uri)
         # a 4xx from something other than the gateway, such as a proxy or the daemon, or a 3xx, since httpx does not
         # follow redirects
-        error = excs.ExternalServiceError(
+        return excs.ExternalServiceError(
             excs.ErrorCode.PROVIDER_UNEXPECTED_RESPONSE,
             f'A request to {self._uri} got an unexpected answer (HTTP {status}).',
             provider='pixeltable_cloud',
             status_code=status,
         )
-        return error, False
 
     def post(self, body: bytes) -> bytes:
         return self._request('POST', '/rpc', body)
@@ -612,9 +608,12 @@ class ProxyClient:
         return cls(HttpTransport(endpoint), CatalogPath(org='local', db=db))
 
     @classmethod
-    def remote(cls, org: str, db: str, credential_cb: Callable[[], Credential], origin: str) -> ProxyClient:
-        """Connect to a hosted database's proxy daemon through the Cloud gateway at origin."""
-        return cls(GatewayTransport(org, db, credential_cb, origin), CatalogPath(org=org, db=db))
+    def remote(
+        cls, org: str, db: str, credential_cb: Callable[[], Credential], origin: str, gateway_domain: str
+    ) -> ProxyClient:
+        """Connect to a hosted database's proxy daemon through the Cloud gateway at origin. gateway_domain holds the
+        gateway's host for every database, such as svc.pxt.run."""
+        return cls(GatewayTransport(org, db, credential_cb, origin, gateway_domain), CatalogPath(org=org, db=db))
 
     def _prepare(self, args: dict[str, Any]) -> tuple[dict[str, Any], list[bytes]]:
         """Serialize args for the wire, exactly once per logical request (media files are read, and for a

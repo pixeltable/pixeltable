@@ -742,8 +742,8 @@ class Env:
 
         metadata.upgrade_md(self._sa_engine)
 
-    def gateway_origin(self, org: str, db: str) -> str:
-        """Return the HTTPS origin of the Cloud gateway for pxt://org:db."""
+    def gateway_domain(self) -> str:
+        """Return the domain of the Cloud gateway's host for every database, such as svc.pxt.run."""
         # cloud_host is deliberately not a registered config option: PIXELTABLE_CLOUD_HOST is the only override
         domain = Config.get().get_string_value('cloud_host') or _DEFAULT_CLOUD_HOST
         if ':' in domain:
@@ -753,7 +753,11 @@ class Env:
                 'such as dev.pxt.run.',
             )
         # each Cloud deployment, such as dev or prod, serves its gateway under svc.<domain>
-        return f'https://{org}-{db}.svc.{domain}'
+        return f'svc.{domain}'
+
+    def gateway_origin(self, org: str, db: str) -> str:
+        """Return the HTTPS origin of the Cloud gateway for pxt://org:db."""
+        return f'https://{org}-{db}.{self.gateway_domain()}'
 
     def object_store_clients(self, target: StorageTarget, kind: ObjectStoreClientKind = 'client') -> S3CompatClientDict:
         """The boto3 client (or resource) cache of an S3-compatible storage target."""
