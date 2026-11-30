@@ -480,6 +480,7 @@ def _service_diff(
         receipt=receipt if hosted and receipt is not None and not receipt.observed else None,
         state=None if running is None else running.state,
         endpoint=None if running is None else running.endpoint,
+        local=running is not None and not hosted,
         catalog_path=target,
         kind=service.kind,
         resolution=resolution,

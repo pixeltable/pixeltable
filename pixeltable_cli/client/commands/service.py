@@ -133,8 +133,9 @@ Examples:
   pxt service update app.py pxt://acme:main              # start them in a hosted database
 
 Confirmation:
-  Starting services, as on a first deploy, needs no confirmation. Redeploying a service that is running,
-  for any reason, asks [y/N] on a terminal; without one, it exits 3 unless given -f.
+  Starting services, as on a first deploy, needs no confirmation, and neither does updating a hosted
+  service, which keeps serving until its new pods are ready. Redeploying a running local service, for any
+  reason, asks [y/N] on a terminal; without one, it exits 3 unless given -f.
 
 Ports:
   A restarted service keeps its previous port, so its callers keep their address; a service that was not
@@ -511,10 +512,10 @@ def _update(
             force=force,
             on_refusal=lambda error: _print_plan(plan, as_json=as_json, error=error),
         )
-    interrupted = s.update_additive + s.update_destructive
-    if interrupted > 0:
+    if s.restarts > 0:
+        updates = s.update_additive + s.update_destructive
         confirm_or_exit(
-            f'start or restart {s.create + interrupted} service(s), interrupting {interrupted} running service(s)?',
+            f'start or restart {s.create + updates} service(s), interrupting {s.restarts} running service(s)?',
             force,
             on_refusal=lambda error: _print_plan(plan, as_json=as_json, error=error),
         )

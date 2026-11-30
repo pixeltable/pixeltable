@@ -34,7 +34,7 @@ class ChangeOp(pydantic.BaseModel):
     description: str = pydantic.Field(description='one sentence, ready to print')
 
     requires_restart: bool = pydantic.Field(
-        default=False, description='whether applying this interrupts a running database or service'
+        default=False, description='whether applying this restarts a running database or service'
     )
     status: OpStatus | None = pydantic.Field(
         default=None, description='the outcome of the operation; null before it is applied'
@@ -739,6 +739,9 @@ class ServiceDiff(pydantic.BaseModel):
     )
     state: str | None  # the service's state, None when it does not exist
     endpoint: str | None
+    local: bool = pydantic.Field(
+        description='whether the service runs as a process on this machine; false when it does not exist'
+    )
 
     # the catalog path that binds the referenced models
     catalog_path: PxtPath
@@ -770,7 +773,13 @@ class ServiceDiff(pydantic.BaseModel):
     @pydantic.computed_field  # type: ignore[prop-decorator]
     @property
     def requires_restart(self) -> bool:
-        return self.exists and any(op.requires_restart for op in self.ops)
+        """Whether applying the plan interrupts the service: an update stops a local process before starting it again,
+        while a hosted service keeps serving until its new pods are ready."""
+        return (
+            self.local
+            and self.state == ServiceState.AVAILABLE
+            and self.resolution in ('update_additive', 'update_destructive')
+        )
 
 
 class ServicePlanSummary(pydantic.BaseModel):
