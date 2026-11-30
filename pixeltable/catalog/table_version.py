@@ -60,8 +60,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 _ADD_PK_COLUMN_HINT = (
-    'A primary key is declared when the table is created: add the column without `primary_key=True`, or create a new '
-    'table with the key and insert the rows of this one.'
+    'A primary key is declared when the table is created. Without `primary_key=True`, the column is added as a '
+    "regular column; to make it a key, create a new table with the key and insert this table's rows."
 )
 
 _ADD_COMPUTED_COLUMN_FIX = (

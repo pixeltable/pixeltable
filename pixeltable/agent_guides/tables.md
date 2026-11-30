@@ -115,8 +115,8 @@ docs.delete(where=docs.id == 3)
 - On a table with a composite primary key, such as `(sku, region)`, collect the keys of the matching rows, as in
   `rows = t.where(t.img.width > 100).select(t.sku, t.region).collect()`, then combine one condition per row with `|`:
   `where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in rows])`.
-- The time to build that condition grows faster than the number of rows: under a second for 2,500 rows. Split many
-  more rows over several calls.
+- Known issue (PXT-1889): building that condition with `|` takes time quadratic in the number of rows. Split more than
+  a few thousand rows over several calls.
 - On a table without a primary key, add a computed column with the condition, as in
   `t.add_computed_column(wide=t.img.width > 100)`, then pass `where=t.wide == True`.
 - Known issue (PXT-1760): an insert or an update that changes 0 rows still creates a table version; a delete that
