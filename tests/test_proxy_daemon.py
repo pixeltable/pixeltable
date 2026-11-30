@@ -1112,7 +1112,7 @@ def _gateway(
     answers: Iterable[httpx.Response | None], credential_cb: Callable[[], Credential] = lambda: _KEY
 ) -> Iterator[tuple[GatewayTransport, list[httpx.Request]]]:
     """A transport to a loopback gateway that answers each request with the next of `answers`, and the requests it
-    received. None closes the connection without an answer, as a daemon that dies holding the request does."""
+    received. None closes the connection without an answer, as when the daemon dies during the request."""
     requests: list[httpx.Request] = []
     next_answers = iter(answers)
 
@@ -1230,7 +1230,7 @@ class TestGatewayRetries:
             (504, 'INTERNAL_ERROR', 'The service did not respond in time. A write may already have been applied.'),
             # the gateway itself failed
             (500, 'INTERNAL_ERROR', 'The gateway could not process this request.'),
-            # only its owner starts a stopped database, for the usage limit as well
+            # only the owner starts a database stopped by pxt db stop or by the usage limit
             (503, 'INVALID_STATE', 'This database is stopped. Start it with `pxt db start`.'),
             (
                 503,
@@ -1269,7 +1269,7 @@ class TestGatewayRetries:
         [
             # a load balancer that does not pass the request on
             httpx.Response(503, content=b'unavailable'),
-            # a 429 without the gateway's envelope, from a load balancer
+            # a load balancer's 429, without the gateway's error body
             httpx.Response(429, content=b'slow down'),
             # the gateway could not ask WorkOS
             _gateway_answer(503, 'PROVIDER_ERROR', 'API key validation is temporarily unavailable.', True, 1),
@@ -1468,8 +1468,8 @@ class TestGatewayRetries:
         assert answers == [b'ok'] * concurrent_requests
 
     def test_a_collected_transport_closes_its_connections(self) -> None:
-        """A transport dropped without close(), as when the runtime holding it is discarded, closes its pooled
-        connections when it is collected. A socket that is collected without being closed warns."""
+        """A transport dropped without close() closes its pooled connections when it is collected. A socket that is
+        collected without being closed warns."""
 
         class Daemon(http.server.BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'  # keeps the connection open after the answer
@@ -1564,7 +1564,7 @@ class TestGatewayRetries:
     @pytest.mark.parametrize(
         ('userinfo', 'statuses', 'proxy_authorization', 'error'),
         [
-            # a 502 is the proxy failing to reach the gateway, which a retry can pass, and a 403 is a refusal
+            # a 502 means the proxy could not reach the gateway, and a retry can succeed. A 403 is a refusal.
             ('', [502, 403], None, r'the HTTPS proxy refused the connection \(403 Forbidden\)\.\n'),
             # 'YWdlbnQ6cEBzcw==' is agent:p@ss in base64
             (
@@ -1704,8 +1704,8 @@ class TestGatewayRetries:
         assert len(handshakes) == 1
 
     def test_daemon_media_is_fetched_with_the_credential(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The gateway checks every request, so a media download goes through the transport, not fetch_url();
-        a URL anywhere else still goes to fetch_url()."""
+        """The gateway checks every request, so a media download goes through the transport, not fetch_url().
+        A URL anywhere else still goes to fetch_url()."""
         monkeypatch.setattr(proxy_client, 'fetch_url', lambda url: pathlib.Path(f'/fetched{url}'))
         with _gateway([httpx.Response(200, content=b'jpeg bytes')]) as (transport, requests):
             fetched = transport.fetch(transport.media_url('a/b.jpg'))
@@ -1887,7 +1887,8 @@ class TestHostedMediaReads:
 
     def test_mixed_media(self, signing: tuple[_SigningPlane, _SignedObjects], monkeypatch: pytest.MonkeyPatch) -> None:
         """Daemon media still comes through the gateway, with the credential, and other remote media through
-        fetch_url(). Both spellings of an address share a key, and each database is signed on its own."""
+        fetch_url(). Both spellings of an address share a key, and the keys of each database are signed in a call of
+        their own."""
         plane, _ = signing
         client, daemon_gets, fetched = self._client(monkeypatch)
         db1, db2 = f'db_{uuid.uuid4().hex}', f'db_{uuid.uuid4().hex}'

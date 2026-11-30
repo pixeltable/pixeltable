@@ -159,9 +159,8 @@ class Runtime:
                 )
             return CatalogProxy(catalog_uri, ProxyClient.local(f'http://127.0.0.1:{info["port"]}', db=catalog_uri.db))
 
-        # Remote database: every request goes through the Cloud gateway with the credential, an API key or a
-        # session. It is passed as a callable because this client is cached: reading it once would pin a
-        # session token that expires long before the process does.
+        # Remote database, through the Cloud gateway. This client is cached, and a session token read once expires long
+        # before the process does, so resolve() runs on every request.
         purpose = f'connect to hosted database {catalog_uri!r}'
         env = Env.get()
         origin = env.gateway_origin(catalog_uri.org, catalog_uri.db)

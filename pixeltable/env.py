@@ -743,7 +743,7 @@ class Env:
         metadata.upgrade_md(self._sa_engine)
 
     def gateway_domain(self) -> str:
-        """Return the domain of the Cloud gateway's host for every database, such as svc.pxt.run."""
+        """Return the domain under which the Cloud gateway serves every database, such as svc.pxt.run."""
         # cloud_host is deliberately not a registered config option: PIXELTABLE_CLOUD_HOST is the only override
         domain = Config.get().get_string_value('cloud_host') or _DEFAULT_CLOUD_HOST
         if ':' in domain:

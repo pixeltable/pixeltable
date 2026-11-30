@@ -108,9 +108,8 @@ class Transport(abc.ABC):
     def __init__(self, endpoint: str, http: httpx.Client):
         self._endpoint = endpoint
         self._http = http
-        # closes the pooled connections when the transport is collected without close(), as when the runtime holding
-        # it is discarded. The callback is not self.close: the finalizer holds its callback, and a bound method of
-        # self would keep the transport from ever being collected.
+        # closes the pooled connections when the transport is collected without close(). weakref.finalize() keeps a
+        # reference to its callback: with self.close(), that reference would keep the transport alive.
         weakref.finalize(self, self._http.close)
 
     @abc.abstractmethod
@@ -171,26 +170,26 @@ class HttpTransport(Transport):
 
 _CONNECT_TIMEOUT = 10.0
 _RPC_TIMEOUT = 1800.0
-_MAX_IDLE_CONNECTIONS = 16  # matches the fetch_media download threadpool
+_MAX_IDLE_CONNECTIONS = 16  # matches the thread pool in ProxyClient.fetch_media()
 # below the 1800 s idle timeout of the gateway's load balancer, so that no request goes out on a pooled connection
 # that the load balancer has closed
 _MAX_GATEWAY_IDLE_S = 60.0
-# seconds of retrying a request that did not reach the gateway, or an answer with a retryable error
+# seconds of retries for one request
 _RETRY_MAX_DELAY = 90.0
 # seconds of retrying while the gateway answers that the database is starting, which takes about 2 minutes
 _START_MAX_DELAY = 300.0
 
 # Failures that leave the request undelivered: no connection, or the request could not be written.
 _UNDELIVERED_EXC = (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout)
-# Failures after the request may have reached the daemon, so a write may already be applied.
+# Failures after the daemon may have received the request, which may have applied a write.
 _UNANSWERED_EXC = (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError)
 
 
 def _https_proxy(host: str) -> urllib.parse.SplitResult | None:
     """Return the proxy in HTTPS_PROXY for host, or None for a direct connection.
 
-    NO_PROXY can exempt host. A proxy other than http:// or https://, such as socks5://, is not used, because httpx
-    needs the optional socksio package for it.
+    NO_PROXY can exempt host. A proxy other than http:// or https://, such as socks5://, means a direct connection,
+    because httpx needs the optional socksio package for it.
     """
     url = urllib.request.getproxies_environment().get('https')
     # with a proxy in the environment, proxy_bypass() reads NO_PROXY there too, not in the system settings. Given
@@ -207,7 +206,7 @@ def _https_proxy(host: str) -> urllib.parse.SplitResult | None:
 
 
 def _gateway_detail(response: httpx.Response) -> dict[str, Any] | None:
-    """Return the error in a gateway answer, which is excs.Error.to_dict() output; None for any other answer."""
+    """Return the error in a gateway answer, as excs.Error.to_dict() writes it, or None for any other answer."""
     try:
         body = response.json()
     except ValueError:
@@ -245,8 +244,7 @@ def _unanswered(uri: str) -> excs.InternalError:
 
 
 class _RetryableError(Exception):
-    """A failed try after which the request can go again. error is the error to raise when the retry budget runs
-    out."""
+    """A failed try after which the request can go again. error is raised when the retry budget runs out."""
 
     error: excs.Error
     # the gateway answered that the database is starting, which takes longer than the budget for other retries
@@ -317,8 +315,8 @@ class GatewayTransport(Transport):
         self._proxy = _https_proxy(host)
         # the gateway forwards /db/rpc and /db/media/{ref} to the daemon
         endpoint = f'{origin}/db'
-        # httpx's own context trusts certifi, or SSL_CERT_FILE when it is set. The system store adds a TLS-inspecting
-        # proxy whose CA is installed on this machine.
+        # httpx's own context trusts certifi, or SSL_CERT_FILE when it is set. load_default_certs() adds the system
+        # store, which has the CA of a TLS-inspecting proxy installed on this machine.
         tls_context = httpx.create_ssl_context()
         tls_context.load_default_certs()
         transport = httpx.HTTPTransport(
@@ -361,8 +359,8 @@ class GatewayTransport(Transport):
             try:
                 response = self._send(method, path, body, credential.header())
             except httpx.ProxyError as exc:
-                # the message is the proxy's answer to CONNECT, such as '502 Bad Gateway'. A 5xx or 429 can pass on a
-                # retry, and a refusal cannot.
+                # the message is the proxy's answer to CONNECT, such as '502 Bad Gateway'. After a 5xx or 429 a retry
+                # can succeed, and after a refusal it cannot.
                 status = str(exc).partition(' ')[0]
                 if status == '429' or status.startswith('5'):
                     raise _RetryableError(self._unreachable(f'the HTTPS proxy answered {exc}')) from exc
@@ -448,16 +446,15 @@ class GatewayTransport(Transport):
         if detail is not None:
             reason = detail.get('message', '')
             if status in (401, 403):
-                # a refused credential reads like one the control plane refused, and says where the credential came
-                # from. refusal() adds its own final period.
+                # refusal() words the error like a refusal by the control plane, with the source of the credential,
+                # and adds its own final period
                 return refusal(status, reason.rstrip('.'), sent, f'connect to {self._uri}')
             # every retryable error of the gateway comes with a Retry-After header, but not always with a retry_after
             error = excs.Error.from_dict(
                 {**detail, 'message': f'{self._uri}: {reason}', 'retry_after': retry_after_seconds(response)}
             )
             if detail.get('retryable') is True:
-                # a request to a database that was stopped for being idle starts it, and the gateway answers
-                # DATABASE_UNAVAILABLE until it is up
+                # the gateway answers DATABASE_UNAVAILABLE only while a database that was stopped for being idle starts
                 return _RetryableError(error, starting=error.error_code == excs.ErrorCode.DATABASE_UNAVAILABLE)
             # the gateway answers 502 or 504 when the daemon did not answer, and a GET changes nothing
             if idempotent and status in (502, 504):
@@ -491,8 +488,8 @@ class GatewayTransport(Transport):
         return PxtArchivePartSink(self._org, self._db)
 
     def fetch(self, url: str) -> Path:
-        # daemon media (/media/<ref>) needs the credential, which fetch_url() does not send; external s3/http URLs
-        # fall back
+        # daemon media (/media/<ref>) needs the credential, which fetch_url() does not send. Any other URL goes to
+        # fetch_url().
         if not url.startswith(f'{self._endpoint}/media/'):
             return fetch_url(url)
 
@@ -611,8 +608,8 @@ class ProxyClient:
     def remote(
         cls, org: str, db: str, credential_cb: Callable[[], Credential], origin: str, gateway_domain: str
     ) -> ProxyClient:
-        """Connect to a hosted database's proxy daemon through the Cloud gateway at origin. gateway_domain holds the
-        gateway's host for every database, such as svc.pxt.run."""
+        """Connect to a hosted database's proxy daemon through the Cloud gateway at origin. gateway_domain is the domain
+        under which the gateway serves every database, such as svc.pxt.run."""
         return cls(GatewayTransport(org, db, credential_cb, origin, gateway_domain), CatalogPath(org=org, db=db))
 
     def _prepare(self, args: dict[str, Any]) -> tuple[dict[str, Any], list[bytes]]:
