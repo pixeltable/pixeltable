@@ -110,8 +110,15 @@ docs.delete(where=docs.id == 3)
 - `delete()` without `where` deletes every row.
 - The `where` of `update()`, `delete()` and `recompute_columns()` must run in SQL: a comparison with a Json path, a
   media property such as `img.width`, or a `@pxt.udf` call fails with `Filter not expressible in SQL`.
-- For such a condition, collect the primary keys of the matching rows with a query, then pass
-  `where=t.id.isin(keys)`.
+- For such a condition on a table with a single primary key column, such as `id`, collect the keys of the matching
+  rows, as in `keys = t.where(t.img.width > 100).select(t.id).collect()['id']`, then pass `where=t.id.isin(keys)`.
+- On a table with a composite primary key, such as `(sku, region)`, collect the keys of the matching rows, as in
+  `rows = t.where(t.img.width > 100).select(t.sku, t.region).collect()`, then combine one condition per row with `|`:
+  `where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in rows])`.
+- The time to build that condition grows faster than the number of rows: under a second for 2,500 rows. Split many
+  more rows over several calls.
+- On a table without a primary key, add a computed column with the condition, as in
+  `t.add_computed_column(wide=t.img.width > 100)`, then pass `where=t.wide == True`.
 - Known issue (PXT-1760): an insert or an update that changes 0 rows still creates a table version; a delete that
   matches no row does not.
 - Each `insert()`, `update()`, `batch_update()` and `delete()` is atomic.

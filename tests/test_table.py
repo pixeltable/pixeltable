@@ -1,8 +1,10 @@
 import datetime
 import enum
 import errno
+import functools
 import json
 import math
+import operator
 import os
 import platform
 import random
@@ -3243,6 +3245,15 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible'):
             img_t.update({'split': 'train'}, where=img_t.img.width > 100)
 
+        # with one primary key column, the suggested isin() selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.c2.isin(keys)`'), guide='tables'
+        ):
+            t.update({'c3': -1.0}, where=square(t.c2) > 9000)
+        keys = t.where(square(t.c2) > 9000).select(t.c2).collect()['c2']
+        t.update({'c3': -1.0}, where=t.c2.isin(keys))
+        assert t.where(t.c3 == -1.0).order_by(t.c2).select(t.c2).collect()['c2'] == [95, 96, 97, 98, 99]
+
     def test_batch_update_computed_pk(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(
@@ -3657,10 +3668,36 @@ class TestTable:
 
         img_t = small_img_tbl
 
-        # filter not expressible in SQL
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as excinfo:
-            img_t.delete(where=img_t.img.width > 100)
-        assert 'not expressible' in str(excinfo.value)
+        # filter not expressible in SQL: without a primary key, the suggested computed column selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.wide == True`'), guide='tables'
+        ):
+            img_t.delete(where=img_t.img.width > 160)
+        widths = img_t.select(w=img_t.img.width).collect()['w']
+        img_t.add_computed_column(wide=img_t.img.width > 160)
+        img_t.delete(where=img_t.wide == True)
+        assert sorted(img_t.select(w=img_t.img.width).collect()['w']) == sorted(w for w in widths if w <= 160)
+
+        # with a composite primary key, the suggested condition per key selects the rows
+        t = pxt.create_table(
+            db_root.make_catalog_path('two_keys'),
+            {'sku': pxt.String, 'region': pxt.String, 'n': pxt.Int},
+            primary_key=['sku', 'region'],
+            _is_data_versioned=is_data_versioned,
+        )
+        # each sku is in two regions, so only the pairs identify the rows
+        t.insert({'sku': f's{n % 3}', 'region': 'east' if n < 3 else 'west', 'n': n} for n in range(6))
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=re.escape(
+                "build one `(t.sku == r['sku']) & (t.region == r['region'])` per row `r`, join them with `|`"
+            ),
+            guide='tables',
+        ):
+            t.delete(where=square(t.n) % 2 == 1)
+        keys = t.where(square(t.n) % 2 == 1).select(t.sku, t.region).collect()
+        t.delete(where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in keys]))
+        assert t.order_by(t.n).select(t.n).collect()['n'] == [0, 2, 4]
 
     def test_add_drop_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Add and drop columns on a populated table. Validates values, dependencies, and persistence."""

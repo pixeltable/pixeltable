@@ -1809,10 +1809,28 @@ class TableVersion:
         analysis_info = Planner.analyze(self.path, pred)
         # for now we require that the updated rows can be identified via SQL, rather than via a Python filter
         if analysis_info.filter is not None:
+            pk = self.primary_key
+            if len(pk) == 1:
+                fix = (
+                    f'collect the keys of the matching rows, as in `keys = t.where(...).select(t.{pk[0]}).collect()'
+                    f"['{pk[0]}']`, then pass `where=t.{pk[0]}.isin(keys)`"
+                )
+            elif len(pk) > 1:
+                key_cols = ', '.join(f't.{name}' for name in pk)
+                key_match = ' & '.join(f"(t.{name} == r['{name}'])" for name in pk)
+                fix = (
+                    f'collect the keys of the matching rows, as in `rows = t.where(...).select({key_cols}).collect()`, '
+                    f'then build one `{key_match}` per row `r`, join them with `|` and pass the result as `where`'
+                )
+            else:
+                fix = (
+                    'add a computed column with the condition, as in `t.add_computed_column(wide=t.img.width > 100)`, '
+                    'then pass `where=t.wide == True`'
+                )
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 f'Filter not expressible in SQL: {analysis_info.filter!s}. The `where` condition must run in SQL; '
-                'collect the primary keys of the matching rows with a query, then pass `where=t.id.isin(keys)`.',
+                f'{fix}.',
                 guide='tables',
             )
 
