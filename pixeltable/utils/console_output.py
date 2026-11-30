@@ -49,23 +49,24 @@ class ConsoleLogger(logging.LoggerAdapter):
         super().__init__(logger, extra={'user_visible': True})
 
 
-class ConsoleCollector:
-    """Console messages collected in memory, up to about max_chars characters of message text.
+_MAX_CHARS = 1_000_000
 
-    Past the cap, messages are dropped from the middle: the collector keeps the first and the last max_chars / 2
-    characters' worth, and messages() inserts a warning between them that says how many were omitted. A message
-    longer than max_chars / 2 is truncated.
+
+class ConsoleCollector:
+    """Console messages collected in memory, up to about _MAX_CHARS characters of message text.
+
+    Past the cap, messages are dropped from the middle: the collector keeps the first and the last _MAX_CHARS / 2
+    characters of messages, and messages() inserts a warning between them that says how many were omitted. A
+    message longer than _MAX_CHARS / 2 is truncated.
     """
 
-    max_chars: int
     _head: list[tuple[str, int]]
     _head_chars: int
     _tail: collections.deque[tuple[str, int]]
     _tail_chars: int
     _num_dropped: int
 
-    def __init__(self, max_chars: int = 1_000_000):
-        self.max_chars = max_chars
+    def __init__(self) -> None:
         self._head = []
         self._head_chars = 0
         self._tail = collections.deque()
@@ -73,7 +74,7 @@ class ConsoleCollector:
         self._num_dropped = 0
 
     def add(self, msg: str, level: int) -> None:
-        half = self.max_chars // 2
+        half = _MAX_CHARS // 2
         if len(msg) > half:
             msg = msg[:half] + ' ... (truncated)'
         if len(self._tail) == 0 and (len(self._head) == 0 or self._head_chars + len(msg) <= half):
@@ -103,11 +104,12 @@ def get_console_collector() -> ConsoleCollector | None:
 
 
 @contextlib.contextmanager
-def collect_console(collector: ConsoleCollector) -> Iterator[ConsoleCollector]:
-    """Make collector receive the console messages logged in the current context.
+def collect_console() -> Iterator[ConsoleCollector]:
+    """Collect the console messages logged in the current context into a new ConsoleCollector, and yield it.
 
     A thread does not inherit the context, so messages logged on a worker thread are not collected.
     """
+    collector = ConsoleCollector()
     token = _collector.set(collector)
     try:
         yield collector

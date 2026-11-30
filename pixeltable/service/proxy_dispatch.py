@@ -36,7 +36,7 @@ from pixeltable.env import Env
 from pixeltable.io.data_sources import SqlDataSource
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
-from pixeltable.utils.console_output import ConsoleCollector, collect_console, get_console_collector
+from pixeltable.utils.console_output import collect_console, get_console_collector
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import ObjectOps, home_bucket_uri
 
@@ -54,9 +54,9 @@ if TYPE_CHECKING:
 def handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool = False) -> bytes:
     """Entry point for an incoming proxy request; always returns an encoded response body.
 
-    The response carries the console messages logged while handling the request, which the client prints.
+    The response contains the console messages logged while handling the request.
     """
-    with collect_console(ConsoleCollector()):
+    with collect_console():
         return _handle(request_json, request_parts, include_error_detail=include_error_detail)
 
 

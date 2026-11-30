@@ -439,7 +439,7 @@ class ProxyResponse(TypedDict, total=False):
 
     is_stale_md: bool  # True if the request's snapshot_path_key was behind the current schema version
 
-    console_out: list[tuple[str, int]]  # (message, level) of each console message the server logged for the request
+    console_out: list[tuple[str, int]]  # (message, level) of the server's console messages for the request
 
 
 def _ref_fields(ref: int | str | ArchiveMember) -> dict[str, Any]:
