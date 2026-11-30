@@ -26,7 +26,7 @@ from pixeltable.config import Config
 from pixeltable.func import Batch, Tools
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.http import parse_duration_str
-from pixeltable.utils.image import to_base64
+from pixeltable.utils.image import save as save_image, to_base64
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.system import set_file_descriptor_limit
 
@@ -919,6 +919,7 @@ ResponseOutputItem = TypedDict(
         'quality': str | None,
         'revised_prompt': str | None,
         'size': str | None,
+        'svg_usage': dict[str, Any] | None,
         'execution': str,
         'environment': pxt.Json | None,
         'operation': pxt.Json,
@@ -938,6 +939,8 @@ class ResponseInputTokensDetails(TypedDict):
 
     cache_write_tokens: int
     """The input tokens written to the cache."""
+    cache_write_tokens_details: NotRequired[dict[str, Any] | None]
+    """The input tokens written to the cache, by time to live."""
     cached_tokens: int
     """The input tokens read from the cache."""
 
@@ -1011,6 +1014,11 @@ class Response(TypedDict):
     usage: NotRequired[ResponseUsage | None]
     user: NotRequired[str | None]
     """Deprecated: `safety_identifier` and `prompt_cache_key` replace it."""
+    image: NotRequired[dict[str, Any] | None]
+    input_transformations: NotRequired[list[dict[str, Any]] | None]
+    """The input items the API removed, such as reasoning items it could not reuse, each with the reason."""
+    tool_usage: NotRequired[dict[str, Any] | None]
+    """The usage of hosted tools, such as web search and image generation, apart from `usage`."""
 
 
 def _serialize_input_images(input: list) -> list:
@@ -1320,7 +1328,7 @@ def _pil_to_png_bytes(image: PIL.Image.Image) -> io.BytesIO:
     """Serialize a PIL image to a PNG BytesIO. The OpenAI images/edits and images/variations endpoints
     require images as PNG file objects."""
     buf = io.BytesIO()
-    image.save(buf, format='PNG')
+    save_image(image, buf, format='PNG')
     buf.seek(0)
     cast(Any, buf).name = 'image.png'
     return buf

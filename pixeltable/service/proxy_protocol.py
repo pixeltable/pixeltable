@@ -42,14 +42,14 @@ from pixeltable.metadata import VERSION as MD_SCHEMA_VERSION, schema
 from pixeltable.query_clauses import SampleClause
 from pixeltable.row import RowBatch
 from pixeltable.utils import parse_local_file_path
-from pixeltable.utils.image import PNG_MODES
+from pixeltable.utils.image import PNG_MODES, save as save_image
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import FileDestination, ObjectOps, ObjectStoreBase, home_bucket_uri
 
 if TYPE_CHECKING:
     from pixeltable._query import Query
 
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
 
 
 def protocol_mismatch_message(client_version: int, server_version: int, catalog_uri: Path) -> str:
@@ -546,7 +546,7 @@ def _serialize(obj: Any, sink: PartSink) -> Any:
         # an in-memory image; file-backed media travels as a path
         if obj.mode in PNG_MODES and obj.width > 0 and obj.height > 0:
             buf = io.BytesIO()
-            obj.save(buf, format='PNG')
+            save_image(obj, buf, format='PNG')
             return {_TAG: 'image', 'format': obj.format, **_ref_fields(sink.add_media_bytes(buf.getvalue(), '.png'))}
         # raw pixels round-trip any image, including an empty one or one in mode HSV
         return {
@@ -1053,8 +1053,9 @@ def decode_body(body: bytes) -> tuple[bytes, list[bytes]]:
 # On macOS a socket write of more than INT_MAX bytes fails, so bodies are written in slices of this size.
 _BODY_CHUNK_SIZE = 16 * 2**20
 
-# How long the proxy daemon keeps an idle connection open; clients stop reusing one before then.
-KEEP_ALIVE_S = 5
+# How long the proxy daemon keeps an idle connection open. The margin over the client's idle limit (_MAX_IDLE_S in
+# proxy_client) is how long a stall of either process can delay a request on a reused connection without a reset.
+KEEP_ALIVE_S = 60
 
 
 def iter_body_chunks(body: bytes) -> Iterator[memoryview]:

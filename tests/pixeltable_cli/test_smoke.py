@@ -4,6 +4,7 @@ Each class focuses on one cli command. Methods bundle related scenarios so a sin
 table can serve multiple assertions (JSON + text + flag variants) without re-creating it.
 """
 
+import datetime
 import http.client
 import importlib.metadata
 import io
@@ -27,9 +28,10 @@ from pixeltable_cli import types
 from pixeltable_cli.client import hosted, utils
 from pixeltable_cli.client.commands import db as db_cmd
 from pixeltable_cli.client.utils import display_path
+from pixeltable_cli.server import routes
 from pixeltable_cli.types import GenerationReceipt, ReceiptError, ReceiptOutcome, ResourcePhase
 
-from ..utils import DatabaseRoot, get_image_files
+from ..utils import DatabaseRoot, get_image_files, pxt_raises
 from .conftest import PxtRunner
 
 
@@ -212,7 +214,21 @@ class TestNoWait:
 class TestDbUsage:
     @pytest.mark.parametrize(
         'argv',
-        [['frobnicate'], ['diff', 'my_dir'], ['status', 'pxt://acme'], ['update', 'pxt://acme:main', '--nope'], []],
+        [
+            ['frobnicate'],
+            ['diff', 'my_dir'],
+            ['status', 'pxt://acme'],
+            ['update', 'pxt://acme:main', '--nope'],
+            [],
+            # the verbs for a database's pods require a uri
+            ['logs'],
+            ['spans'],
+            ['start'],
+            ['stop'],
+            ['restart'],
+            ['build-image'],
+            ['diff', '--add-config-entry'],
+        ],
     )
     def test_usage_exits_1(self, argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
         """A usage error exits 1, since 2 means changes pending (diff) or a change still under way (the waits)."""
@@ -273,25 +289,99 @@ class TestDbDeleteWait:
             assert 'the change continues in Pixeltable Cloud' in err
 
 
+@pytest.mark.db_roots('local', reason='the daemon is faked, so no catalog is reached')
+class TestDbWithoutUri:
+    def test_verbs(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        """Without a uri, `pxt db` diff, update, status, retry and delete act on the local database."""
+        uri = 'pxt://acme:local-main-0123456789ab'
+        report = {'db': 'local-main-0123456789ab', 'current': {'state': 'AVAILABLE'}}
+        settled = GenerationReceipt(
+            kind='database', resource_id='db-uuid', generation=2, db=report['db'], outcome=ReceiptOutcome.OBSERVED
+        )
+        posts: list[tuple[str, dict[str, Any]]] = []
+        deployed = True
+
+        def get_request(path: str, params: dict[str, Any] | None = None, *, raise_on_error: bool = False) -> Any:
+            if path == '/api/db/local':
+                return {'db_uri': uri}
+            assert path == '/api/db' and params is not None and (params['org'], params['db']) == ('acme', report['db'])
+            assert params['missing_ok']
+            return {'report': report if deployed else {}, 'worker_status': []}
+
+        def post_request(path: str, body: dict[str, Any], *, raise_on_error: bool = False) -> Any:
+            if path == '/api/receipts':
+                return {'receipts': [settled.model_dump(mode='json')]}
+            posts.append((path, body))
+            if path == '/api/db/local':
+                return {'db_uri': uri}
+            if path == '/api/db/diff':
+                return types.DbPlan.from_ops(uri, types.DbState.AVAILABLE, []).model_dump(mode='json')
+            return {'receipt': settled.model_dump(mode='json'), 'report': report}
+
+        monkeypatch.setattr(db_cmd, 'get_request', get_request)
+        monkeypatch.setattr(db_cmd, 'post_request', post_request)
+        monkeypatch.setattr(hosted, 'post_request', post_request)
+        monkeypatch.setattr(utils, 'stdin_is_a_tty', lambda: False)
+
+        def run(*argv: str) -> tuple[int, str, str]:
+            posts.clear()
+            code = 0
+            try:
+                db_cmd.run(list(argv))
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+            out, err = capsys.readouterr()
+            return code, out, err
+
+        code, out, _ = run('status', '--json')
+        assert code == 0 and json.loads(out) == report and posts == []
+        # before the first pxt db update, the control plane has no record of the local database
+        deployed = False
+        code, out, err = run('status')
+        assert code == 0 and out == 'The local database has no UDF servers.\n'
+        assert 'next: pxt db update' in err
+        deployed = True
+
+        # only an update without --dry-run sends the POST that creates the local database
+        for argv, posts_before_diff in (
+            (('diff',), []),
+            (('update', '--dry-run'), []),
+            (('update',), [('/api/db/local', {})]),
+        ):
+            code, out, _ = run(*argv, '--json')
+            assert code == utils.EXIT_IN_AGREEMENT
+            assert json.loads(out)['db_uri'] == uri
+            assert posts == [*posts_before_diff, ('/api/db/diff', {'db_uri': uri})]
+
+        code, out, _ = run('retry', '--no-wait', '--json')
+        assert code == 0 and json.loads(out) == report
+        assert posts == [('/api/db/retry', {'db_uri': uri, 'wait': False})]
+
+        # the prompt says that the deletion is of the UDF servers
+        code, _, err = run('delete')
+        assert code == utils.EXIT_REFUSED and posts == []
+        assert f'delete the UDF servers of the local database ({uri})? This is irreversible.' in err
+        code, out, _ = run('delete', '-f')
+        assert code == 0 and out.strip() == 'Deleted the UDF servers of the local database.'
+        assert posts == [('/api/db/delete', {'db_uri': uri, 'wait': False})]
+
+
 @pytest.mark.db_roots('local', reason='confirmation refuses deletion before contacting the control plane')
 class TestDbDelete:
     def test_requires_confirmation(self, cli: PxtRunner) -> None:
         uri = 'pxt://pixeltable:pxttest-delete-confirmation'
-        for uri_args in ([], [uri]):
-            for output_args in ([], ['--json']):
-                result = cli(
-                    'db', 'delete', *uri_args, *output_args, env_overrides={'PIXELTABLE_DB_URI': uri}, check=False
-                )
-                assert result.returncode == 3, result.stderr
-                assert f'delete {uri}? This is irreversible.' in result.stderr
-                assert '--force/-f' in result.stderr
-                # it names the command that confirms the deletion, which this test leaves unrun
-                assert result.next_commands == [['pxt', 'db', 'delete', *uri_args, *output_args, '-f']]
-                if output_args:
-                    assert result.json['error_code'] == 'CONFIRMATION_REQUIRED'
-                    assert result.json['next'][0]['command'] == shlex.join(result.next_commands[0])
-                else:
-                    assert result.stdout == ''
+        for output_args in ([], ['--json']):
+            result = cli('db', 'delete', uri, *output_args, check=False)
+            assert result.returncode == 3, result.stderr
+            assert f'delete {uri}? This is irreversible.' in result.stderr
+            assert '--force/-f' in result.stderr
+            # the refusal has the command that confirms the deletion, which this test leaves unrun
+            assert result.next_commands == [['pxt', 'db', 'delete', uri, *output_args, '-f']]
+            if output_args:
+                assert result.json['error_code'] == 'CONFIRMATION_REQUIRED'
+                assert result.json['next'][0]['command'] == shlex.join(result.next_commands[0])
+            else:
+                assert result.stdout == ''
 
     def test_update_json_prints_pending_plan(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -942,6 +1032,35 @@ class TestGet:
         assert cli('get', p('cli_get_coerce/s'), '90210', '--json').json['row']['v'] == 2
         assert cli('get', p('cli_get_coerce/s'), '007', '--json').json['row']['v'] == 3
 
+        # bool, date and timestamp PKs parse their values instead of comparing a string to the column
+        t = pxt.create_table(
+            p('cli_get_coerce/b'), {'k': pxt.Bool, 'v': pxt.Int | None}, primary_key='k', if_exists='replace'
+        )
+        t.insert([{'k': True, 'v': 1}, {'k': False, 'v': 0}])
+        assert cli('get', p('cli_get_coerce/b'), 'true', '--json').json['row']['v'] == 1
+        assert cli('get', p('cli_get_coerce/b'), 'False', '--json').json['row']['v'] == 0
+
+        t = pxt.create_table(
+            p('cli_get_coerce/d'), {'k': pxt.Date, 'v': pxt.Int | None}, primary_key='k', if_exists='replace'
+        )
+        t.insert([{'k': datetime.date(2024, 1, 2), 'v': 1}])
+        assert cli('get', p('cli_get_coerce/d'), '2024-01-02', '--json').json['row']['v'] == 1
+
+        t = pxt.create_table(
+            p('cli_get_coerce/ts'), {'k': pxt.Timestamp, 'v': pxt.Int | None}, primary_key='k', if_exists='replace'
+        )
+        t.insert([{'k': datetime.datetime(2024, 1, 2, 3, 4, 5), 'v': 1}])
+        assert cli('get', p('cli_get_coerce/ts'), '2024-01-02T03:04:05', '--json').json['row']['v'] == 1
+
+        for table, value, type_name in (('b', 'yes', 'Bool'), ('d', '01/02/2024', 'Date'), ('ts', 'noon', 'Timestamp')):
+            r = cli('get', p(f'cli_get_coerce/{table}'), value, check=False)
+            assert r.returncode != 0
+            assert f'not a valid {type_name} value' in r.stderr
+
+        # a PK type without a parser is an error rather than a lookup that silently finds nothing
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='has type Json'):
+            routes._coerce_pk('{}', 'k', 'Json | None')
+
     def test_errors(self, cli: PxtRunner, db_root: DatabaseRoot) -> None:
         """No-PK rejection, PK count mismatch, unknown col, empty/whitespace PK, empty --cols token."""
         p = db_root.make_catalog_path
@@ -1515,18 +1634,32 @@ class TestRecompute:
         assert r.returncode != 0
         assert '--errors-only takes a single column' in r.stderr
 
-        r = cli('recompute', p('cli_rc_err/t'), 'nosuch', '-f', check=False)
-        assert r.returncode != 0
-        assert 'Unknown column' in r.stderr, r.stderr
-
-        # a stored, non-computed column has nothing to recompute
-        r = cli('recompute', p('cli_rc_err/t'), 'a', '-f', check=False)
-        assert r.returncode != 0
-
-        # a snapshot is not mutable
         pxt.create_snapshot(p('cli_rc_err/snap'), t, if_exists='replace')
-        r = cli('recompute', p('cli_rc_err/snap'), 'doubled', '-f', check=False)
-        assert r.returncode != 0
+        pxt.create_view(p('cli_rc_err/v'), t, if_exists='replace')
+        cases = [
+            # an unknown column
+            ('cli_rc_err/t', 'nosuch', 'Unknown column: nosuch [COLUMN_NOT_FOUND]'),
+            # a stored, non-computed column has nothing to recompute
+            ('cli_rc_err/t', 'a', "Column 'a' is not a computed column [UNSUPPORTED_OPERATION]"),
+            # a snapshot is not mutable, whatever the column
+            ('cli_rc_err/snap', 'nosuch', 'Cannot recompute columns of a snapshot'),
+            # a view's inherited column is recomputed on the base that defines it
+            ('cli_rc_err/v', 'doubled', 'Cannot recompute column of a base: doubled'),
+        ]
+        for tbl, col, msg in cases:
+            real = cli('recompute', p(tbl), col, '-f', check=False)
+            assert real.returncode == 1 and msg in real.stderr, real.stderr
+            # a dry run fails the same way, before printing a plan
+            dry = cli('recompute', p(tbl), col, '-n', check=False)
+            assert (dry.returncode, dry.stdout, dry.stderr) == (1, '', real.stderr)
+        assert 'would recompute' in cli('recompute', p('cli_rc_err/t'), 'DOUBLED', '-n').stdout
+
+        # a view named like its base owns the column that the base's later column of the same name shadows
+        pxt.create_dir(p('cli_rc_err/views'), if_exists='ignore')
+        pxt.create_view(p('cli_rc_err/views/t'), t, additional_columns={'tripled': t.a * 3}, if_exists='replace')
+        t.add_computed_column(tripled=t.a * 3)
+        dry = cli('recompute', p('cli_rc_err/views/t'), 'tripled', '-n', check=False)
+        assert dry.returncode == 0 and 'would recompute tripled' in dry.stdout, dry.stderr
 
 
 class TestRevert:

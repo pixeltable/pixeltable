@@ -5,6 +5,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
+import time
 import typing
 import warnings
 from datetime import datetime, timezone
@@ -20,13 +22,14 @@ import __main__
 import pixeltable as pxt
 import pixeltable.functions as pxtf
 import pixeltable.type_system as ts
-from pixeltable import env, func
+from pixeltable import env, func, telemetry_schemas
 from pixeltable.func import Batch, Function
 from pixeltable.utils.app_module import load_app_module
 
 from .utils import (
     SAMPLE_IMAGE_URL,
     DatabaseRoot,
+    RecordingSubscriber,
     ReloadTester,
     assert_resultset_eq,
     assert_type_eq,
@@ -87,6 +90,16 @@ def udf_with_array_constants(
 @pxt.udf(batch_size=4)
 def doubled(xs: Batch[int]) -> Batch[int]:
     return [x * 2 for x in xs]
+
+
+@pxt.udf
+def day_of(when: datetime) -> str:
+    return when.strftime('%A')
+
+
+@pxt.udf
+def count_items(items: pxt.Json) -> int:
+    return len(items)
 
 
 @pxt.udf
@@ -151,6 +164,53 @@ class pop_n(pxt.Aggregator):
         return f'{self.init_n}:{self.update_n}'
 
 
+# These udfs are defined at module level, because a udf needs a module path to be serialized by path or used in a
+# computed column.
+@pxt.udf(run_in_thread=True)
+def udf_threaded(x: int) -> int:
+    return x + 1
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_thread_name(x: int) -> str:
+    return threading.current_thread().name
+
+
+@pxt.udf
+def inline_thread_name(x: int) -> str:
+    return threading.current_thread().name
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_sleep_inv(x: int, n: int) -> int:
+    # an earlier row sleeps longer, so that the calls do not finish in input order
+    time.sleep((n - x) * 0.01)
+    return x
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_raise_on_2(x: int) -> int:
+    if x == 2:
+        raise ValueError(f'boom {x}')
+    return x
+
+
+@pxt.udf
+def inline_raise_on_2(x: int) -> int:
+    if x == 2:
+        raise ValueError(f'boom {x}')
+    return x
+
+
+_two_call_barrier = threading.Barrier(2)
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_barrier_wait(x: int) -> int:
+    _two_call_barrier.wait(timeout=10)
+    return x
+
+
 T = typing.TypeVar('T')
 
 
@@ -184,6 +244,149 @@ class TestFunction:
         assert isinstance(deserialized, func.CallableFunction)
         # TODO: add Function.exec() and then use that
         assert deserialized.py_fn(1) == 2
+
+    def test_run_in_thread(self, init_env: None) -> None:
+        assert udf_threaded.run_in_thread
+        assert not self.func.run_in_thread
+
+        # module UDFs serialize by path; the flag is re-derived from the decorator on load
+        deserialized = Function.from_dict(udf_threaded.as_dict())
+        assert isinstance(deserialized, func.CallableFunction)
+        assert deserialized.run_in_thread
+
+        # a UDF with no module path (_force_stored stands in for a notebook-defined UDF) serializes by value; the flag
+        # is stored with its pickled body
+        @pxt.udf(run_in_thread=True, _force_stored=True)
+        def local_threaded(x: int) -> int:
+            return x + 1
+
+        local_dict = local_threaded.as_dict()
+        assert 'binary' in local_dict
+        deserialized = Function.from_dict(local_dict)
+        assert isinstance(deserialized, func.CallableFunction)
+        assert deserialized.run_in_thread
+
+        # a by-value UDF stored before run_in_thread existed has no entry and loads as inline
+        del local_dict['store_md']['run_in_thread']
+        deserialized = Function.from_dict(local_dict)
+        assert isinstance(deserialized, func.CallableFunction)
+        assert not deserialized.run_in_thread
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with batch_size'):
+
+            @pxt.udf(batch_size=4, run_in_thread=True)
+            def batched_threaded(x: Batch[int]) -> Batch[int]:
+                return x
+
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with resource_pool'
+        ):
+
+            @pxt.udf(resource_pool='rate-limits:test', run_in_thread=True)
+            def pooled_threaded(x: int) -> int:
+                return x
+
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with resource_pool'
+        ):
+
+            @udf_threaded.resource_pool
+            def _(x: int) -> str:
+                return 'rate-limits:test'
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread requires a synchronous function'):
+
+            @pxt.udf(run_in_thread=True)
+            async def async_threaded(x: int) -> int:
+                return x
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread requires a synchronous function'):
+
+            @udf_threaded.overload
+            async def _(x: str) -> str:
+                return x
+
+    def test_run_in_thread_exec(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        n = 20
+        path = p('test')
+        t = pxt.create_table(path, {'c1': pxt.Int})
+        t.add_computed_column(inserted=threaded_thread_name(t.c1))
+        validate_update_status(t.insert({'c1': i} for i in range(n)), expected_rows=n)
+
+        # a run_in_thread UDF runs on a thread of the cpu pool, in an insert and in a query. An unmarked UDF does not.
+        res = t.select(t.inserted, queried=threaded_thread_name(t.c1), inline=inline_thread_name(t.c1)).collect()
+        assert all(name.startswith('pxt-cpu') for name in [*res['inserted'], *res['queried']])
+        assert not any(name.startswith('pxt-cpu') for name in res['inline'])
+
+        # the results come back in input order, although the calls do not finish in that order
+        res = t.order_by(t.c1).select(out=threaded_sleep_inv(t.c1, n)).collect()
+        assert res['out'] == list(range(n))
+
+        # the UDF of a computed column still runs on the cpu pool after a catalog reload
+        reload_catalog()
+        t = pxt.get_table(path)
+        validate_update_status(t.insert({'c1': i} for i in range(n, 2 * n)), expected_rows=n)
+        res = t.where(t.c1 >= n).select(t.inserted).collect()
+        assert len(res) == n
+        assert all(name.startswith('pxt-cpu') for name in res['inserted'])
+
+        # a run_in_thread UDF that maps the elements of a json list also runs on the cpu pool
+        t_json = pxt.create_table(p('json'), {'c1': pxt.Json})
+        validate_update_status(t_json.insert([{'c1': [1, 2, 3]}]), expected_rows=1)
+        res = t_json.select(out=pxtf.map(t_json.c1['*'], lambda x: threaded_thread_name(x))).collect()
+        assert len(res['out'][0]) == 3
+        assert all(name.startswith('pxt-cpu') for name in res['out'][0])
+
+        # a failing run_in_thread UDF reports the same error for its cell as a failing unmarked UDF
+        t = pxt.create_table(p('errors'), {'c1': pxt.Int})
+        t.add_computed_column(threaded=threaded_raise_on_2(t.c1))
+        t.add_computed_column(inline=inline_raise_on_2(t.c1))
+        status = t.insert(({'c1': i} for i in range(4)), on_error='ignore')
+        assert status.num_excs == 2
+        res = t.where(t.c1 == 2).select(threaded_type=t.threaded.errortype, inline_type=t.inline.errortype).collect()
+        assert res['threaded_type'] == res['inline_type'] == ['ValueError']
+        res = t.where(t.c1 == 2).select(threaded_msg=t.threaded.errormsg, inline_msg=t.inline.errormsg).collect()
+        assert res['threaded_msg'] == res['inline_msg'] == ['boom 2']
+
+        # with on_error='abort', a failing run_in_thread UDF fails the query
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='encountered exception ValueError:\nboom 2'):
+            t.select(out=threaded_raise_on_2(t.c1)).collect()
+
+    @pytest.mark.db_roots('local', reason='uses a barrier and the telemetry recorder of the test process')
+    def test_run_in_thread_local(self, db_root: DatabaseRoot, telemetry_recorder: RecordingSubscriber) -> None:
+        p = db_root.make_catalog_path
+        # two calls run at the same time: each call waits at the barrier until the other call arrives, and a call
+        # that waits alone fails after the timeout
+        _two_call_barrier.reset()
+        t = pxt.create_table(p('parallel'), {'c1': pxt.Int})
+        validate_update_status(t.insert([{'c1': 0}, {'c1': 1}]), expected_rows=2)
+        res = t.select(out=threaded_barrier_wait(t.c1)).collect()
+        assert sorted(res['out']) == [0, 1]
+
+        # a run_in_thread UDF counts into the same call, latency and error metrics as an unmarked UDF:
+        # 4 rows give 4 calls, 4 latency records and 1 error (row 2) for each
+        t = pxt.create_table(p('metrics'), {'c1': pxt.Int})
+        validate_update_status(t.insert({'c1': i} for i in range(4)), expected_rows=4)
+        t.add_computed_column(threaded=threaded_raise_on_2(t.c1), on_error='ignore')
+        t.add_computed_column(inline=inline_raise_on_2(t.c1), on_error='ignore')
+        for udf_name in ('threaded_raise_on_2', 'inline_raise_on_2'):
+            calls = sum(
+                n
+                for counter, n, attrs in telemetry_recorder.counter_adds
+                if counter is telemetry_schemas.udf_calls and attrs['pxt.udf'] == udf_name
+            )
+            errors = sum(
+                n
+                for counter, n, attrs in telemetry_recorder.counter_adds
+                if counter is telemetry_schemas.udf_errors and attrs['pxt.udf'] == udf_name
+            )
+            latencies = [
+                value
+                for histogram, value, attrs in telemetry_recorder.histogram_records
+                if histogram is telemetry_schemas.udf_latency and attrs['pxt.udf'] == udf_name
+            ]
+            assert (calls, errors, len(latencies)) == (4, 1, 4), udf_name
 
     def test_display_name_fallback(self, init_env: None) -> None:
         # a CallableFunction with no name falls back to the base display_name rather than leaking None into
@@ -1237,7 +1440,7 @@ class TestFunction:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='limit'):
 
             @pxt.query
-            def q_cast(n: float) -> pxt.Query:
+            def q_cast(n: bool) -> pxt.Query:
                 return t.select(t.c4).limit(n.astype(pxt.Int | None))  # type: ignore[attr-defined]
 
         # column reference is not allowed for limit
@@ -1255,7 +1458,7 @@ class TestFunction:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='offset'):
 
             @pxt.query
-            def q_off_cast(n: float) -> pxt.Query:
+            def q_off_cast(n: bool) -> pxt.Query:
                 return t.select(t.c4).limit(10, offset=n.astype(pxt.Int | None))  # type: ignore[attr-defined]
 
         # column reference is not allowed for offset
@@ -2293,10 +2496,77 @@ class TestFunction:
             pxt.get_table('test')
 
     def test_tool_errors(self) -> None:
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        # pxt.tool(), pxt.tools() and direct pxt.Tool() construction all get the same checks
+        msg = 'Aggregator UDFs cannot be used as tools'
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
             pxt.tools(pxt.functions.sum)  # type: ignore[arg-type]
-        assert 'Aggregator UDFs cannot be used as tools' in str(exc_info.value)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
+            pxt.Tool(fn=pxt.functions.sum)
 
+        msg = r"Tool 'day_of': parameter 'when' has unsupported type `Timestamp`; supported types are String, Int"
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
+            pxt.tool(day_of)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
+            pxt.tools(day_of)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
+            pxt.Tool(fn=day_of)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Tool 'weekday': parameter 'when'"):
+            pxt.tool(day_of, name='weekday')
+
+        msg = "Tool 'overloaded_udf': a function with overloads cannot be a tool"
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=msg):
+            pxt.tool(TestFunction.overloaded_udf)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Tool 'describe': a function with overloads"):
+            pxt.tools(describe)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Tool 'describe': a function with overloads"):
+            pxt.Tool(fn=describe)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="Tool 'udf_variadic_kw': variadic parameter 'kwargs' is not supported",
+        ):
+            pxt.tool(TestFunction.udf_variadic_kw)
+
+        # a Json parameter and an optional parameter with a None default stay accepted
+        for fn in (pop_max_tokens, TestFunction.udf_default_param_none):
+            pxt.tools(pxt.tool(fn)).model_dump()
+
+    def test_tool_json_param(self, db_root: DatabaseRoot) -> None:
+        from pixeltable.functions import anthropic, openai
+
+        tools = pxt.tools(count_items)
+        t = pxt.create_table(
+            db_root.make_catalog_path('tool_json'), {'id': pxt.Int, 'anthropic_resp': pxt.Json, 'openai_resp': pxt.Json}
+        )
+        t.add_computed_column(anthropic_calls=anthropic.invoke_tools(tools, t.anthropic_resp))
+        t.add_computed_column(openai_calls=openai.invoke_tools(tools, t.openai_resp))
+
+        def anthropic_resp(args: dict) -> dict:
+            return {'content': [{'type': 'tool_use', 'name': 'count_items', 'input': args}]}
+
+        def openai_resp(args: str) -> dict:
+            tool_call = {'function': {'name': 'count_items', 'arguments': args}}
+            return {'choices': [{'message': {'tool_calls': [tool_call]}}]}
+
+        t.insert(
+            [
+                {
+                    'id': 1,
+                    'anthropic_resp': anthropic_resp({'items': [1, 2, 3]}),
+                    'openai_resp': openai_resp('{"items": [1]}'),
+                },
+                {
+                    'id': 2,
+                    'anthropic_resp': anthropic_resp({'items': 'abcd'}),
+                    'openai_resp': openai_resp('{"items": {"a": 1}}'),
+                },
+            ]
+        )
+        res = t.order_by(t.id).select(t.anthropic_calls, t.openai_calls).collect()
+        assert res['anthropic_calls'] == [{'count_items': [3]}, {'count_items': [4]}]
+        assert res['openai_calls'] == [{'count_items': [1]}, {'count_items': [1]}]
+
+    # the table a retrieval UDF reads is not in the lock set of the operation that evaluates it
+    @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')
     @pytest.mark.db_roots('local', reason='builds a retrieval tool from a table')
     def test_retrieval_tool(self, uses_db: None) -> None:
         t = pxt.create_table('customers', {'customer_id': pxt.String, 'name': pxt.String, 'sales': pxt.Int | None})
@@ -2375,6 +2645,31 @@ class TestFunction:
         lookup = pxt.create_table('lookup', {'lookup_id': pxt.String})
         lookup.add_computed_column(matching=fn2(customer_id=lookup.lookup_id))
         assert lookup.matching.col_type == fn2.signature.return_type
+
+        table_model = pxt.model_base()
+
+        class Items(table_model, name='items'):
+            item_id: pxt.String
+            name: pxt.String
+
+        item_by_id = pxt.retrieval_udf(Items, parameters=[Items.item_id], limit=1)
+        assert item_by_id.name == 'items'
+        assert list(item_by_id.signature.parameters.keys()) == ['item_id']
+
+        class Orders(table_model, name='orders'):
+            order_id: pxt.Int
+            item_id: pxt.String
+            item = item_by_id(item_id)  # noqa: F821
+
+        table_model.create_all('')
+        Items.insert([{'item_id': 'A1', 'name': 'apple'}, {'item_id': 'B2', 'name': 'banana'}])
+        Orders.insert([{'order_id': 1, 'item_id': 'B2'}, {'order_id': 2, 'item_id': 'X'}])
+        res = Orders.order_by(Orders.order_id).select(Orders.item).collect()  # type: ignore[arg-type]
+        assert res['item'] == [{'item_id': 'B2', 'name': 'banana'}, None]
+
+        fn4 = pxt.retrieval_udf(Items, parameters=['item_id'], limit=1)
+        res = Items.select(found=fn4(item_id='B2')).limit(1).collect()
+        assert res[0] == {'found': {'item_id': 'B2', 'name': 'banana'}}
 
     @pytest.mark.db_roots('local', reason='builds a query function from a table via Function.from_table')
     def test_from_table(self, uses_db: None) -> None:
