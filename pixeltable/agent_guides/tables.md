@@ -95,6 +95,11 @@ docs.delete(where=docs.id == 3)
 - `status.num_rows` counts the changed rows.
 - For a compare-and-set, put the expected current value in the `where` of `update()` and check `status.num_rows`.
 
+## Exporting to Parquet
+
+- `pxt.io.export_parquet()` writes one Parquet file with zero rows when the result is empty.
+- Empty exports store Json columns as Arrow null columns. Set `schema_overrides=` to import them as Json.
+
 ## Computed columns
 
 - An insert computes the computed columns of the new rows in the same operation.
