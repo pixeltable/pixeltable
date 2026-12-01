@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from itertools import chain
 from typing import TYPE_CHECKING, Iterable, Literal, Mapping
@@ -16,6 +17,9 @@ from pixeltable.utils.fault_injection import FaultLocation
 if TYPE_CHECKING:
     from pyiceberg.catalog import Catalog
     from pyiceberg.table import Table as IcebergTable
+
+
+_logger = logging.getLogger(__name__)
 
 
 def export_iceberg(
@@ -222,3 +226,6 @@ def export_iceberg(
                 catalog.drop_table(temp_name)
             except NoSuchTableError:
                 pass
+            except Exception:
+                # Report the cleanup failure without masking the export error.
+                _logger.warning('Failed to drop temporary Iceberg table %r', temp_name, exc_info=True)
