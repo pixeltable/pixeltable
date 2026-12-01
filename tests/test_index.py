@@ -372,6 +372,9 @@ class TestIndex:
             _ = t.order_by(t.split.similarity(image=sample_img)).limit(1).collect()
         assert 'does not have an image embedding' in str(exc_info.value).lower()
 
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected exactly one of'):
+            _ = t.order_by(t.split.similarity()).limit(1).collect()
+
     def test_add_index_after_drop(
         self, small_img_tbl: pxt.Table, db_root: DatabaseRoot, local_embed: pxt.Function, is_data_versioned: bool
     ) -> None:
@@ -638,12 +641,12 @@ class TestIndex:
         # Update the row with a new image
         repl_row = rows[7]
         repl_row['pkey'] = 0
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row again, looking for an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
@@ -882,9 +885,7 @@ class TestIndex:
         assert 'Unknown column: does_not_exist' in str(exc_info.value)
 
         with pxt_raises(
-            pxt.ErrorCode.MISSING_REQUIRED,
-            match=r'`embed`, `string_embed`, `image_embed`, `audio_embed`, `video_embed`, or `document_embed` '
-            'must be specified',
+            pxt.ErrorCode.MISSING_REQUIRED, match='An embedding index needs an embedding function', guide='indexes'
         ):
             # no embedding function specified
             img_t.add_embedding_index('img')
@@ -1334,12 +1335,17 @@ class TestIndex:
         assert len(res) == 3
         assert all(isinstance(row['col_0'], np.ndarray) and row['col_0'].dtype == np.float32 for row in res)
 
+        # l2 similarity is a distance, so the nearest row comes first in ascending order
+        # TODO(PXT-1843): make similarity() order consistent across metrics
+        nearest_first = metric == 'l2'
         sim = t.text.similarity(string='zero')
-        res = t.select(t.rowid, t.text, sim=sim).order_by(sim, asc=False).collect()
+        res = t.select(t.rowid, t.text, sim=sim).order_by(sim, asc=nearest_first).collect()
         assert res[0]['rowid'] == 0
+        reversed_res = t.select(t.rowid, sim=sim).order_by(sim, asc=not nearest_first).collect()
+        assert reversed_res['rowid'] == res['rowid'][::-1]
 
         sim = t.text.similarity(string='one')
-        res = t.select(t.rowid, t.text, sim=sim).order_by(sim, asc=False).collect()
+        res = t.select(t.rowid, t.text, sim=sim).order_by(sim, asc=nearest_first).collect()
         assert res[0]['rowid'] == 1
 
     def test_array_column_embedding_index(

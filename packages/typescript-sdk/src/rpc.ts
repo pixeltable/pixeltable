@@ -7,7 +7,7 @@ import { PixeltableError } from './errors.ts';
 import type { Transport } from './transport.ts';
 
 /** pixeltable/service/proxy_protocol.py PROTOCOL_VERSION; the daemon refuses any other. */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export interface RpcRequest {
   readonly class_name: string;

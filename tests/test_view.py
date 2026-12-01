@@ -70,11 +70,11 @@ class TestView:
         p = db_root.make_catalog_path
         t = self.create_tbl(p)
         v = pxt.create_view(p('test_view'), t)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.', guide='views'):
             _ = v.insert([{'bad_col': 1}])
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot insert into a view\.', guide='views'):
             _ = v.insert(bad_col=1)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot delete from a view\.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot delete from a view\.', guide='views'):
             _ = v.delete()
 
         # base-query clauses that create_view() rejects
@@ -264,7 +264,9 @@ class TestView:
             _ = pxt.create_view(p('test_view'), t, if_exists='invalid')  # type: ignore[arg-type]
 
         # scenario 1: a view exists at the path already
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view'):
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"is an existing view\. Pass `if_exists='ignore'`", guide='tables'
+        ):
             pxt.create_view(p('test_view'), t)
         # if_exists='ignore' should return the existing view
         v2 = pxt.create_view(p('test_view'), t, if_exists='ignore')
@@ -323,6 +325,12 @@ class TestView:
         pxt.drop_table(p('not_view'))
         other_base = pxt.create_table(p('other_base'), {'c1': pxt.String | None})
         _ = pxt.create_view(p('view_with_base'), t)
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS,
+            match=r"is an existing view\. It has a different base table; pass `if_exists='replace'`",
+            guide='tables',
+        ):
+            _ = pxt.create_view(p('view_with_base'), other_base)
         with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='already exists'):
             _ = pxt.create_view(p('view_with_base'), other_base, if_exists='ignore')
 
@@ -1596,6 +1604,10 @@ class TestView:
             {'id': 4, 'icol': 0},
             {'id': 4, 'icol': 1},
         ]
+
+        nv = pxt.create_view(p('nv'), t, additional_columns={'note': pxt.String | None})
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"batch_update\(\): cannot insert into View 'nv'"):
+            nv.batch_update([{'_rowid': (999,), 'note': 'x'}], if_not_exists='insert')
 
     def test_recompute_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path

@@ -48,21 +48,6 @@ def parse_db_uri(uri: str, prog: str = 'pxt') -> tuple[str, str]:
     return parts.org, parts.db
 
 
-def resolve_db_uri(db_uri: str | None, prog: str = 'pxt') -> tuple[str, str]:
-    """Parse pxt://org:db and return (org, db), defaulting to the configured pixeltable.db_uri. Exits on error."""
-    if db_uri is None:
-        resp = models.ConfigResponse.model_validate(get_request('/api/config'))
-        configured = next((e.value for e in resp.entries if (e.section, e.key) == ('pixeltable', 'db_uri')), None)
-        if configured is None:
-            print(
-                f'{prog}: error: no database URI given, and no db_uri is set in the Pixeltable config file',
-                file=sys.stderr,
-            )
-            sys.exit(EXIT_ERROR)
-        db_uri = configured
-    return parse_db_uri(db_uri, prog=prog)
-
-
 def parse_org_uri(uri: str, prog: str = 'pxt') -> str:
     """Parse pxt://org and return org. Exits on error."""
     parts = split_pxt_uri(uri)
@@ -434,7 +419,9 @@ def await_receipts(db_uri: str, receipts: list[GenerationReceipt], *, status_com
     return current
 
 
-def exit_unless_observed(receipts: list[GenerationReceipt], *, retry_command: str) -> None:
+def exit_unless_observed(
+    receipts: list[GenerationReceipt], *, retry_command: str, logs_command: str | None = None
+) -> None:
     """Exit with EXIT_ERROR and the reason, unless every receipt is observed."""
     for receipt in receipts:
         if receipt.failed:
@@ -442,6 +429,8 @@ def exit_unless_observed(receipts: list[GenerationReceipt], *, retry_command: st
                 f'pxt: {receipt.resource} generation {receipt.generation} failed: {receipt.failure_reason}',
                 file=sys.stderr,
             )
+            if logs_command is not None:
+                print_next(logs_command, 'prints its console output, with the traceback of a failed start')
             print_next(retry_command, 'tries it again as it is')
             sys.exit(EXIT_ERROR)
         if receipt.superseded:

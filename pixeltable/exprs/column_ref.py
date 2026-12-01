@@ -279,7 +279,7 @@ class ColumnRef(Expr):
                 'similarity(): `item` is deprecated and cannot be used together with modality arguments',
             )
 
-        if arg_count > 1:
+        if arg_count != 1 and item is None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 'similarity(): expected exactly one of string=..., image=..., audio=..., video=..., document=...,'
@@ -437,10 +437,14 @@ class ColumnRef(Expr):
             type_str = expr.col_type._type.name.lower()
             if f'{type_str}_embed' not in idx_md.init_args:
                 article = 'an' if type_str[0] in 'aeiou' else 'a'
+                query_args = [f'`{key.removesuffix("_embed")}=`' for key in idx_md.init_args if key.endswith('_embed')]
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Embedding index {idx_md.name!r} on column {self.col_md.name!r} does not have {article} '
-                    f'{type_str} embedding and does not support {type_str} queries',
+                    f'{type_str} embedding and does not support {type_str} queries; it accepts '
+                    f'{", ".join(query_args)} and `vector=`. To search with {article} {type_str}, use an index whose '
+                    f'`embedding=` or `{type_str}_embed=` function takes {article} {type_str}.',
+                    guide='indexes',
                 )
 
         table_version_key = catalog.TableVersionKey(self.col_md.tbl_id, self.col_md.effective_version)

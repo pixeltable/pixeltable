@@ -17,7 +17,7 @@ import pixeltable as pxt
 from pixeltable import exceptions as excs
 from pixeltable.catalog import Path, TableMetadata, fold_identifier
 from pixeltable.catalog.model import schema
-from pixeltable.config import Config
+from pixeltable.config import VAR_SECTION, Config, DatabaseConfig
 from pixeltable.env import Env
 from pixeltable.service import auth, db, management_client, proxy_daemon, session_cache, trial
 from pixeltable.service.management_protocol import (
@@ -95,17 +95,27 @@ def status(req: Request) -> models.StatusResponse:
     )
 
 
+def _redact_db_vars(db: DatabaseConfig) -> DatabaseConfig:
+    """db with its config var values redacted, as the vars section reports them."""
+    if db.vars is None:
+        return db
+    return db.model_copy(update={'vars': dict.fromkeys(db.vars, '<redacted>')})
+
+
 @router.get('/api/config', checks_env=False)
 def config(_req: Request) -> models.ConfigResponse:
-    # Two-layer redaction so a new sensitive key never silently leaks:
+    # Three-layer redaction so a new sensitive key never silently leaks:
     # - params from registered API client factories
     # - name-suffix match for keys that aren't tied to an Env-registered client (eg, azure.storage_account_key)
+    # - every config var: users choose the keys, and a key says nothing reliable about its value
     client_creds: set[str] = set(Env.get().get_client_credential_params().values())
     sensitive_suffixes = ('key', 'token', 'secret', 'password', 'otlp_headers')
     entries: list[models.ConfigEntry] = []
     for ck in Config.get().config_keys():
         source = Config.get().get_value_source(ck.key, section=ck.section)
-        is_sensitive = ck.key in client_creds or any(ck.key.endswith(s) for s in sensitive_suffixes)
+        is_sensitive = (
+            ck.section == VAR_SECTION or ck.key in client_creds or any(ck.key.endswith(s) for s in sensitive_suffixes)
+        )
         if source == 'unset':
             value: str | None = None
         elif is_sensitive:
@@ -116,6 +126,8 @@ def config(_req: Request) -> models.ConfigResponse:
             # for types.GenericAlias; collapse to the origin (eg list) for the lookup.
             coerce_type = typing.get_origin(ck.expected_type) or ck.expected_type
             raw: Any = Config.get().get_value(ck.key, coerce_type, section=ck.section)
+            if ck.section == 'pixeltable' and ck.key == 'database' and raw is not None:
+                raw = [_redact_db_vars(db) for db in raw]
             value = None if raw is None else str(raw)
         entries.append(
             models.ConfigEntry(
@@ -405,6 +417,9 @@ def recompute(req: Request) -> models.RecomputeResponse:
     body = req.body(models.RecomputeBody)
     path = req.resolve_path(body.path)
     t = pxt.get_table(path)
+    if body.dry_run:
+        columns = t._check_recompute(*body.columns, errors_only=body.errors_only)
+        return models.RecomputeResponse(path=path, columns=columns, num_rows=t.count(), dry_run=True)
     status = t.recompute_columns(*body.columns, errors_only=body.errors_only, cascade=body.cascade)
     return models.RecomputeResponse(
         path=path,
@@ -685,20 +700,41 @@ def dashboard_table_export(req: Request) -> RawResponse:
 _COUNT_POOL_WORKERS = 16
 
 
-_PK_PARSERS: dict[str, Callable[[str], Any]] = {'Int': int, 'Float': float, 'String': str, 'UUID': uuid.UUID}
+def _parse_bool(s: str) -> bool:
+    lowered = s.strip().lower()
+    if lowered not in ('true', 'false'):
+        raise ValueError(s)
+    return lowered == 'true'
+
+
+_PK_PARSERS: dict[str, Callable[[str], Any]] = {
+    'Int': int,
+    'Float': float,
+    'String': str,
+    'UUID': uuid.UUID,
+    'Bool': _parse_bool,
+    'Date': lambda s: datetime.date.fromisoformat(s.strip()),
+    'Timestamp': lambda s: datetime.datetime.fromisoformat(s.strip()),
+}
 
 
 def _coerce_pk(s: str, col_name: str, col_type: str) -> Any:
-    """Parse s as the declared type of column col_name."""
-    parser = _PK_PARSERS.get(col_type)
+    """Parse s as the declared type of column col_name, or raise RequestError if it doesn't parse or pxt get can't
+    look up a value of that type."""
+    base_type = col_type.removesuffix(' | None')
+    parser = _PK_PARSERS.get(base_type)
     if parser is None:
-        return s
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_ARGUMENT,
+            f'primary key column {col_name!r} has type {base_type}; row lookup supports only '
+            f'{", ".join(_PK_PARSERS)} primary keys',
+        )
     try:
         return parser(s)
     except ValueError as e:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
-            f'{s!r} is not a valid {col_type} value for primary key column {col_name!r}',
+            f'{s!r} is not a valid {base_type} value for primary key column {col_name!r}',
         ) from e
 
 
@@ -1063,7 +1099,9 @@ def get_org(req: Request) -> dict[str, Any]:
 
 @router.get('/api/dbs')
 def list_dbs(req: Request) -> dict[str, Any]:
-    return management_client.api_call(ListDbRequest(org=req.query_str('org')))
+    # an install without a local database lists none, and the listing doesn't create one
+    local_db_names = [db.local_database().cloud_db_name()] if Env.get().has_local_db() else []
+    return management_client.api_call(ListDbRequest(org=req.query_str('org'), local_db_names=local_db_names))
 
 
 @router.get('/api/secrets')
@@ -1108,6 +1146,17 @@ class _GetUsageRequest(pydantic.BaseModel):
 @router.get('/api/usage')
 def get_usage(_req: Request) -> dict[str, Any]:
     return management_client.api_call(_GetUsageRequest())
+
+
+@router.get('/api/db/local')
+def local_db(_req: Request) -> dict[str, str]:
+    return {'db_uri': db.local_db_uri()}
+
+
+@router.post('/api/db/local')
+def create_local_db(_req: Request) -> dict[str, str]:
+    db.create_local_db()
+    return {'db_uri': db.local_db_uri()}
 
 
 @router.get('/api/db')

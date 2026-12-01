@@ -78,6 +78,8 @@ _logger = logging.getLogger(__name__)
 # catalog may take this name; an entry created before the reservation keeps working
 _HOSTED_RESERVED_ROOT_NAME = PXT_BUCKETS_DIR
 
+_LS_HINT = '`pxt ls --tree` lists the existing directories and tables.'
+
 
 def _unpack_row(row: sql.engine.Row | None, entities: list[type[sql.orm.decl_api.DeclarativeBase]]) -> list[Any] | None:
     """Convert a Row result into a list of entity instances.
@@ -609,7 +611,7 @@ class Catalog(CatalogBase):
 
             except LockNotAvailableError as e:
                 has_exc = True
-                # NOWAIT can fail when a schema change holds a conflicting lock or is queued ahead of us.
+                # A short lock wait times out when a schema change holds a conflicting lock or is queued ahead of us.
                 attempt_exc = e
                 raise excs.ConcurrencyError(
                     excs.ErrorCode.SCHEMA_CHANGE_IN_PROGRESS,
@@ -864,7 +866,7 @@ class Catalog(CatalogBase):
             if tbl is not None:
                 tbl_name = tbl.get().name
             _logger.debug(f'Exception: undefined table {(tbl_name or "<unknown>")!r}: Caught {type(e.orig)}: {e!r}')
-            raise excs.table_was_dropped(tbl_name) from None
+            raise excs.table_was_dropped(tbl_id, tbl_name=tbl_name) from None
         elif (
             isinstance(
                 e.orig,
@@ -1136,7 +1138,7 @@ class Catalog(CatalogBase):
                 raise
 
             except excs.ConcurrencyError as e:
-                # Finalization itself waits for locks, but its work may call a NOWAIT operation on another table.
+                # Finalization itself waits for locks, but its work may call a fail-fast operation on another table.
                 # Propagate the error without treating it as a failure that requires rolling back the schema change.
                 _logger.debug(f'Finalize pending ops({tbl_id}): op reported a concurrency error: {e}')
                 raise
@@ -1494,6 +1496,14 @@ class Catalog(CatalogBase):
         move_fn()
 
     def _move(self, path: Path, new_path: Path, if_exists: IfExistsParam, if_not_exists: IfNotExistsParam) -> None:
+        if path == new_path:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, 'move(): source and destination cannot be identical'
+            )
+        if path.is_ancestor(new_path):
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'move(): cannot move {path!r} into its own subdirectory'
+            )
         dest_obj, dest_dir, src_obj = self._prepare_dir_op(
             add_dir_path=new_path.parent,
             add_name=new_path.name,
@@ -1566,7 +1576,9 @@ class Catalog(CatalogBase):
                         f'Directory {p!r} does not exist. Create it first with:\npxt.create_dir({p!r})',
                     )
                 elif raise_if_not_exists:
-                    raise excs.NotFoundError(excs.ErrorCode.DIRECTORY_NOT_FOUND, f'Directory {p!r} does not exist.')
+                    raise excs.NotFoundError(
+                        excs.ErrorCode.DIRECTORY_NOT_FOUND, f'Directory {p!r} does not exist. {_LS_HINT}'
+                    )
                 else:
                     return None, None, None  # parent dir does not exist; nothing to do
             if p == add_dir_path:
@@ -1588,7 +1600,9 @@ class Catalog(CatalogBase):
             drop_path = drop_dir_path.append(drop_name)
             drop_obj = self._get_dir_entry(drop_dir.id, drop_name, lock_entry=True)
             if drop_obj is None and raise_if_not_exists:
-                raise excs.NotFoundError(excs.ErrorCode.PATH_NOT_FOUND, f'Path {drop_path!r} does not exist.')
+                raise excs.NotFoundError(
+                    excs.ErrorCode.PATH_NOT_FOUND, f'Path {drop_path!r} does not exist. {_LS_HINT}'
+                )
             if drop_obj is not None and drop_expected is not None and not isinstance(drop_obj, drop_expected):
                 expected_name = 'table' if drop_expected is LocalTable else 'directory'
                 raise excs.RequestError(
@@ -1686,14 +1700,14 @@ class Catalog(CatalogBase):
         if parent_dir is None:
             if raise_if_not_exists:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.DIRECTORY_NOT_FOUND, f'Directory {parent_path!r} does not exist.'
+                    excs.ErrorCode.DIRECTORY_NOT_FOUND, f'Directory {parent_path!r} does not exist. {_LS_HINT}'
                 )
             else:
                 return None
         obj = self._get_dir_entry(parent_dir.id, path.name, path.version)
 
         if obj is None and raise_if_not_exists:
-            raise excs.NotFoundError(excs.ErrorCode.PATH_NOT_FOUND, f'Path {path!r} does not exist.')
+            raise excs.NotFoundError(excs.ErrorCode.PATH_NOT_FOUND, f'Path {path!r} does not exist. {_LS_HINT}')
         elif obj is not None and raise_if_exists:
             raise excs.AlreadyExistsError(
                 excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} is an existing {obj._display_name()}.'
@@ -2301,7 +2315,10 @@ class Catalog(CatalogBase):
                         "Use `if_exists='replace_force'` to replace it."
                     )
                 else:
-                    msg = f'{tbl._display_str()} cannot be dropped, {dependents}.'
+                    msg = (
+                        f'{tbl._display_str()} cannot be dropped, {dependents}. Pass `force=True` to drop them as '
+                        'well, or run `pxt drop PATH --cascade`.'
+                    )
                 raise excs.RequestError(excs.ErrorCode.CONSTRAINT_VIOLATION, msg)
 
         if is_pure_snapshot:
@@ -2511,7 +2528,7 @@ class Catalog(CatalogBase):
             q = sql.select(schema.Table.md).where(where_clause)
             row = conn.execute(q).one_or_none()
             if row is None:
-                raise excs.table_was_dropped(key.tbl_id)
+                raise excs.table_was_dropped(key.tbl_id, tbl_name=tv.name)
 
             reload = False
 
@@ -2542,10 +2559,11 @@ class Catalog(CatalogBase):
             assert tv.is_initialized, f'{key} not initialized\n{tv.__dict__}\n{self._debug_str()}'
         return tv
 
-    def remove_tbl_version(self, key: TableVersionKey) -> None:
-        assert isinstance(key, TableVersionKey)
-        assert key in self._tbl_versions
-        del self._tbl_versions[key]
+    def invalidate_version(self, tbl_id: UUID, version: int) -> None:
+        """Remove the cached TableVersion and Table for the given version of tbl_id, and the live TableVersion."""
+        self._clear_tv_cache(TableVersionKey(tbl_id, None))
+        self._clear_tv_cache(TableVersionKey(tbl_id, version))
+        self._tbls.pop(TableVersionKey(tbl_id, version), None)
 
     def get_dir(self, dir_id: UUID) -> Dir | None:
         """Return the Dir with the given id, or None if it doesn't exist"""
@@ -2900,6 +2918,11 @@ class Catalog(CatalogBase):
 
         row = conn.execute(q).one_or_none()
         if row is None:
+            if key.effective_version is not None:
+                raise excs.NotFoundError(
+                    excs.ErrorCode.TABLE_NOT_FOUND,
+                    f'Version {key.effective_version} of table {key.tbl_id} does not exist',
+                )
             raise excs.table_was_dropped(key.tbl_id)
         tbl_record, version_record, schema_version_record = _unpack_row(
             row, [schema.Table, schema.TableVersion, schema.TableSchemaVersion]
@@ -3195,7 +3218,7 @@ class Catalog(CatalogBase):
         if check_pending_ops:
             # if we care about pending ops, we also care whether the table is in the process of getting dropped
             if tbl_md.pending_stmt == schema.TableStatement.DROP_TABLE:
-                raise excs.table_was_dropped(key.tbl_id)
+                raise excs.table_was_dropped(key.tbl_id, tbl_name=tbl_md.name)
 
             pending_ops_q = (
                 sql.select(sql.func.count())
@@ -3317,17 +3340,25 @@ class Catalog(CatalogBase):
         if obj is None:
             return None
 
+        is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
+        is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
+        has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
+
         # IfExistsParam.ERROR: Error given there is existing schema object
         if if_exists == IfExistsParam.ERROR:
-            raise excs.AlreadyExistsError(
-                excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} is an existing {obj._display_name()}'
-            )
+            msg = f'Path {path!r} is an existing {obj._display_name()}.'
+            if not is_expected_type:
+                raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg)
+            if has_other_base:
+                msg += " It has a different base table; pass `if_exists='replace'` to drop it and create a new one."
+            else:
+                msg += " Pass `if_exists='ignore'` to use it, or `if_exists='replace'` to drop it and create a new one."
+            raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg, guide='tables')
 
         # IfExistsParam.IGNORE: Return existing object if it matches expected type (and base table for views/snapshots)
         if if_exists == IfExistsParam.IGNORE:
             # for ignore, we can only return the existing object if it matches the expected type
-            is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
-            if not isinstance(obj, expected_obj_type) or (expected_snapshot and not is_existing_snapshot):
+            if not is_expected_type:
                 if expected_obj_type is Dir:
                     obj_type_str = 'directory'
                 elif expected_obj_type is InsertableTable:
@@ -3339,16 +3370,12 @@ class Catalog(CatalogBase):
                 raise excs.AlreadyExistsError(
                     excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} already exists and is not a {obj_type_str}'
                 )
-            # for views/snapshots, verify the base table matches
-            if isinstance(obj, View):
-                obj_base = obj._base_tbl_id
-                new_base = base.tbl_id if base is not None else None
-                if obj_base != new_base:
-                    obj_type_str = 'snapshot' if expected_snapshot else 'view'
-                    raise excs.AlreadyExistsError(
-                        excs.ErrorCode.PATH_ALREADY_EXISTS,
-                        f'Path {path!r} already exists as a {obj_type_str} with a different base table',
-                    )
+            if has_other_base:
+                obj_type_str = 'snapshot' if expected_snapshot else 'view'
+                raise excs.AlreadyExistsError(
+                    excs.ErrorCode.PATH_ALREADY_EXISTS,
+                    f'Path {path!r} already exists as a {obj_type_str} with a different base table',
+                )
             return obj
 
         # IfExistsParam.REPLACE or IfExistsParam.REPLACE_FORCE

@@ -88,5 +88,5 @@ node --test test/*.test.ts    # encoding tests
 ## Not in the prototype
 
 Views and iterators, indexes, media and array columns, wrappers generated from the Python function registry,
-`update()`, cursors, and connection reuse. The client speaks /rpc protocol version 10 and must match the daemon's
+`update()`, cursors, and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
 exactly.

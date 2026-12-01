@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
     from ..exprs import ColumnRef
     from ..globals import TableDataSource
+    from .model import TableModelMeta
     from .table_metadata import TableMetadata, VersionMetadata
     from .table_path import TablePath
     from .types import ColumnVersionMd
@@ -46,6 +47,20 @@ class Table(SchemaObject):
     @abc.abstractmethod
     def _tbl_path(self) -> 'TablePath':
         """The metadata path backing this handle."""
+
+    def _row_write_error(self, verb: Literal['insert into', 'delete from']) -> excs.RequestError:
+        """Return the error for an insert into or a delete from this view or snapshot."""
+        if self._tbl_path.is_snapshot():
+            hint = "A snapshot's rows do not change."
+        elif verb == 'insert into':
+            hint = "Insert into its base table instead; the view's rows follow from the base table's rows."
+        else:
+            hint = "Delete from its base table instead; the view's rows follow from the base table's rows."
+        return excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'{self._display_str()}: Cannot {verb} a {self._display_name()}. {hint}',
+            guide='views',
+        )
 
     def _get_schema(self) -> dict[str, 'ts.ColumnType']:
         """Return the schema (column names and types) of this table, including columns inherited from bases."""
@@ -130,8 +145,10 @@ class Table(SchemaObject):
         """
         return self.select().where(pred)
 
-    def join(self, other: 'Table', *, on: 'exprs.Expr' | None = None, how: 'JoinType.LiteralType' = 'inner') -> 'Query':
-        """Join this table with another table."""
+    def join(
+        self, other: 'Table | TableModelMeta', *, on: 'exprs.Expr' | None = None, how: 'JoinType.LiteralType' = 'inner'
+    ) -> 'Query':
+        """Join this table with another table, or with a model that is bound to one."""
         return self.select().join(other, on=on, how=how)
 
     def order_by(self, *items: 'exprs.Expr', asc: bool = True) -> 'Query':
@@ -1247,6 +1264,10 @@ class Table(SchemaObject):
 
             >>> tbl.recompute_columns('c1', errors_only=True)
         """
+
+    @abc.abstractmethod
+    def _check_recompute(self, *columns: str | ColumnRef, errors_only: bool = False) -> list[str]:
+        """Run the checks of recompute_columns() without recomputing; returns the names of the columns."""
 
     @abc.abstractmethod
     def delete(self, where: 'exprs.Expr' | None = None) -> UpdateStatus:

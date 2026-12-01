@@ -21,11 +21,11 @@ RESOURCE_INTENSIVE_MARKERS = 'resource_intensive'
 # Note: in addition to these pytest marker expressions, the tests that actually run are implicitly filtered by
 # skip_test_if_not_installed() and the install configuration.
 
-MAIN_PLATFORM = 'ubuntu-24.04'
-BASIC_PLATFORMS = ('macos-15', 'windows-2025')
+MAIN_PLATFORM = 'ubuntu-26.04'
+BASIC_PLATFORMS = ('macos-26', 'windows-2025')
 ALL_PLATFORMS = (MAIN_PLATFORM, *BASIC_PLATFORMS)
 EXPENSIVE_PLATFORMS = ('ubuntu-small-t4',)
-ALTERNATIVE_PLATFORMS = ('ubuntu-24.04-arm', 'macos-15-intel')
+ALTERNATIVE_PLATFORMS = ('ubuntu-26.04-arm', 'macos-26-intel')
 LARGE_PLATFORM = 'ubuntu-large'  # A paid runner, for the resource_intensive tests and notebooks only
 
 # The GitHub event names that pytest.yml is triggered on
@@ -171,7 +171,7 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
     if trigger in ('pull_request', 'merge_group'):
         configs = [cfg._replace(pytest_markers=f'{cfg.pytest_markers} and not skip_merge_queue') for cfg in configs]
 
-    configs.sort(key=lambda cfg: cfg.display_name)
+    configs.sort(key=lambda cfg: cfg.display_name.replace('+', ''))
     return configs
 
 

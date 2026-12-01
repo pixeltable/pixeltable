@@ -545,7 +545,12 @@ def _update(
     _print_plan(applied, as_json=as_json, applied=True, error=error)
     for d in applied.services:
         if db_uri is not None and d.receipt is not None and d.status in ('accepted', 'applied'):
-            exit_unless_observed([d.receipt], retry_command=f'pxt service retry {_service_uri(db_uri, d.receipt)}')
+            service_uri = _service_uri(db_uri, d.receipt)
+            exit_unless_observed(
+                [d.receipt],
+                retry_command=f'pxt service retry {service_uri}',
+                logs_command=f'pxt service logs {service_uri}',
+            )
     if error is not None:
         print_blocked(error)
         sys.exit(EXIT_ERROR)
@@ -701,7 +706,7 @@ def _list(target: str | None, *, as_json: bool) -> None:
             print(f'    generation {describe_receipt(d.receipt)}')
         for route in d.spec.routes:
             served = ', '.join(route.outputs) if len(route.outputs) > 0 else '-'
-            accepted = ', '.join([*route.inputs, *(f'{n} (file)' for n in route.uploadfile_inputs)])
+            accepted = ', '.join(f'{n} (file)' if n in route.uploadfile_inputs else n for n in route.inputs)
             print(
                 f'    {route.method:<5s} {route.path:<24s} {route.route_type:<8s} in: {accepted or "-"}  out: {served}'
             )
