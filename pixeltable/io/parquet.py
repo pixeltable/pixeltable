@@ -22,8 +22,6 @@ def export_parquet(
     partition_size_bytes: int = 100_000_000,
     inline_images: bool = False,
     if_exists: Literal['error', 'replace'] = 'error',
-    _write_md: bool = False,
-    _reject_null_images: bool = False,
 ) -> None:
     """
     Exports a query result or table to one or more Parquet files. Requires pyarrow to be installed.
@@ -63,6 +61,25 @@ def export_parquet(
             - `'replace'`: delete the existing directory and all of its contents and write the new export in its
               place. The existing directory is removed only after the new export has been written successfully.
               Raises an error if `parquet_path` is a file rather than a directory.
+    """
+    _export_parquet(table_or_query, parquet_path, partition_size_bytes, inline_images, if_exists)
+
+
+def _export_parquet(
+    table_or_query: pxt.Table | pxt.Query,
+    parquet_path: str | os.PathLike,
+    partition_size_bytes: int = 100_000_000,
+    inline_images: bool = False,
+    if_exists: Literal['error', 'replace'] = 'error',
+    *,
+    write_md: bool = False,
+    reject_null_images: bool = False,
+) -> None:
+    """export_parquet(), plus options for internal callers.
+
+    Args:
+        write_md: also write the query and its column types, which PixeltablePytorchDataset reads.
+        reject_null_images: raise an error for a null image instead of exporting it.
     """
     import pyarrow as pa
 
@@ -109,14 +126,14 @@ def export_parquet(
 
     # store the changes atomically
     with transactional_directory(path, replace=(if_exists == 'replace')) as temp_path:
-        if _write_md:
+        if write_md:
             json.dump(query.as_dict(), (temp_path / '.pixeltable.json').open('w'))
             type_dict = {k: v.as_dict() for k, v in schema.items()}
             json.dump(type_dict, (temp_path / '.pixeltable.column_types.json').open('w'))  # keep type metadata
 
         image_exprs = (
             {name: expr for expr, name in query._effective_select_list if expr.col_type.is_image_type()}
-            if _reject_null_images
+            if reject_null_images
             else {}
         )
         for batch_num, record_batch in enumerate(to_record_batches(query, partition_size_bytes)):

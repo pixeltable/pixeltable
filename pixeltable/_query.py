@@ -1017,7 +1017,7 @@ class Query(QueryBase):
         Env.get().require_package('torch')
         Env.get().require_package('torchvision')
 
-        from pixeltable.io import export_parquet
+        from pixeltable.io.parquet import _export_parquet
         from pixeltable.utils.pytorch import PixeltablePytorchDataset
 
         cache_key = self._hash_result_set()
@@ -1031,6 +1031,6 @@ class Query(QueryBase):
                 tvps=self._from_clause.tvps, tbl_keys=self.referenced_tbl_keys()
             ):
                 # we need the metadata for PixeltablePytorchDataset
-                export_parquet(self, dest_path, inline_images=True, _write_md=True, _reject_null_images=True)
+                _export_parquet(self, dest_path, inline_images=True, write_md=True, reject_null_images=True)
 
         return PixeltablePytorchDataset(path=dest_path, image_format=image_format)
