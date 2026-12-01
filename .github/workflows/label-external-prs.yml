@@ -17,7 +17,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission)
           echo "$AUTHOR has '$permission' permission"
           if [[ "$permission" != admin && "$permission" != write ]]; then
             gh api "repos/$REPO/issues/$PR/labels" -f 'labels[]=external' > /dev/null
