@@ -18,8 +18,39 @@ declare class TextDecoder {
   decode(input: Uint8Array): string;
 }
 
+declare class URL {
+  constructor(url: string, base?: string | URL);
+  readonly href: string;
+}
+
+interface ImportMeta {
+  readonly url: string;
+}
+
+declare class Blob {
+  readonly type: string;
+  readonly size: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+declare class File extends Blob {
+  readonly name: string;
+}
+
+declare function fetch(
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+): Promise<{
+  readonly ok: boolean;
+  readonly status: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+}>;
+
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function readFileSync(path: string): Uint8Array;
 }
 
 declare module 'node:os' {
@@ -28,7 +59,7 @@ declare module 'node:os' {
 
 declare module 'node:url' {
   export function pathToFileURL(path: string): { readonly href: string };
-  export function fileURLToPath(url: string): string;
+  export function fileURLToPath(url: string | URL): string;
 }
 
 declare module 'node:net' {

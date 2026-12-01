@@ -24,6 +24,10 @@ const TYPE_CLASSES: Record<TypeName, string> = {
   date: 'DateType',
   uuid: 'UUIDType',
   json: 'JsonType',
+  image: 'ImageType',
+  video: 'VideoType',
+  audio: 'AudioType',
+  document: 'DocumentType',
 };
 
 export type PyDict = Record<string, unknown>;
@@ -33,6 +37,8 @@ export interface Scope {
   columnName(expr: AnyExpr): string | undefined;
   /** The ColumnRef for a column name. */
   columnRef(name: string): PyDict;
+  /** The table, column and embedding index that a similarity search on the column uses. */
+  similarity(name: string, idx: string | undefined): PyDict;
 }
 
 export function columnType(spec: TypeSpec): PyDict {
@@ -105,6 +111,17 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
         return { ...base, path_elements: [...(base['path_elements'] as unknown[]), element] };
       }
       return { _classname: 'JsonPath', path_elements: [element], root_type: null, components: [base] };
+    }
+    case 'similarity': {
+      const column = scope.columnName(node.on);
+      if (column === undefined) {
+        return invalid('similarity() on an expression other than a column');
+      }
+      return {
+        _classname: 'SimilarityExpr',
+        ...scope.similarity(column, node.query.idx),
+        components: [literal(node.query.string, 'string')],
+      };
     }
     case 'isIn': {
       if (node.values instanceof Expr) {

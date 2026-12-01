@@ -6,12 +6,13 @@ CLI reads one.
 
 from typing import Any
 
+import PIL.Image
 import pytest
 
 import pixeltable as pxt
 from pixeltable.catalog.model import typescript
 
-from .utils import DatabaseRoot, pxt_raises
+from .utils import DatabaseRoot, get_image_files, pxt_raises
 
 _FILMS_COLUMNS: list[list[Any]] = [
     ['title', {'type': {'type': 'string', 'nullable': False}}],
@@ -84,6 +85,124 @@ class TestTypescriptModels:
         # the same export again leaves the table up to date
         again = typescript.models_from_export(_export(_FILMS_COLUMNS), module='app')
         assert again.get_model_diff(root)['films'].resolution == 'up_to_date'
+
+    def test_media_columns(self, db_root: DatabaseRoot) -> None:
+        columns = [
+            ['poster', {'type': {'type': 'image', 'nullable': True}, 'mediaValidation': 'on_read'}],
+            ['poster_width', {'value': {'prop': 'width', 'on': {'col': 'poster'}}}],
+            ['thumbnail', {'value': {'method': 'resize', 'on': {'col': 'poster'}, 'args': [[64, 64]], 'kwargs': {}}}],
+        ]
+        root = db_root.make_catalog_path('')
+        typescript.models_from_export(_export(columns), module='app').update_all(root)
+
+        t = pxt.get_table(db_root.make_catalog_path('films'))
+        assert t.get_metadata()['columns']['poster']['media_validation'] == 'on_read'
+        image = get_image_files()[0]
+        t.insert([{'poster': image}, {'poster': None}])
+        rows = list(t.select(t.poster_width, t.thumbnail).collect())
+        with PIL.Image.open(image) as img:
+            assert [r['poster_width'] for r in rows if r['poster_width'] is not None] == [img.width]
+        assert [r['thumbnail'].size for r in rows if r['thumbnail'] is not None] == [(64, 64)]
+
+    def test_views(self, db_root: DatabaseRoot) -> None:
+        films = {
+            'cls': 'Films',
+            'name': 'films',
+            'columns': [
+                ['title', {'type': {'type': 'string', 'nullable': False}}],
+                ['year', {'type': {'type': 'int', 'nullable': False}}],
+                ['poster', {'type': {'type': 'image', 'nullable': True}}],
+            ],
+        }
+        recent = {
+            'cls': 'Recent',
+            'name': 'recent',
+            'base': {'from': 'films', 'where': {'op': 'gte', 'args': [{'col': 'year'}, 1990]}},
+            'columns': [['label', {'value': {'method': 'upper', 'on': {'col': 'title'}, 'args': [], 'kwargs': {}}}]],
+        }
+        tiles = {
+            'cls': 'Tiles',
+            'name': 'tiles',
+            'base': {'from': 'films', 'where': None},
+            'iterator': {
+                'call': 'pixeltable.functions.image.tile_iterator',
+                'args': [{'col': 'poster'}, [80, 80]],
+                'kwargs': {},
+            },
+            'columns': [['tile_width', {'value': {'prop': 'width', 'on': {'col': 'tile'}}}]],
+        }
+        root = db_root.make_catalog_path('')
+        # a view may come before its base in the file
+        base = typescript.models_from_export({'v': 1, 'models': [tiles, recent, films]}, module='app')
+        assert {name: d.resolution for name, d in base.update_all(root).items()} == {
+            'films': 'create',
+            'recent': 'create',
+            'tiles': 'create',
+        }
+
+        t = pxt.get_table(db_root.make_catalog_path('films'))
+        image = get_image_files()[0]
+        t.insert([{'title': 'Brazil', 'year': 1985, 'poster': image}, {'title': 'Cube', 'year': 1997, 'poster': None}])
+        v = pxt.get_table(db_root.make_catalog_path('recent'))
+        assert list(v.select(v.title, v.label).collect()) == [{'title': 'Cube', 'label': 'CUBE'}]
+        tv = pxt.get_table(db_root.make_catalog_path('tiles'))
+        with PIL.Image.open(image) as img:
+            expected_tiles = -(-img.width // 80) * -(-img.height // 80)
+        assert tv.count() == expected_tiles
+        assert {r['title'] for r in tv.select(tv.title).collect()} == {'Brazil'}
+
+    def test_indexes(self, db_root: DatabaseRoot) -> None:
+        spec = {
+            'cls': 'Films',
+            'name': 'films',
+            'columns': [
+                ['title', {'type': {'type': 'string', 'nullable': False}}],
+                ['year', {'type': {'type': 'int', 'nullable': False}}],
+            ],
+            'indexes': [
+                {'kind': 'btree', 'column': 'year'},
+                {
+                    'kind': 'embedding',
+                    'column': 'title',
+                    'embedding': {'fn': 'tests.utils.local_embedding', 'kwargs': {'dim': 16}},
+                    'metric': 'cosine',
+                    'name': 'title_idx',
+                },
+            ],
+        }
+        root = db_root.make_catalog_path('')
+        typescript.models_from_export({'v': 1, 'models': [spec]}, module='app').update_all(root)
+        again = typescript.models_from_export({'v': 1, 'models': [spec]}, module='app')
+        assert again.get_model_diff(root)['films'].resolution == 'up_to_date'
+
+        t = pxt.get_table(db_root.make_catalog_path('films'))
+        assert {idx['name'] for idx in t.get_metadata()['indexes'].values()} >= {'title_idx'}
+        assert any(
+            idx['index_type'] == 'btree' and idx['columns'] == ['year'] for idx in t.get_metadata()['indexes'].values()
+        )
+        t.insert([{'title': 'Brazil', 'year': 1985}, {'title': 'Alien', 'year': 1979}])
+        sim = t.title.similarity(string='brazilian')
+        assert t.select(t.title).order_by(sim, asc=False).limit(1).collect()[0]['title'] == 'Brazil'
+
+    @pytest.mark.parametrize(
+        ('spec', 'match'),
+        [
+            ({'base': {'from': 'missing', 'where': None}}, r"not a model the file exports: 'missing'"),
+            (
+                {'iterator': {'call': 'pixeltable.functions.image.tile_iterator', 'args': []}},
+                r'an iterator needs a base',
+            ),
+            (
+                {'base': {'from': 'films', 'where': None}, 'iterator': {'call': 'pixeltable.functions.string.upper'}},
+                r"'pixeltable.functions.string.upper' is not a Pixeltable iterator",
+            ),
+        ],
+    )
+    def test_refused_views(self, init_env: None, spec: dict[str, Any], match: str) -> None:
+        films = {'cls': 'Films', 'name': 'films', 'columns': [['title', {'type': {'type': 'string'}}]]}
+        view = {'cls': 'View', 'name': 'view', 'columns': [], **spec}
+        with pxt_raises(pxt.ErrorCode.INVALID_SCHEMA, match=match):
+            typescript.models_from_export({'v': 1, 'models': [films, view]}, module='app')
 
     def test_schema_changes(self, db_root: DatabaseRoot) -> None:
         root = db_root.make_catalog_path('')

@@ -14,7 +14,7 @@ const DEFAULT_CLOUD_HOST = 'pxt.run';
 const DEFAULT_CLOUD_PORT = 443;
 const TIMEOUT_MS = 300_000;
 
-/** A parsed `pxt://org:db/dir/table` URI; org `local` names a local proxy. */
+/** A parsed `pxt://org:db/dir/table` URI; the org `local` stands for a local proxy. */
 export interface PxtUri {
   readonly org: string;
   readonly db: string;
@@ -32,6 +32,7 @@ export function parseUri(uri: string): PxtUri {
 
 export interface Transport {
   post(path: string, body: Uint8Array): Promise<Uint8Array>;
+  get(path: string): Promise<Uint8Array>;
 }
 
 /** The transport for the database a URI names. */
@@ -49,7 +50,15 @@ class LocalTransport implements Transport {
     this.#db = db;
   }
 
-  async post(path: string, body: Uint8Array): Promise<Uint8Array> {
+  post(path: string, body: Uint8Array): Promise<Uint8Array> {
+    return this.#request('POST', path, body);
+  }
+
+  get(path: string): Promise<Uint8Array> {
+    return this.#request('GET', path);
+  }
+
+  async #request(method: string, path: string, body?: Uint8Array): Promise<Uint8Array> {
     const home = process.env['PIXELTABLE_HOME'] ?? `${homedir()}/.pixeltable`;
     const lockFile = `${home}/proxy_${this.#db.toLowerCase()}/port.lock`;
     let port: number;
@@ -63,7 +72,7 @@ class LocalTransport implements Transport {
     }
     const socket = netConnect({ host: '127.0.0.1', port });
     await connected(socket, 'connect');
-    return httpPost(socket, `127.0.0.1:${port}`, path, body);
+    return httpRequest(socket, `127.0.0.1:${port}`, method, path, body);
   }
 }
 
@@ -76,7 +85,15 @@ class TunnelTransport implements Transport {
     this.#db = db;
   }
 
-  async post(path: string, body: Uint8Array): Promise<Uint8Array> {
+  post(path: string, body: Uint8Array): Promise<Uint8Array> {
+    return this.#request('POST', path, body);
+  }
+
+  get(path: string): Promise<Uint8Array> {
+    return this.#request('GET', path);
+  }
+
+  async #request(method: string, path: string, body?: Uint8Array): Promise<Uint8Array> {
     const apiKey = process.env['PIXELTABLE_API_KEY'];
     if (apiKey === undefined || apiKey === '') {
       throw new PixeltableError(
@@ -102,7 +119,7 @@ class TunnelTransport implements Transport {
         `pxt://${this.#org}:${this.#db} refused the connection: ${statusLine}`,
       );
     }
-    return httpPost(socket, host, path, body, reader);
+    return httpRequest(socket, host, method, path, body, reader);
   }
 }
 
@@ -191,19 +208,21 @@ function indexOfBlankLine(buffer: Uint8Array): number {
   return -1;
 }
 
-async function httpPost(
+async function httpRequest(
   socket: Socket,
   host: string,
+  method: string,
   path: string,
-  body: Uint8Array,
+  body: Uint8Array | undefined,
   reader: SocketReader = new SocketReader(socket),
 ): Promise<Uint8Array> {
   try {
-    socket.write(
-      `POST ${path} HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/octet-stream\r\n` +
-        `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n`,
-    );
-    socket.write(body);
+    const content =
+      body === undefined ? '' : `Content-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n`;
+    socket.write(`${method} ${path} HTTP/1.1\r\nHost: ${host}\r\n${content}Connection: close\r\n\r\n`);
+    if (body !== undefined) {
+      socket.write(body);
+    }
     const head = await reader.readHead();
     const [statusLine, ...headerLines] = head.split('\r\n');
     const status = Number((statusLine ?? '').split(' ')[1]);

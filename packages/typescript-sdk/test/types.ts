@@ -1,7 +1,7 @@
 // Compile-time checks only: `tsc -p .` must report no errors, and each @ts-expect-error must catch one. Never run.
 
 import * as pxt from '../src/index.ts';
-import { Films, type Film, type NewFilm } from '../examples/films/app.tsx';
+import { Films, type Film, type NewFilm, type PosterTiles, type RecentFilms } from '../examples/films/app.tsx';
 
 type Equals<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;
 function assertType<T extends true>(): T | void {}
@@ -13,6 +13,14 @@ assertType<Equals<Film['title_len'], number>>();
 assertType<Equals<Film['profit'], number | null>>();
 assertType<Equals<Film['is_hit'], boolean>>();
 assertType<Equals<Film['label'], string>>();
+assertType<Equals<Film['poster'], pxt.MediaRef | null>>();
+assertType<Equals<Film['poster_width'], number | null>>();
+
+// a media column takes a URL, a local path, bytes or a file
+const withPoster: NewFilm = { title: 'Arrival', year: 2016, poster: 'posters/arrival.jpg' };
+const withBytes: NewFilm = { title: 'Arrival', year: 2016, poster: new Uint8Array(4) };
+// @ts-expect-error: a number is not media
+const badPoster: NewFilm = { title: 'Arrival', year: 2016, poster: 42 };
 
 // expression types follow Python's result types
 assertType<Equals<Films['title_len'], pxt.IntExpr<false>>>();
@@ -72,6 +80,13 @@ assertType<Equals<Checks['root'], pxt.FloatExpr<false>>>();
 assertType<Equals<Checks['as_text'], pxt.StringExpr<true>>>();
 assertType<Equals<Checks['either'], pxt.BoolExpr<false>>>();
 
+// a view's rows hold its base's columns, its iterator's outputs and its own; none of them is inserted
+assertType<Equals<pxt.Row<RecentFilms>['roi_pct'], number | null>>();
+assertType<Equals<pxt.Row<RecentFilms>['title'], string>>();
+assertType<Equals<pxt.Row<PosterTiles>['tile'], pxt.MediaRef>>();
+assertType<Equals<pxt.Row<PosterTiles>['tile_width'], number>>();
+assertType<Equals<keyof pxt.Insert<RecentFilms>, never>>();
+
 // a bound model's table is typed by the class
 async function boundModel(): Promise<void> {
   const t = Films.table();
@@ -90,6 +105,11 @@ async function boundModel(): Promise<void> {
 
   // @ts-expect-error: a typo in a column name
   t.where(t.is_hitt);
+
+  const like = t.title.similarity({ string: 'aliens' });
+  assertType<Equals<typeof like, pxt.FloatExpr<false>>>();
+  // @ts-expect-error: similarity() searches a string or image column
+  t.year.similarity({ string: 'aliens' });
 }
 
 // a table opened by path has its columns as properties, typed only at run time, as in Python
@@ -100,4 +120,4 @@ async function byPath(): Promise<void> {
   const n: number = await t.count();
 }
 
-export { newFilm, withBudget, missingYear, computed, budget, boundModel, byPath };
+export { newFilm, withBudget, missingYear, computed, budget, withPoster, withBytes, badPoster, boundModel, byPath };

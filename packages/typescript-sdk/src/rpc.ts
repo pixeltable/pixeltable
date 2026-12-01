@@ -1,9 +1,10 @@
 /**
  * The proxy daemon's /rpc protocol, as the Python client speaks it: a framed body whose JSON head is a ProxyRequest
- * naming a catalog, table or query method and its arguments.
+ * naming a catalog, table or query method and its arguments, followed by the binary parts its tagged values refer to.
  */
 
 import { PixeltableError } from './errors.ts';
+import { MediaRef, type MediaSource } from './media.ts';
 import type { Transport } from './transport.ts';
 
 /** pixeltable/service/proxy_protocol.py PROTOCOL_VERSION; the daemon refuses any other. */
@@ -23,13 +24,19 @@ export interface RpcResponse {
   readonly current_md?: unknown[] | null;
   readonly is_stale_md?: boolean;
   readonly prohibited_write?: boolean;
+  /** The binary parts that the head's tagged values refer to by index. */
+  readonly parts: readonly Uint8Array[];
 }
 
-export async function call(transport: Transport, request: RpcRequest): Promise<RpcResponse> {
+export async function call(
+  transport: Transport,
+  request: RpcRequest,
+  parts: readonly Uint8Array[] = [],
+): Promise<RpcResponse> {
   const head = new TextEncoder().encode(
     JSON.stringify({ protocol_version: PROTOCOL_VERSION, catalog_frozen: false, ...request }),
   );
-  const response = decodeBody(await transport.post('/rpc', encodeBody(head)));
+  const response = decodeBody(await transport.post('/rpc', encodeBody(head, parts)));
   const error = response.error;
   if (error !== null && error !== undefined) {
     const code = String(error['error_code'] ?? 'INTERNAL_ERROR');
@@ -46,26 +53,38 @@ export async function call(transport: Transport, request: RpcRequest): Promise<R
   return response;
 }
 
-/** u32 head length, head, u32 part count, then each part with its u32 length; big-endian. No parts are sent. */
-function encodeBody(head: Uint8Array): Uint8Array {
-  const out = new Uint8Array(4 + head.length + 4);
+/** u32 head length, head, u32 part count, then each part with its u32 length; big-endian. */
+function encodeBody(head: Uint8Array, parts: readonly Uint8Array[]): Uint8Array {
+  const size = 4 + head.length + 4 + parts.reduce((n, part) => n + 4 + part.length, 0);
+  const out = new Uint8Array(size);
   const view = new DataView(out.buffer);
-  view.setUint32(0, head.length);
-  out.set(head, 4);
-  view.setUint32(4 + head.length, 0);
+  let offset = 0;
+  const put = (bytes: Uint8Array) => {
+    view.setUint32(offset, bytes.length);
+    out.set(bytes, offset + 4);
+    offset += 4 + bytes.length;
+  };
+  put(head);
+  view.setUint32(offset, parts.length);
+  offset += 4;
+  parts.forEach(put);
   return out;
 }
 
 function decodeBody(body: Uint8Array): RpcResponse {
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-  const headLength = view.getUint32(0);
-  const head = new TextDecoder().decode(body.subarray(4, 4 + headLength));
-  const nParts = view.getUint32(4 + headLength);
-  if (nParts !== 0) {
-    // media and arrays come back as binary parts, which this prototype does not read
-    throw new PixeltableError('UNSUPPORTED_OPERATION', 'the response carries binary values, which are not supported');
-  }
-  return JSON.parse(head) as RpcResponse;
+  let offset = 0;
+  const take = (): Uint8Array => {
+    const n = view.getUint32(offset);
+    const bytes = body.subarray(offset + 4, offset + 4 + n);
+    offset += 4 + n;
+    return bytes;
+  };
+  const head = JSON.parse(new TextDecoder().decode(take())) as Omit<RpcResponse, 'parts'>;
+  const nParts = view.getUint32(offset);
+  offset += 4;
+  const parts = Array.from({ length: nParts }, take);
+  return { ...head, parts };
 }
 
 /** A value as the protocol carries it: plain JSON, with tags for what JSON cannot represent. */
@@ -88,17 +107,31 @@ export function encodeValue(value: unknown): unknown {
   return value;
 }
 
-export function decodeValue(value: unknown): unknown {
+/** Where a response's binary parts and media come from. */
+export interface DecodeContext {
+  readonly parts: readonly Uint8Array[];
+  readonly media?: MediaSource;
+}
+
+export function decodeValue(value: unknown, ctx: DecodeContext = { parts: [] }): unknown {
   if (Array.isArray(value)) {
-    return value.map(decodeValue);
+    return value.map((v) => decodeValue(v, ctx));
   }
   if (value === null || typeof value !== 'object') {
     return value;
   }
   const tagged = value as Record<string, unknown>;
+  const part = (): Uint8Array => {
+    const index = tagged['v'];
+    if (typeof index !== 'number' || ctx.parts[index] === undefined) {
+      // a string reference names an out-of-band object, which only a request carries
+      throw new PixeltableError('INTERNAL_ERROR', `the response refers to a binary part it does not carry: ${String(index)}`);
+    }
+    return ctx.parts[index];
+  };
   switch (tagged['$pxt']) {
     case undefined:
-      return Object.fromEntries(Object.entries(tagged).map(([k, v]) => [k, decodeValue(v)]));
+      return Object.fromEntries(Object.entries(tagged).map(([k, v]) => [k, decodeValue(v, ctx)]));
     case 'datetime':
       return new Date(String(tagged['v']));
     case 'date':
@@ -109,9 +142,20 @@ export function decodeValue(value: unknown): unknown {
       return v === 'inf' ? Infinity : v === '-inf' ? -Infinity : Number.NaN;
     }
     case 'tuple':
-      return decodeValue(tagged['v']);
+      return decodeValue(tagged['v'], ctx);
     case 'rawdict':
-      return Object.fromEntries((tagged['v'] as [unknown, unknown][]).map(([k, v]) => [String(k), decodeValue(v)]));
+      return Object.fromEntries(
+        (tagged['v'] as [unknown, unknown][]).map(([k, v]) => [String(k), decodeValue(v, ctx)]),
+      );
+    case 'mediapath':
+      // a file in the daemon's media store, which the daemon serves at /media/<path>
+      return new MediaRef(`daemon:${String(tagged['v'])}`, ctx.media);
+    case 'image':
+      // an image computed by the query, sent as PNG
+      return new MediaRef(undefined, ctx.media, part(), 'image/png');
+    case 'bytes':
+    case 'file':
+      return part();
     default:
       return tagged;
   }

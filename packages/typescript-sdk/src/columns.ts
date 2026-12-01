@@ -4,7 +4,11 @@
  */
 
 import {
+  AudioExpr,
   BoolExpr,
+  DocumentExpr,
+  ImageExpr,
+  VideoExpr,
   ColumnDef,
   DateExpr,
   FloatExpr,
@@ -164,6 +168,74 @@ export class JsonColumn<T = unknown, N extends boolean = false> extends JsonExpr
   }
 }
 
+export class ImageColumn<N extends boolean = false> extends ImageExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): ImageColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as ImageColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+
+  /** When Pixeltable checks that a file is valid media: as it is inserted (the default), or as it is read. */
+  mediaValidation(when: 'on_read' | 'on_write'): this {
+    return rebuilt(this, {}, { mediaValidation: when });
+  }
+}
+
+export class VideoColumn<N extends boolean = false> extends VideoExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): VideoColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as VideoColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+
+  /** When Pixeltable checks that a file is valid media: as it is inserted (the default), or as it is read. */
+  mediaValidation(when: 'on_read' | 'on_write'): this {
+    return rebuilt(this, {}, { mediaValidation: when });
+  }
+}
+
+export class AudioColumn<N extends boolean = false> extends AudioExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): AudioColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as AudioColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+
+  /** When Pixeltable checks that a file is valid media: as it is inserted (the default), or as it is read. */
+  mediaValidation(when: 'on_read' | 'on_write'): this {
+    return rebuilt(this, {}, { mediaValidation: when });
+  }
+}
+
+export class DocumentColumn<N extends boolean = false> extends DocumentExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): DocumentColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as DocumentColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+
+  /** When Pixeltable checks that a file is valid media: as it is inserted (the default), or as it is read. */
+  mediaValidation(when: 'on_read' | 'on_write'): this {
+    return rebuilt(this, {}, { mediaValidation: when });
+  }
+}
+
 function base<C>(ctor: new (node: Node) => C, type: TypeName): C {
   return new ctor(colNode(new ColumnDef({ type, nullable: false })));
 }
@@ -198,6 +270,22 @@ export function uuid(): UuidColumn {
 
 export function json<T = unknown>(): JsonColumn<T> {
   return base<JsonColumn<T, false>>(JsonColumn, 'json');
+}
+
+export function image(): ImageColumn {
+  return base<ImageColumn<false>>(ImageColumn, 'image');
+}
+
+export function video(): VideoColumn {
+  return base<VideoColumn<false>>(VideoColumn, 'video');
+}
+
+export function audio(): AudioColumn {
+  return base<AudioColumn<false>>(AudioColumn, 'audio');
+}
+
+export function document(): DocumentColumn {
+  return base<DocumentColumn<false>>(DocumentColumn, 'document');
 }
 
 /** A computed column with options, the counterpart of Python's `pxt.Column(value=..., stored=...)`. */

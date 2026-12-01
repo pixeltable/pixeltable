@@ -1,42 +1,58 @@
 export {
+  audio,
   bool,
   column,
+  document,
   date,
   float,
+  image,
   int,
   json,
   string,
   timestamp,
   uuid,
+  video,
+  AudioColumn,
   BoolColumn,
   DateColumn,
+  DocumentColumn,
   FloatColumn,
+  ImageColumn,
   IntColumn,
   JsonColumn,
   StringColumn,
   TimestampColumn,
   UuidColumn,
+  VideoColumn,
   type BaseColumn,
 } from './columns.ts';
 export {
   lit,
+  AudioExpr,
   BoolExpr,
   DateExpr,
+  DocumentExpr,
   Expr,
   FloatExpr,
+  ImageExpr,
   IntExpr,
+  IteratorCall,
   JsonExpr,
   StringExpr,
   TimestampExpr,
   UnknownExpr,
   UuidExpr,
+  VideoExpr,
   type AnyExpr,
   type ColumnOptions,
   type Operand,
+  type SimilarityQuery,
   type ValueOf,
 } from './expr.ts';
 export { PixeltableError } from './errors.ts';
-export { fn } from './functions/call.ts';
+export { file, MediaRef, type MediaFile, type MediaInput } from './media.ts';
+export { fn, type PxtFunction } from './functions/call.ts';
+export { btreeIndex, embeddingIndex, type EmbeddingIndexOptions, type IndexDef } from './indexes.ts';
 export { count, max, mean, min, sum } from './functions/globals.ts';
 export {
   modelBase,
@@ -45,6 +61,8 @@ export {
   type ModelBaseFactory,
   type ModelClass,
   type ModelOptions,
+  ModelQuery,
+  type ViewOptions,
   type ModelTable,
   type Row,
 } from './model.ts';

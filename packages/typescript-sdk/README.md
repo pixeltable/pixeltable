@@ -31,6 +31,43 @@ order, with each computed value as a tree of names (`{"method": "upper", "on": {
 that tree through the Python expression DSL, so types, function signatures and error messages are Python's own, and
 then reconciles the tables as it does for a Python schema.
 
+## Media, views and indexes
+
+A media column is `pxt.image()`, `video()`, `audio()` or `document()`. A view passes a `base`, a model or a filter
+over one, and optionally an `iterator`; its class body refers to the base's columns and the iterator's outputs through
+`this`. An `indexes()` method declares a model's indexes, the counterpart of `__indexes__`:
+
+```ts
+const titleEmbedding = pxt.fn('udfs.title_embedding'); // a Python UDF in the project
+
+export class Films extends TableModel('films') {
+  title = pxt.string();
+  year = pxt.int();
+  poster = pxt.image().orNull();
+  thumbnail = this.poster.resize([64, 64]);
+
+  indexes() {
+    return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.title, { embedding: titleEmbedding })];
+  }
+}
+
+const films = Films.cols(); // films.year is the counterpart of Python's Films.year
+
+export class RecentFilms extends TableModel('recent_films', { base: Films.where(films.year.gte(1990)) }) {
+  decade = this.year.floorDiv(10).mul(10);
+}
+
+export class PosterTiles extends TableModel('poster_tiles', {
+  base: Films,
+  iterator: image.tileIterator(films.poster, [80, 80]),
+}) {
+  tile_width = this.tile.width;
+}
+```
+
+An embedding function is a Pixeltable function by path, with `.using()` binding its arguments ahead of time, as in
+Python: `pxt.fn('pixeltable.functions.openai.embeddings').using({ model: 'text-embedding-3-small' })`.
+
 ## Reading and writing rows
 
 Programs read and write tables directly over the daemon's `/rpc` protocol, the one the Python client uses, so they
@@ -68,6 +105,19 @@ node --import @pixeltable/sdk/register demo.ts pxt://org:db
 
 `@pixeltable/sdk/register` lets Node import `app.tsx`.
 
+A media value to insert is a URL, a local file path, bytes (`Uint8Array`, `Blob`), or `pxt.file(bytes, 'name.ext')`.
+A URL travels as is and the daemon fetches it; a file or bytes travel inside the request. A row holds a `MediaRef`,
+whose `fetch()` reads the bytes: from the daemon for a local proxy, through a URL that Pixeltable Cloud signs for a
+hosted database's home bucket, or from the original URL. Media computed in a query, such as `f.poster.rotate(90)`,
+arrives with the row.
+
+`similarity({ string })` on a column with an embedding index scores each row against a string, for `orderBy()`:
+
+```ts
+const like = f.title.similarity({ string: 'brazilian' });
+await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).limit(5).collect();
+```
+
 ## Requirements
 
 - Node.js 22.18 or later, on `PATH` where `pxt` runs. The package runs from its `.ts` sources through Node's type
@@ -87,6 +137,6 @@ node --test test/*.test.ts    # encoding tests
 
 ## Not in the prototype
 
-Views and iterators, indexes, media and array columns, wrappers generated from the Python function registry,
-`update()`, cursors, and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
+Array and binary columns; similarity searches by image or vector; out-of-band uploads of large media; wrappers
+generated from the Python function registry; `update()`; cursors; and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
 exactly.

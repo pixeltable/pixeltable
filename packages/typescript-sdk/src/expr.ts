@@ -4,7 +4,21 @@
  * Python's result types, so that row types come out right.
  */
 
-export type TypeName = 'string' | 'int' | 'float' | 'bool' | 'timestamp' | 'date' | 'uuid' | 'json';
+import type { MediaRef } from './media.ts';
+
+export type TypeName =
+  | 'string'
+  | 'int'
+  | 'float'
+  | 'bool'
+  | 'timestamp'
+  | 'date'
+  | 'uuid'
+  | 'json'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'document';
 
 export interface TypeSpec {
   readonly type: TypeName;
@@ -20,16 +34,21 @@ export interface ColumnOptions {
   readonly destination?: string;
 }
 
-/** A base column's type and options. Laying out its model records the field it is assigned to. */
+/**
+ * A base column's type and options. Laying out its model records the field it is assigned to. An inherited column
+ * is one a view takes from its base or its iterator: the view refers to it by name but does not define it.
+ */
 export class ColumnDef {
   readonly type: TypeSpec;
   readonly options: ColumnOptions;
+  readonly inherited: boolean;
   name: string | undefined;
   model: object | undefined;
 
-  constructor(type: TypeSpec, options: ColumnOptions = {}) {
+  constructor(type: TypeSpec, options: ColumnOptions = {}, inherited = false) {
     this.type = type;
     this.options = options;
+    this.inherited = inherited;
     this.name = undefined;
     this.model = undefined;
   }
@@ -95,9 +114,17 @@ export type Node =
       readonly on: AnyExpr;
     }
   | { readonly kind: 'isIn'; readonly values: unknown; readonly on: AnyExpr }
+  | { readonly kind: 'similarity'; readonly on: AnyExpr; readonly query: SimilarityQuery }
   | { readonly kind: 'column'; readonly of: AnyExpr; readonly options: ColumnOptions };
 
 export type AnyExpr = Expr<unknown, boolean>;
+
+/** What a similarity search compares a column's values with, through the column's embedding index. */
+export interface SimilarityQuery {
+  readonly string: string;
+  /** The embedding index to use; needed when the column has more than one. */
+  readonly idx?: string;
+}
 
 /** An expression of value type T, or a plain value that becomes a literal. */
 export type Operand<T> = Expr<T, boolean> | T;
@@ -223,6 +250,11 @@ export class StringExpr<N extends boolean> extends Expr<string, N> {
 
   replace(substr: Operand<string>, repl: Operand<string>, options: { n?: number } = {}): StringExpr<N> {
     return new StringExpr(method(this, 'string', 'replace', [substr, repl], options));
+  }
+
+  /** The similarity of each value to `query.string`, through the column's embedding index; for `orderBy()`. */
+  similarity(query: SimilarityQuery): FloatExpr<false> {
+    return new FloatExpr({ kind: 'similarity', on: this, query });
   }
 }
 
@@ -423,6 +455,96 @@ export class JsonExpr<T, N extends boolean> extends Expr<T, N> {
   }
 }
 
+/** An image; a row holds it as a MediaRef. */
+export class ImageExpr<N extends boolean> extends Expr<MediaRef, N> {
+  declare readonly __kind: 'image';
+
+  get width(): IntExpr<N> {
+    return new IntExpr(prop(this, 'image', 'width'));
+  }
+
+  get height(): IntExpr<N> {
+    return new IntExpr(prop(this, 'image', 'height'));
+  }
+
+  get mode(): StringExpr<N> {
+    return new StringExpr(prop(this, 'image', 'mode'));
+  }
+
+  rotate(angle: Operand<number>): ImageExpr<N> {
+    return new ImageExpr(method(this, 'image', 'rotate', [angle]));
+  }
+
+  resize(size: readonly [number, number]): ImageExpr<N> {
+    return new ImageExpr(method(this, 'image', 'resize', [size]));
+  }
+
+  convert(mode: Operand<string>): ImageExpr<N> {
+    return new ImageExpr(method(this, 'image', 'convert', [mode]));
+  }
+
+  crop(box: readonly [number, number, number, number]): ImageExpr<N> {
+    return new ImageExpr(method(this, 'image', 'crop', [box]));
+  }
+
+  /** The similarity of each image to `query.string`, through the column's embedding index; for `orderBy()`. */
+  similarity(query: SimilarityQuery): FloatExpr<false> {
+    return new FloatExpr({ kind: 'similarity', on: this, query });
+  }
+
+  getMetadata(): JsonExpr<{ width: number; height: number; mode: string; bits: number | null; format: string | null }, N> {
+    return new JsonExpr(method(this, 'image', 'get_metadata'));
+  }
+}
+
+/** A video; a row holds it as a MediaRef. */
+export class VideoExpr<N extends boolean> extends Expr<MediaRef, N> {
+  declare readonly __kind: 'video';
+
+  getDuration(): FloatExpr<true> {
+    return new FloatExpr(method(this, 'video.editing', 'get_duration'));
+  }
+
+  extractFrame(timestamp: Operand<number>): ImageExpr<true> {
+    return new ImageExpr(method(this, 'video.editing', 'extract_frame', [], { timestamp }));
+  }
+}
+
+/** An audio file; a row holds it as a MediaRef. */
+export class AudioExpr<N extends boolean> extends Expr<MediaRef, N> {
+  declare readonly __kind: 'audio';
+}
+
+/** A document (PDF, HTML, Markdown, text); a row holds it as a MediaRef. */
+export class DocumentExpr<N extends boolean> extends Expr<MediaRef, N> {
+  declare readonly __kind: 'document';
+}
+
+/**
+ * A call to a Pixeltable iterator, such as `image.tileIterator(...)`, for a view's `iterator` option. O types the
+ * output columns it adds to the view.
+ */
+export class IteratorCall<O> {
+  declare readonly __outputs: O;
+  readonly path: string;
+  readonly args: readonly unknown[];
+  readonly kwargs: Readonly<Record<string, unknown>>;
+  /** The output columns, with the expression class for each. */
+  readonly outputs: readonly (readonly [string, new (node: Node) => AnyExpr])[];
+
+  constructor(
+    path: string,
+    args: readonly unknown[],
+    kwargs: Readonly<Record<string, unknown>>,
+    outputs: readonly (readonly [string, new (node: Node) => AnyExpr])[],
+  ) {
+    this.path = path;
+    this.args = args;
+    this.kwargs = kwargs;
+    this.outputs = outputs;
+  }
+}
+
 /** The result of an untyped call; `cast()` gives it a type. */
 export class UnknownExpr extends Expr<unknown, boolean> {
   declare readonly __kind: 'unknown';
@@ -437,6 +559,10 @@ export interface ExprKinds<N extends boolean> {
   date: DateExpr<N>;
   uuid: UuidExpr<N>;
   json: JsonExpr<unknown, N>;
+  image: ImageExpr<N>;
+  video: VideoExpr<N>;
+  audio: AudioExpr<N>;
+  document: DocumentExpr<N>;
 }
 
 /** The expression type for the column type of C, with C's nullability. */
@@ -455,6 +581,10 @@ const EXPR_CLASSES: Record<TypeName, new (node: Node) => AnyExpr> = {
   date: DateExpr,
   uuid: UuidExpr,
   json: JsonExpr,
+  image: ImageExpr,
+  video: VideoExpr,
+  audio: AudioExpr,
+  document: DocumentExpr,
 };
 
 export function newExpr(type: TypeName, node: Node): AnyExpr {

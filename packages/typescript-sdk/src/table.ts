@@ -15,8 +15,9 @@ import {
   type TypeSpec,
   type ValueOf,
 } from './expr.ts';
+import { encodeMediaInput, MediaRef, type MediaInput, type MediaSource } from './media.ts';
 import { encode, literal, type PyDict, type Scope } from './pyexpr.ts';
-import { call, decodeValue, encodeValue } from './rpc.ts';
+import { call, decodeValue, encodeValue, type DecodeContext } from './rpc.ts';
 import { parseUri, transportFor, type PxtUri, type Transport } from './transport.ts';
 
 interface ColumnMd {
@@ -31,6 +32,8 @@ interface TableMd {
   /** The table and its bases, as (id, version) pairs, the table first. */
   readonly chain: readonly { readonly id: string; readonly version: number }[];
   readonly columns: ReadonlyMap<string, ColumnMd>;
+  /** The names of the embedding indexes on each column, by `<table id>/<column id>`. */
+  readonly embeddingIndexes: ReadonlyMap<string, readonly string[]>;
 }
 
 const TYPE_NAMES: Record<string, TypeName> = {
@@ -42,17 +45,34 @@ const TYPE_NAMES: Record<string, TypeName> = {
   DateType: 'date',
   UUIDType: 'uuid',
   JsonType: 'json',
+  ImageType: 'image',
+  VideoType: 'video',
+  AudioType: 'audio',
+  DocumentType: 'document',
 };
+
+const MEDIA_TYPES: ReadonlySet<TypeName> = new Set(['image', 'video', 'audio', 'document']);
 
 function parseMd(mdList: unknown[]): TableMd {
   const chain: { id: string; version: number }[] = [];
   const columns = new Map<string, ColumnMd>();
+  const embeddingIndexes = new Map<string, string[]>();
   for (const tagged of mdList) {
     const md = (tagged as { v: Record<string, Record<string, unknown>> }).v;
     const tblMd = md['tbl_md']!;
     const tblId = String(tblMd['tbl_id']);
     chain.push({ id: tblId, version: Number(md['version_md']!['version']) });
     const columnMd = tblMd['column_md'] as Record<string, { schema_version_drop: number | null }>;
+    const indexMd = (tblMd['index_md'] ?? {}) as Record<
+      string,
+      { name: string; indexed_col_tbl_id: string; indexed_col_id: number; schema_version_drop: number | null; class_fqn: string }
+    >;
+    for (const idx of Object.values(indexMd)) {
+      if (idx.schema_version_drop === null && idx.class_fqn.endsWith('EmbeddingIndex')) {
+        const key = `${idx.indexed_col_tbl_id}/${idx.indexed_col_id}`;
+        embeddingIndexes.set(key, [...(embeddingIndexes.get(key) ?? []), idx.name]);
+      }
+    }
     const schemaCols = md['schema_version_md']!['columns'] as Record<
       string,
       { name: string | null; col_type: { _classname: string; nullable: boolean }; value_expr: unknown }
@@ -71,7 +91,7 @@ function parseMd(mdList: unknown[]): TableMd {
       });
     }
   }
-  return { chain, columns };
+  return { chain, columns, embeddingIndexes };
 }
 
 /** The result of a write: how many rows it touched, and how many cells failed to compute. */
@@ -96,11 +116,13 @@ function updateStatus(result: unknown): UpdateStatus {
 export class TableHandle {
   readonly uri: string;
   readonly #transport: Transport;
+  readonly #media: MediaSource;
   #md: TableMd;
 
-  private constructor(uri: string, transport: Transport, md: TableMd) {
+  private constructor(uri: string, parsed: PxtUri, transport: Transport, md: TableMd) {
     this.uri = uri;
     this.#transport = transport;
+    this.#media = { transport, uri: parsed };
     this.#md = md;
   }
 
@@ -118,7 +140,7 @@ export class TableHandle {
         if_not_exists: { $pxt: 'IfNotExistsParam', v: 'ERROR' },
       },
     });
-    return new TableHandle(uri, transport, parseMd(response.result as unknown[]));
+    return new TableHandle(uri, parsed, transport, parseMd(response.result as unknown[]));
   }
 
   columnNames(): string[] {
@@ -145,6 +167,31 @@ export class TableHandle {
     };
   }
 
+  /** What a SimilarityExpr names: this table, the indexed column, and the embedding index on it. */
+  similarityRef(name: string, idx: string | undefined): PyDict {
+    const col = this.column(name);
+    if (col === undefined) {
+      throw new PixeltableError('NOT_FOUND', `${this.uri} has no column '${name}'`);
+    }
+    const names = this.#md.embeddingIndexes.get(`${col.tblId}/${col.colId}`) ?? [];
+    if (idx !== undefined && !names.includes(idx)) {
+      throw new PixeltableError('NOT_FOUND', `column '${name}' has no embedding index named '${idx}'`);
+    }
+    if (idx === undefined && names.length !== 1) {
+      throw new PixeltableError(
+        'INVALID_ARGUMENT',
+        names.length === 0
+          ? `column '${name}' has no embedding index, so similarity() cannot search it`
+          : `column '${name}' has embedding indexes ${names.join(', ')}; pick one with similarity({ ..., idx })`,
+      );
+    }
+    return {
+      idx_name: idx ?? names[0],
+      table_version_key: { id: this.#md.chain[0]!.id, effective_version: null },
+      qcol_id: { tbl_id: col.tblId, col_id: col.colId },
+    };
+  }
+
   /** TablePathKey.as_dict(): the live table, or the versions this client last read. */
   pathKey(snapshot: boolean): PyDict | null {
     let key: PyDict | null = null;
@@ -155,15 +202,13 @@ export class TableHandle {
   }
 
   /** A write, retried against refreshed metadata when the daemon reports that this client's is behind. */
-  async mutate(method: string, args: Record<string, unknown>): Promise<unknown> {
+  async mutate(method: string, args: Record<string, unknown>, parts: readonly Uint8Array[] = []): Promise<unknown> {
     for (;;) {
-      const response = await call(this.#transport, {
-        class_name: 'Table',
-        method,
-        args,
-        path_key: this.pathKey(false),
-        snapshot_path_key: this.pathKey(true),
-      });
+      const response = await call(
+        this.#transport,
+        { class_name: 'Table', method, args, path_key: this.pathKey(false), snapshot_path_key: this.pathKey(true) },
+        parts,
+      );
       if (response.current_md != null) {
         this.#md = parseMd(response.current_md);
       }
@@ -174,13 +219,25 @@ export class TableHandle {
   }
 
   async insert(rows: readonly object[]): Promise<UpdateStatus> {
-    const result = await this.mutate('insert', {
-      rows: rows.map(encodeValue),
-      on_error: 'abort',
-      if_exists: 'error',
-      print_stats: false,
-      return_rows: false,
-    });
+    // a media value that is a local file or bytes travels as a binary part of the request
+    const parts: Uint8Array[] = [];
+    const encoded: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      const out: Record<string, unknown> = {};
+      for (const [name, value] of Object.entries(row)) {
+        const type = this.column(name)?.type?.type;
+        out[name] =
+          value !== null && value !== undefined && type !== undefined && MEDIA_TYPES.has(type)
+            ? await encodeMediaInput(value as MediaInput, parts)
+            : encodeValue(value);
+      }
+      encoded.push(out);
+    }
+    const result = await this.mutate(
+      'insert',
+      { rows: encoded, on_error: 'abort', if_exists: 'error', print_stats: false, return_rows: false },
+      parts,
+    );
     return updateStatus(result);
   }
 
@@ -188,13 +245,29 @@ export class TableHandle {
     return updateStatus(await this.mutate('delete', { where: where === null ? null : { $pxt: 'Expr', v: where } }));
   }
 
-  async query(method: 'collect' | 'count', query: PyDict): Promise<unknown> {
-    const response = await call(this.#transport, {
-      class_name: 'Query',
-      method,
-      args: method === 'collect' ? { query, args: null } : { query },
+  async count(query: PyDict): Promise<number> {
+    const response = await call(this.#transport, { class_name: 'Query', method: 'count', args: { query } });
+    return response.result as number;
+  }
+
+  /** The rows of a query, each as an object keyed by output name; media values become MediaRefs. */
+  async collect(query: PyDict): Promise<Record<string, unknown>[]> {
+    const response = await call(this.#transport, { class_name: 'Query', method: 'collect', args: { query, args: null } });
+    const result = response.result as { schema: Record<string, { v: { _classname: string } }>; rows: unknown[][] };
+    const ctx: DecodeContext = { parts: response.parts, media: this.#media };
+    const columns = Object.entries(result.schema).map(([name, type]) => {
+      const typeName = TYPE_NAMES[type.v._classname];
+      return { name, isMedia: typeName !== undefined && MEDIA_TYPES.has(typeName) };
     });
-    return response.result;
+    return result.rows.map((row) =>
+      Object.fromEntries(
+        columns.map(({ name, isMedia }, i) => {
+          const value = decodeValue(row[i], ctx);
+          // stored media arrives as the address Pixeltable keeps it under
+          return [name, isMedia && typeof value === 'string' ? new MediaRef(value, this.#media) : value];
+        }),
+      ),
+    );
   }
 }
 
@@ -256,16 +329,11 @@ export class Query<R> {
   }
 
   async collect(): Promise<R[]> {
-    const result = (await this.#table.query('collect', this.#dict())) as {
-      schema: Record<string, unknown>;
-      rows: unknown[][];
-    };
-    const names = Object.keys(result.schema);
-    return result.rows.map((row) => Object.fromEntries(names.map((name, i) => [name, decodeValue(row[i])])) as R);
+    return (await this.#table.collect(this.#dict())) as R[];
   }
 
   async count(): Promise<number> {
-    return (await this.#table.query('count', this.#dict())) as number;
+    return this.#table.count(this.#dict());
   }
 
   /** Python's Query.as_dict(). */
@@ -288,7 +356,11 @@ export class Query<R> {
 }
 
 function encodeFor(table: TableHandle, columnNames: ColumnNames, expr: AnyExpr): PyDict {
-  const scope: Scope = { columnName: columnNames, columnRef: (name) => table.columnRef(name) };
+  const scope: Scope = {
+    columnName: columnNames,
+    columnRef: (name) => table.columnRef(name),
+    similarity: (name, idx) => table.similarityRef(name, idx),
+  };
   return encode(expr, scope);
 }
 
@@ -332,6 +404,7 @@ export interface Column extends Expr<any, boolean> {
   weekday(): Column;
   strftime(format: unknown): Column;
   get(key: string): Column;
+  similarity(query: { string: string; idx?: string }): Column;
   at(index: number): Column;
   slice(start?: number, stop?: number, step?: number): Column;
 }

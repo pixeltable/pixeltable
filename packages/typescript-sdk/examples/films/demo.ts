@@ -2,9 +2,12 @@
 // Run after `pxt schema update app.tsx <target>`:
 //   node --import @pixeltable/sdk/register demo.ts pxt://org:db
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import * as pxt from '@pixeltable/sdk';
 
-import { Films, TableModel } from './app.tsx';
+import { Films, PosterTiles, RecentFilms, TableModel } from './app.tsx';
 
 const target = process.argv[2] ?? 'pxt://local:tsdemo';
 
@@ -38,4 +41,57 @@ const byDecade = await f
 console.log('by decade:');
 console.table(byDecade);
 console.log('delete:', await f.delete(f.title.eq('Heat')));
+
+// media: a poster inserted from a URL, a local file or bytes; a MediaRef fetches its bytes
+const images = new URL('../../../../tests/data/imagenette2-160/', import.meta.url);
+const status = await f.insert([
+  {
+    title: 'Alien',
+    year: 1979,
+    budget: 11,
+    revenue: 184,
+    poster: 'https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/resources/images/000000000009.jpg',
+  },
+  { title: 'Brazil', year: 1985, budget: 15, revenue: 9.9, poster: fileURLToPath(new URL('ILSVRC2012_val_00000557.JPEG', images)) },
+  { title: 'Cube', year: 1997, budget: 0.4, revenue: 8.9, poster: readFileSync(fileURLToPath(new URL('ILSVRC2012_val_00001432.JPEG', images))) },
+]);
+console.log('insert with posters:', status);
+const posters = await f
+  .where(f.poster.isNotNull())
+  .select({ title: f.title, poster: f.poster, width: f.poster_width, thumbnail: f.thumbnail, turned: f.poster.rotate(90) })
+  .orderBy(f.title)
+  .collect();
+for (const p of posters) {
+  const [poster, thumbnail, turned] = await Promise.all([p.poster?.fetch(), p.thumbnail?.fetch(), p.turned?.fetch()]);
+  console.log(
+    `${p.title}: poster ${poster?.length} bytes, ${p.width}px wide; thumbnail ${thumbnail?.length} bytes; ` +
+      `rotated in the query ${turned?.length} bytes of ${p.turned?.mimeType}`,
+  );
+}
+
+// similarity search, through the embedding index on title
+const like = f.title.similarity({ string: 'brazilian' });
+console.log(
+  'titles like "brazilian":',
+  await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).limit(2).collect(),
+);
+
+// views: rows of a filtered view, and of an iterator view with one row per poster tile
+const rf = RecentFilms.table();
+console.log(
+  'recent films:',
+  await rf.select({ label: rf.label, roi_pct: rf.roi_pct }).orderBy(rf.roi_pct, { asc: false }).collect(),
+);
+const tiles = PosterTiles.table();
+const firstTiles = await tiles
+  .select({ title: tiles.title, pos: tiles.pos, box: tiles.tile_box, width: tiles.tile_width, tile: tiles.tile })
+  .orderBy(tiles.title)
+  .orderBy(tiles.pos)
+  .limit(3)
+  .collect();
+console.log(`poster tiles: ${await tiles.count()}; the first three:`);
+for (const t of firstTiles) {
+  console.log(`  ${t.title} tile ${t.pos} at ${JSON.stringify(t.box)}: ${t.width}px wide, ${(await t.tile.fetch()).length} bytes`);
+}
+console.log('delete posters:', await f.delete(f.poster.isNotNull()));
 console.log(`${await f.count()} rows`);

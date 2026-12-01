@@ -3,13 +3,18 @@
  * TableModel('films') { ... }` declares a table whose fields are its columns, in declaration order; a computed column's
  * initializer refers to earlier fields through `this`.
  *
+ * A view passes `base`, a model or a filter over one (`Films.where(...)`), and optionally an `iterator`. Its class
+ * body then refers to the base's columns and the iterator's outputs through `this` as well.
+ *
  * `await TableModel.bindAll('pxt://org:db')` binds the base's models to their tables, as `TableModel.bind_all()` does
  * in Python. A model's table then reads and writes rows: `const t = Films.table(); await t.where(t.is_hit).collect()`.
  */
 
 import type { BaseColumn } from './columns.ts';
 import { PixeltableError } from './errors.ts';
-import { Expr, type AnyExpr, type ValueOf } from './expr.ts';
+import { ColumnDef, Expr, type AnyExpr, type BoolExpr, type ExprKinds, type IteratorCall, type Node, type ValueOf } from './expr.ts';
+import type { IndexDef } from './indexes.ts';
+import type { MediaInput, MediaRef } from './media.ts';
 import { Table, TableHandle, withColumns } from './table.ts';
 
 const MODEL_INFO: unique symbol = Symbol.for('pixeltable.model');
@@ -23,6 +28,32 @@ export interface ModelOptions {
 export interface ModelInfo {
   readonly name: string;
   readonly options: ModelOptions;
+  /** A view's base: the model it selects from, and the filter it applies. */
+  readonly base?: ModelQuery<object>;
+  readonly iterator?: IteratorCall<unknown>;
+}
+
+/** A filter over a model, as a view's base: `Films.where(films.year.gte(2000))`. */
+export class ModelQuery<M> {
+  declare readonly __model: M;
+  readonly model: DefinedModel;
+  readonly predicate: AnyExpr | undefined;
+
+  constructor(model: DefinedModel, predicate: AnyExpr | undefined) {
+    this.model = model;
+    this.predicate = predicate;
+  }
+
+  where(predicate: Expr<boolean, boolean>): ModelQuery<M> {
+    const prior = this.predicate as BoolExpr<boolean> | undefined;
+    return new ModelQuery(this.model, prior === undefined ? predicate : prior.and(predicate));
+  }
+}
+
+/** The options of a view: its base, an optional iterator, and the options of any model. */
+export interface ViewOptions<B, O> extends ModelOptions {
+  readonly base: (new () => B) | ModelQuery<B>;
+  readonly iterator?: IteratorCall<O>;
 }
 
 /** A model class: one that extends the result of a model base's `TableModel(name)`. */
@@ -39,6 +70,16 @@ export type ModelTable<M> = Table<Row<M>, Insert<M>> & Fields<M>;
 
 /** The base of every model, with the operations of a bound model. */
 export abstract class ModelBase {
+  /** The model's columns, for use outside its class body, as `Films.year` is in Python: `Films.cols().year`. */
+  static cols<M extends object>(this: new () => M): Fields<M> {
+    return layout(this as unknown as DefinedModel).instance as Fields<M>;
+  }
+
+  /** A filter over the model, as a view's base: `base: Films.where(Films.cols().year.gte(2000))`. */
+  static where<M extends object>(this: new () => M, predicate: Expr<boolean, boolean>): ModelQuery<M> {
+    return new ModelQuery<M>(this as unknown as DefinedModel, predicate);
+  }
+
   /** The table this model is bound to, as `Films.table` in Python: `const t = Films.table(); t.where(t.is_hit)`. */
   static table<M extends object>(this: new () => M): ModelTable<M> {
     const model = this as unknown as DefinedModel;
@@ -69,7 +110,13 @@ export abstract class ModelBase {
   }
 }
 
-export type ModelClass = typeof ModelBase & { readonly [MODEL_INFO]: ModelInfo };
+/** The class a model extends: ModelBase's static methods, and the columns it inherits (none for a table). */
+export type ModelClass<I extends object = object> = Omit<typeof ModelBase, 'prototype'> & {
+  readonly [MODEL_INFO]: ModelInfo;
+} & (abstract new () => I);
+
+/** The columns a view inherits from its base: readable through `this`, but not the view's own to insert. */
+type Inherited<B> = { readonly [K in ExprKeys<B>]: B[K] extends { readonly __kind: infer T; readonly __nullable: infer N extends boolean } ? T extends keyof ExprKinds<N> ? ExprKinds<N>[T] : B[K] : B[K] };
 
 /** The base class that a model base's TableModel(name) returned for model, which holds the table name. */
 function nameBase(model: DefinedModel): object {
@@ -83,6 +130,7 @@ function nameBase(model: DefinedModel): object {
 /** What `pxt.modelBase()` returns: `TableModel(name)` for each model's base class, and `TableModel.bindAll(dir)`. */
 export interface ModelBaseFactory {
   (name: string, options?: ModelOptions): ModelClass;
+  <B extends object, O extends object = {}>(name: string, options: ViewOptions<B, O>): ModelClass<Inherited<B> & O>;
 
   /**
    * Bind every model on this base to the table it defines under dir, the target that `pxt schema update` applied it
@@ -97,13 +145,30 @@ export interface ModelBaseFactory {
  */
 export function modelBase(): ModelBaseFactory {
   const registered = new Map<string, ModelClass>(); // by folded table name
-  const factory = (name: string, options: ModelOptions = {}): ModelClass => {
+  const factory = (name: string, options: ModelOptions | ViewOptions<object, object> = {}): ModelClass => {
     const key = name.toLowerCase();
     if (registered.has(key)) {
       throw new PixeltableError('INVALID_SCHEMA', `two models on one model base have the table name '${name}'`);
     }
+    const { base, iterator, ...modelOptions } = options as ViewOptions<object, object>;
+    const info: ModelInfo = {
+      name,
+      options: modelOptions,
+      ...(base === undefined
+        ? {}
+        : { base: base instanceof ModelQuery ? base : new ModelQuery(base as unknown as DefinedModel, undefined) }),
+      ...(iterator === undefined ? {} : { iterator: iterator as IteratorCall<unknown> }),
+    };
     abstract class Model extends ModelBase {
-      static readonly [MODEL_INFO]: ModelInfo = { name, options };
+      static readonly [MODEL_INFO]: ModelInfo = info;
+
+      constructor() {
+        super();
+        // a view's base columns and iterator outputs come first, so that its class body can refer to them
+        for (const [column, cls] of inheritedColumns(info)) {
+          (this as Record<string, unknown>)[column] = new cls({ kind: 'col', def: new ColumnDef({ type: 'json', nullable: true }, {}, true) });
+        }
+      }
     }
     registered.set(key, Model);
     return Model;
@@ -121,6 +186,17 @@ export function modelBase(): ModelBaseFactory {
   return Object.assign(factory, { bindAll });
 }
 
+/** The columns a view inherits, with the expression class of each: its base's, then its iterator's outputs. */
+function inheritedColumns(info: ModelInfo): (readonly [string, new (node: Node) => AnyExpr])[] {
+  if (info.base === undefined) {
+    return [];
+  }
+  const fromBase = layout(info.base.model).fields.map(
+    ([column, expr]) => [column, expr.constructor as new (node: Node) => AnyExpr] as const,
+  );
+  return [...fromBase, ...(info.iterator?.outputs ?? [])];
+}
+
 /** Whether value is a model class, rather than the base class that TableModel(name) returned. */
 export function isModelClass(value: unknown): value is DefinedModel {
   return (
@@ -133,10 +209,14 @@ export interface Layout {
   readonly info: ModelInfo;
   /** The one instance, whose fields are the columns of the model's table. */
   readonly instance: object;
-  /** The model's fields, in declaration order. */
+  /** The model's fields, in declaration order, inherited ones first. */
   readonly fields: readonly (readonly [string, AnyExpr])[];
+  /** The fields a view inherits from its base and iterator, which its spec does not define. */
+  readonly inherited: ReadonlySet<string>;
   /** The field holding each expression object, so that a reference to it encodes as that column. */
   readonly names: ReadonlyMap<AnyExpr, string>;
+  /** What the model's indexes() method returns, if it has one. */
+  readonly indexes: readonly IndexDef[];
 }
 
 const layouts = new WeakMap<object, Layout>();
@@ -149,6 +229,7 @@ export function layout(cls: DefinedModel): Layout {
   }
   const instance = new cls() as Record<string, unknown>;
   const fields: [string, AnyExpr][] = [];
+  const inherited = new Set<string>();
   const names = new Map<AnyExpr, string>();
   for (const key of Object.keys(instance)) {
     const value = instance[key];
@@ -167,11 +248,16 @@ export function layout(cls: DefinedModel): Layout {
       }
       def.name = key;
       def.model = cls;
+      if (def.inherited) {
+        inherited.add(key);
+      }
     }
     names.set(expr, key);
     fields.push([key, expr]);
   }
-  const result: Layout = { cls, info: cls[MODEL_INFO], instance, fields, names };
+  const indexesMethod = (instance as { indexes?: () => readonly IndexDef[] }).indexes;
+  const indexes = typeof indexesMethod === 'function' ? indexesMethod.call(instance) : [];
+  const result: Layout = { cls, info: cls[MODEL_INFO], instance, fields, inherited, names, indexes };
   layouts.set(cls, result);
   return result;
 }
@@ -186,7 +272,12 @@ type NullableKeys<M> = { [K in keyof M]: M[K] extends Expr<unknown, true> ? K : 
 /** A row of model M: every column, with null where the column is nullable. */
 export type Row<M> = { [K in ExprKeys<M>]: ValueOf<M[K]> };
 
+/** The value an insert gives a column: what a row holds, except that media is given as a MediaInput. */
+type InsertValue<E> = E extends Expr<infer T, infer N>
+  ? (T extends MediaRef ? MediaInput : T) | (true extends N ? null : never)
+  : never;
+
 /** A row to insert into model M: its base columns, nullable ones optional. */
-export type Insert<M> = { [K in Exclude<BaseKeys<M>, NullableKeys<M>>]: ValueOf<M[K]> } & {
-  [K in Extract<BaseKeys<M>, NullableKeys<M>>]?: ValueOf<M[K]>;
+export type Insert<M> = { [K in Exclude<BaseKeys<M>, NullableKeys<M>>]: InsertValue<M[K]> } & {
+  [K in Extract<BaseKeys<M>, NullableKeys<M>>]?: InsertValue<M[K]>;
 };

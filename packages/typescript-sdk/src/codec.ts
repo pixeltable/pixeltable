@@ -5,6 +5,8 @@
 
 import { columnDef } from './columns.ts';
 import { Expr, type AnyExpr, type ColumnOptions, type TypeSpec } from './expr.ts';
+import type { PxtFunction } from './functions/call.ts';
+import type { IndexDef } from './indexes.ts';
 import { layout, type DefinedModel, type Layout } from './model.ts';
 
 export const EXPORT_VERSION = 1;
@@ -15,6 +17,9 @@ export interface ModelSpec {
   readonly cls: string;
   readonly name: string;
   readonly options: Record<string, unknown>;
+  /** A view's base: the table name of the model it selects from, and its filter. */
+  readonly base?: { readonly from: string; readonly where: unknown };
+  readonly iterator?: unknown;
   readonly columns: readonly (readonly [string, ColumnSpec & Record<string, unknown>])[];
   readonly indexes: readonly unknown[];
 }
@@ -27,14 +32,65 @@ export interface ModelExport {
 interface Context {
   readonly binding: Layout;
   /** The expression being defined, which encodes as itself even though a field holds it. */
-  readonly root: AnyExpr;
+  readonly root: AnyExpr | undefined;
   readonly field: string;
 }
 
 export function modelSpec(cls: DefinedModel): ModelSpec {
   const binding = layout(cls);
-  const columns = binding.fields.map(([field, expr]) => [field, columnSpec(binding, field, expr)] as const);
-  return { cls: cls.name, name: binding.info.name, options: defined(binding.info.options), columns, indexes: [] };
+  const columns = binding.fields
+    .filter(([field]) => !binding.inherited.has(field))
+    .map(([field, expr]) => [field, columnSpec(binding, field, expr)] as const);
+  const indexes = binding.indexes.map((idx) => indexSpec(binding, idx));
+  const spec = { cls: cls.name, name: binding.info.name, options: defined(binding.info.options), columns, indexes };
+  const base = binding.info.base;
+  if (base === undefined) {
+    return spec;
+  }
+  // the base's filter and the iterator's arguments refer to the base model's columns
+  const baseLayout = layout(base.model);
+  const inBase = (field: string, e: AnyExpr): unknown => encodeExpr(e, { binding: baseLayout, root: e, field });
+  const iterator = binding.info.iterator;
+  return {
+    ...spec,
+    base: { from: baseLayout.info.name, where: base.predicate === undefined ? null : inBase('base', base.predicate) },
+    ...(iterator === undefined
+      ? {}
+      : {
+          iterator: {
+            call: iterator.path,
+            args: iterator.args.map((a) => encodeValue(a, { binding: baseLayout, root: undefined, field: 'iterator' })),
+            kwargs: Object.fromEntries(
+              Object.entries(iterator.kwargs).map(([k, v]) => [
+                k,
+                encodeValue(v, { binding: baseLayout, root: undefined, field: 'iterator' }),
+              ]),
+            ),
+          },
+        }),
+  };
+}
+
+function indexSpec(binding: Layout, idx: IndexDef): Record<string, unknown> {
+  const column = binding.names.get(idx.column);
+  if (column === undefined) {
+    throw new TypeError(`${binding.cls.name}.indexes(): an index must be on a column of ${binding.cls.name}`);
+  }
+  if (idx.kind === 'btree') {
+    return { kind: 'btree', column };
+  }
+  const fnSpec = (f: PxtFunction | undefined) =>
+    f === undefined ? undefined : { fn: f.path, kwargs: Object.fromEntries(Object.entries(f.bound)) };
+  return defined({
+    kind: 'embedding',
+    column,
+    embedding: fnSpec(idx.embedding),
+    stringEmbed: fnSpec(idx.stringEmbed),
+    imageEmbed: fnSpec(idx.imageEmbed),
+    metric: idx.metric,
+    precision: idx.precision,
+    name: idx.name,
+  });
 }
 
 function columnSpec(binding: Layout, field: string, expr: AnyExpr): ColumnSpec & Record<string, unknown> {
@@ -98,6 +154,8 @@ export function encodeExpr(expr: AnyExpr, ctx: Context): unknown {
       return { isIn: encodeValue(node.values, ctx), on: child(node.on) };
     case 'column':
       return child(node.of);
+    case 'similarity':
+      throw new TypeError(`${ctx.binding.cls.name}.${ctx.field}: similarity() is for queries, not columns`);
   }
 }
 

@@ -25,7 +25,7 @@ from pixeltable.config import Config
 from pixeltable.func.symbols import resolve_symbol
 
 from .base import model_base
-from .definition import Column, ModelBody, TableModelMeta, define_model
+from .definition import BtreeIndex, Column, EmbeddingIndex, IndexDefinition, ModelBody, TableModelMeta, define_model
 
 SUFFIXES = frozenset(('.ts', '.tsx', '.mts'))
 
@@ -118,9 +118,30 @@ def models_from_export(exported: Any, module: str) -> TableModelMeta:
     if not isinstance(exported, dict) or exported.get('v') != _EXPORT_VERSION:
         raise _invalid(f'unsupported model export format (expected version {_EXPORT_VERSION})')
     base = model_base()
-    for spec in exported.get('models', []):
-        _define(base, spec, module)
+    # a view's base model has to exist before the view; the export lists models in the file's order
+    defined: dict[str, TableModelMeta] = {}
+    pending = list(exported.get('models', []))
+    while len(pending) > 0:
+        ready = [spec for spec in pending if _base_name(spec) is None or _base_name(spec) in defined]
+        if len(ready) == 0:
+            names = ', '.join(repr(_base_name(spec)) for spec in pending)
+            raise _invalid(f'the base of each remaining view is not a model the file exports: {names}')
+        for spec in ready:
+            defined[spec['name'].lower()] = _define(base, spec, module, defined)
+            pending.remove(spec)
     return base
+
+
+def _base_name(spec: Any) -> str | None:
+    """The folded table name of a view spec's base, or None for a table."""
+    if not isinstance(spec, dict) or not isinstance(spec.get('name'), str):
+        raise _invalid(f'malformed model spec: {spec!r}')
+    base = spec.get('base')
+    if base is None:
+        return None
+    if not isinstance(base, dict) or not isinstance(base.get('from'), str):
+        raise _invalid(f'malformed base in model spec: {base!r}')
+    return base['from'].lower()
 
 
 def _export_models(app_file: Path, cwd: Path) -> Any:
@@ -157,20 +178,32 @@ def _export_models(app_file: Path, cwd: Path) -> Any:
         raise _invalid(f'{app_file.name}: Node.js printed something other than the model export') from e
 
 
-def _define(base: TableModelMeta, spec: Any, module: str) -> None:
+def _define(base: TableModelMeta, spec: Any, module: str, defined: dict[str, TableModelMeta]) -> TableModelMeta:
     if not isinstance(spec, dict) or not isinstance(spec.get('cls'), str) or not isinstance(spec.get('name'), str):
         raise _invalid(f'malformed model spec: {spec!r}')
     cls_name = spec['cls']
-    if len(spec.get('indexes', [])) > 0:
-        raise _invalid(f'model `{cls_name}`: indexes are not supported in TypeScript schemas yet')
-    if spec.get('base') is not None or spec.get('iterator') is not None:
-        raise _invalid(f'model `{cls_name}`: views are not supported in TypeScript schemas yet')
     options = spec.get('options', {})
     table_kwargs: dict[str, Any] = {'name': spec['name']}
     for key, value in options.items():
         if key not in _MODEL_OPTIONS:
             raise _invalid(f'model `{cls_name}`: unknown option {key!r}')
         table_kwargs[_MODEL_OPTIONS[key]] = value
+    base_name = _base_name(spec)
+    if base_name is not None:
+        base_model = defined[base_name]
+        ref = _model_columns(base_model)
+        try:
+            where = spec['base'].get('where')
+            table_kwargs['base'] = base_model if where is None else base_model.where(resolve(where, ref))
+            if spec.get('iterator') is not None:
+                table_kwargs['iterator'] = _iterator_call(spec['iterator'], ref)
+        except excs.Error as e:
+            e.args = (f'model `{cls_name}`: {e.message}',)
+            raise
+        except Exception as e:
+            raise _invalid(f'model `{cls_name}`: {e}') from e
+    elif spec.get('iterator') is not None:
+        raise _invalid(f'model `{cls_name}`: an iterator needs a base')
 
     def body(model_body: ModelBody) -> None:
         for entry in spec.get('columns', []):
@@ -188,8 +221,73 @@ def _define(base: TableModelMeta, spec: Any, module: str) -> None:
                 # the DSL signals a misuse (an operator on the wrong types, say) with a plain Python exception
                 raise _invalid(f'model `{cls_name}`, column {col_name!r}: {e}') from e
             model_body.define(col_name, value)
+        indexes = spec.get('indexes', [])
+        if len(indexes) > 0:
+            try:
+                model_body.set_indexes([_index(idx_spec, model_body) for idx_spec in indexes])
+            except excs.Error as e:
+                e.args = (f'model `{cls_name}`, indexes: {e.message}',)
+                raise
+            except Exception as e:
+                raise _invalid(f'model `{cls_name}`, indexes: {e}') from e
 
-    define_model(base, cls_name, module, body, **table_kwargs)
+    return define_model(base, cls_name, module, body, **table_kwargs)
+
+
+# the embedding-function keys of an index spec, with their Python argument names
+_EMBEDDING_FNS = {'embedding': 'embedding', 'stringEmbed': 'string_embed', 'imageEmbed': 'image_embed'}
+
+
+def _index(spec: Any, model_body: ModelBody) -> IndexDefinition:
+    if not isinstance(spec, dict) or not isinstance(spec.get('column'), str):
+        raise _invalid(f'malformed index spec {spec!r}')
+    column = model_body.ref(spec['column'])
+    if column is None:
+        raise _invalid(f'unknown column {spec["column"]!r}')
+    if spec.get('kind') == 'btree':
+        return BtreeIndex(column)
+    if spec.get('kind') != 'embedding':
+        raise _invalid(f'unknown index kind {spec.get("kind")!r}')
+    kwargs: dict[str, Any] = {}
+    for key, py_name in _EMBEDDING_FNS.items():
+        if spec.get(key) is not None:
+            kwargs[py_name] = _function_ref(spec[key])
+    for key in ('metric', 'precision', 'name'):
+        if spec.get(key) is not None:
+            kwargs[key] = spec[key]
+    return EmbeddingIndex(column, **kwargs)
+
+
+def _function_ref(spec: Any) -> func.Function:
+    """A function an index takes as a value, with the arguments its spec binds, as Python's `.using()` binds them."""
+    if not isinstance(spec, dict) or 'fn' not in spec:
+        raise _invalid(f'malformed function reference {spec!r}')
+    fn = _function(spec['fn'])
+    bound = spec.get('kwargs') or {}
+    return fn.using(**bound) if len(bound) > 0 else fn
+
+
+def _model_columns(model: TableModelMeta) -> Callable[[str], exprs.Expr | None]:
+    """Look up the columns of model, before it is bound, as a view's base filter and iterator refer to them."""
+
+    def ref(name: str) -> exprs.Expr | None:
+        for key in (name, name.lower()):
+            value = vars(model).get(key)
+            if isinstance(value, exprs.ColumnRefByName):
+                return value
+        return None
+
+    return ref
+
+
+def _iterator_call(node: Any, ref: Callable[[str], exprs.Expr | None]) -> func.GeneratingFunctionCall:
+    if not isinstance(node, dict) or 'call' not in node:
+        raise _invalid(f'malformed iterator {node!r}')
+    path = node['call']
+    it = _symbol(path)
+    if not isinstance(it, func.GeneratingFunction):
+        raise _invalid(f'{path!r} is not a Pixeltable iterator')
+    return it(*resolve(node.get('args', []), ref), **_kwargs(node, ref))
 
 
 def _column(col_spec: Any, model_body: ModelBody) -> Column | exprs.Expr:
@@ -339,13 +437,17 @@ def _method(node: dict, ref: Callable[[str], exprs.Expr | None]) -> exprs.Expr:
     return method_ref(*resolve(node.get('args', []), ref), **_kwargs(node, ref))
 
 
-def _function(path: Any) -> func.Function:
+def _symbol(path: Any) -> object | None:
     if not isinstance(path, str) or any(not el.isidentifier() or el.startswith('_') for el in path.split('.')):
         raise _invalid(f'invalid function path {path!r}')
     try:
-        fn = resolve_symbol(path)
+        return resolve_symbol(path)
     except (ImportError, AttributeError):
-        fn = None
+        return None
+
+
+def _function(path: Any) -> func.Function:
+    fn = _symbol(path)
     if not isinstance(fn, func.Function):
         raise _invalid(f'{path!r} is not a Pixeltable function')
     return fn

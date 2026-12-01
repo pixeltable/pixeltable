@@ -1013,6 +1013,10 @@ class ModelBody:
         """The counterpart of the class body statement `name = value`."""
         self._namespace[name] = value
 
+    def set_indexes(self, indexes: Sequence[IndexDefinition]) -> None:
+        """The counterpart of the class body statement `__indexes__ = [...]`."""
+        self._namespace['__indexes__'] = list(indexes)
+
 
 def define_model(
     model_base_: TableModelMeta, cls_name: str, module: str, body: Callable[[ModelBody], None], **table_kwargs: Any

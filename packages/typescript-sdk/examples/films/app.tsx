@@ -1,13 +1,17 @@
 import * as pxt from '@pixeltable/sdk';
-import { string } from '@pixeltable/sdk/functions';
+import { image, string } from '@pixeltable/sdk/functions';
 
 export const TableModel = pxt.modelBase();
+
+// a project UDF, in udfs.py
+const titleEmbedding = pxt.fn('udfs.title_embedding');
 
 export class Films extends TableModel('films', { comment: 'Films and their box office, defined in TypeScript' }) {
   title = pxt.string();
   year = pxt.int();
   budget = pxt.float().orNull().comment('production budget, in USD millions');
   revenue = pxt.float().orNull().comment('worldwide gross, in USD millions');
+  poster = pxt.image().orNull().comment('inserted from a URL, a local file or bytes');
 
   // each computed column builds on the columns above it
   title_upper = this.title.upper();
@@ -18,6 +22,27 @@ export class Films extends TableModel('films', { comment: 'Films and their box o
   decade = this.year.floorDiv(10).mul(10);
   is_recent_hit = this.year.gte(2010).and(this.is_hit);
   label = string.format('{0} ({1})', this.title, this.year);
+  poster_width = this.poster.width;
+  thumbnail = this.poster.resize([64, 64]);
+
+  indexes() {
+    return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.title, { embedding: titleEmbedding })];
+  }
+}
+
+const films = Films.cols();
+
+// a filtered view: its rows are the films since 1990, and its class body builds on their columns
+export class RecentFilms extends TableModel('recent_films', { base: Films.where(films.year.gte(1990)) }) {
+  roi_pct = this.margin.mul(100).round(1);
+}
+
+// an iterator view: one row per 80x80 tile of each poster
+export class PosterTiles extends TableModel('poster_tiles', {
+  base: Films,
+  iterator: image.tileIterator(films.poster, [80, 80]),
+}) {
+  tile_width = this.tile.width;
 }
 
 export type Film = pxt.Row<Films>;

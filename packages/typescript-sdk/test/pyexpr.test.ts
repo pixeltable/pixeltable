@@ -38,7 +38,11 @@ function ref(name: string): PyDict {
 
 const l = layout(Films);
 const f = l.instance as Films;
-const scope: Scope = { columnName: (e) => l.names.get(e), columnRef: ref };
+const scope: Scope = {
+  columnName: (e) => l.names.get(e),
+  columnRef: ref,
+  similarity: (name, idx) => ({ idx_name: idx ?? `${name}_idx`, table_version_key: { id: 't1', effective_version: null }, qcol_id: { tbl_id: 't1', col_id: 0 } }),
+};
 const int = (val: number) => ({ _classname: 'Literal', val, col_type: { _classname: 'IntType', nullable: false } });
 const str = (val: string) => ({ _classname: 'Literal', val, col_type: { _classname: 'StringType', nullable: false } });
 
