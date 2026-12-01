@@ -333,8 +333,7 @@ class TestAlterColumn:
             t.drop_column('n')
         assert t.columns() == ['n', 'c']
 
-    @pytest.mark.parametrize('cascade', [False, True], ids=['no_cascade', 'cascade'])
-    def test_alter_computed_column_cascade(self, db_root: DatabaseRoot, cascade: bool, is_data_versioned: bool) -> None:
+    def test_alter_computed_column_cascade(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         t = pxt.create_table(
             db_root.make_catalog_path('test_tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned
         )
@@ -351,26 +350,12 @@ class TestAlterColumn:
         if is_data_versioned:
             assert filtered_v.count() == 0
 
-        status = t.alter_computed_column(c=t.n * 100, cascade=cascade)
-        if cascade:
-            view_cols = {'test_view.e'} if is_data_versioned else set()
-            assert set(status.updated_cols) == {'test_tbl.c', 'test_tbl.d'} | view_cols
-            if is_data_versioned:
-                # the row satisfies the filter now, so it joins the view
-                assert filtered_v.count() == 1
-        else:
-            assert set(status.updated_cols) == {'test_tbl.c'}
-            # the dependents keep the values computed from the previous version of c
-            assert t.select(t.c, t.d).collect()[0] == {'c': 100, 'd': 3}
-            if is_data_versioned:
-                assert v.select(v.e).collect()['e'] == [30]
-                # the views aren't revisited at all, so the filter's membership is stale as well
-                assert filtered_v.count() == 0
-            # recomputing them explicitly brings them in sync
-            validate_update_status(t.recompute_columns('d'), 2 if is_data_versioned else 1)
-            validate_update_status(t.recompute_columns('c'), 3 if is_data_versioned else 1)
-            if is_data_versioned:
-                assert filtered_v.count() == 1
+        status = t.alter_computed_column(c=t.n * 100)
+        view_cols = {'test_view.e'} if is_data_versioned else set()
+        assert set(status.updated_cols) == {'test_tbl.c', 'test_tbl.d'} | view_cols
+        if is_data_versioned:
+            # the row satisfies the filter now, so it joins the view
+            assert filtered_v.count() == 1
 
         # verify that the computed columns of t and of both views are now up to date with their deps
         assert t.select(t.c, t.d).collect()[0] == {'c': 100, 'd': 101}
@@ -394,19 +379,11 @@ class TestAlterColumn:
         validate_update_status(t.insert(n=1), 1)
         assert t.select(t.u, t.s).collect()[0] == {'u': 2, 's': 3}
 
-        # recompute unstored column with cascade
-        t.alter_computed_column(u=t.n * 10, cascade=True)
+        # recompute unstored column and its dependents
+        t.alter_computed_column(u=t.n * 10)
         reload_catalog(do_reload_catalog)
         # reading u evaluates its expression, so this is also what says the altered one was stored correctly
         assert t.select(t.u, t.s).collect()[0] == {'u': 10, 's': 11}
-
-        # same without cascade
-        t.alter_computed_column(u=t.n * 100, cascade=False)
-        reload_catalog(do_reload_catalog)
-        # u is computed on demand (using the new expr), s keeps the old value
-        assert t.select(t.u, t.s).collect()[0] == {'u': 100, 's': 11}
-        validate_update_status(t.recompute_columns('s'), 1)
-        assert t.select(t.s).collect()['s'] == [101]
 
     def test_alter_computed_column_on_view(self, db_root: DatabaseRoot) -> None:
         t = pxt.create_table(db_root.make_catalog_path('test_tbl'), {'n': pxt.Int})

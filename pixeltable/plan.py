@@ -691,7 +691,6 @@ class Planner:
         update_targets: dict[catalog.Column, exprs.Expr],
         recompute_targets: list[catalog.Column],
         where: exprs.Expr | None,
-        cascade: bool,
         return_rows: bool,
     ) -> UpdatePlan:
         """Creates a plan to materialize updated rows.
@@ -699,9 +698,8 @@ class Planner:
         The plan:
         - retrieves rows that are visible at the current version of the table
         - materializes all stored columns and the update targets
-        - if cascade is True, recomputes all computed columns that transitively depend on the updated columns
-          and copies the values of all other stored columns
-        - if cascade is False, copies all columns that aren't update targets from the original rows
+        - recomputes all computed columns that transitively depend on the updated columns and copies the values of
+          all other stored columns
 
         Args:
             where: restricts the update to the rows satisfying this predicate, which must be expressible in SQL
@@ -717,8 +715,7 @@ class Planner:
         # Recomputed cols are columns for which we need to compute a new value (not necessarily due to upstream change)
         updated_cols = set(update_targets.keys())
         recomputed_cols = set(recompute_targets)
-        if cascade:
-            recomputed_cols |= target.get_dependent_columns(updated_cols | recomputed_cols)
+        recomputed_cols |= target.get_dependent_columns(updated_cols | recomputed_cols)
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, updated_cols, recomputed_cols, return_rows
@@ -934,10 +931,10 @@ class Planner:
         tbl: catalog.TableVersionPath,
         batch: list[dict[catalog.Column, exprs.Expr]],
         rowids: list[tuple[int, ...]],
-        cascade: bool,
         return_rows: bool,
     ) -> UpdatePlan:
-        """Creates a plan to materialize the rows updated by batch.
+        """Creates a plan to materialize the rows updated by batch, recomputing all computed columns that transitively
+        depend on the updated columns.
 
         Args:
             return_rows: if True, the plan produces complete rows to be returned to the user
@@ -956,7 +953,7 @@ class Planner:
 
         # retrieve all stored cols and all target exprs
         updated_cols = batch[0].keys() - target.primary_key_columns()
-        recomputed_cols = target.get_dependent_columns(updated_cols) if cascade else set()
+        recomputed_cols = target.get_dependent_columns(updated_cols)
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, updated_cols, recomputed_cols, return_rows

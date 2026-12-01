@@ -3131,7 +3131,7 @@ class TestTable:
         count = t.count()
         for col_name, literal in test_cases:
             rows = current_rows()
-            status = t.update({col_name: literal}, where=t.c3 < 10.0, cascade=False)
+            status = t.update({col_name: literal}, where=t.c3 < 10.0)
             assert status.num_rows == 10
             assert status.updated_cols == [f'{t._name()}.{col_name}']
             assert t.count() == count
@@ -3154,34 +3154,10 @@ class TestTable:
         t.add_computed_column(computed2=t.computed1 + 1)
         t.add_computed_column(computed3=t.c3 + 3)
 
-        # cascade=False
-        computed1 = t.order_by(t.computed1).collect().to_pandas()['computed1']
-        computed2 = t.order_by(t.computed2).collect().to_pandas()['computed2']
-        computed3 = t.order_by(t.computed3).collect().to_pandas()['computed3']
         assert t.where(t.c3 < 10.0).count() == 10
         assert t.where(t.c3 == 10.0).count() == 1
-        rows = current_rows()
         # update to a value that also satisfies the where clause
-        status = t.update({'c3': 0.0}, where=t.c3 < 10.0, cascade=False)
-        assert status.num_rows == 10
-        assert status.updated_cols == ['test_tbl.c3']
-        assert t.where(t.c3 < 10.0).count() == 10
-        assert t.where(t.c3 == 0.0).count() == 10
-        # computed cols are not updated
-        assert np.all(t.order_by(t.computed1).collect().to_pandas()['computed1'] == computed1)
-        assert np.all(t.order_by(t.computed2).collect().to_pandas()['computed2'] == computed2)
-        assert np.all(t.order_by(t.computed3).collect().to_pandas()['computed3'] == computed3)
-
-        # undo the update, then verify that we're back to where we started
-        tbl_path = t.get_metadata()['path']
-        reload_catalog()
-        t = pxt.get_table(tbl_path)
-        restore(rows)
-        assert t.where(t.c3 < 10.0).count() == 10
-        assert t.where(t.c3 == 10.0).count() == 1
-
-        # cascade=True
-        status = t.update({'c3': 0.0}, where=t.c3 < 10.0, cascade=True)
+        status = t.update({'c3': 0.0}, where=t.c3 < 10.0)
         assert status.num_rows == 10
         assert set(status.updated_cols) == {
             'test_tbl.c3',
@@ -3274,11 +3250,7 @@ class TestTable:
     def test_batch_update_return_rows(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Coverage for the `return_rows` parameter on Table.batch_update().
 
-        Note: at the time of writing, `Table.batch_update()` does not actually cascade to
-        computed columns of the same table even when `cascade=True` (a pre-existing limitation
-        unrelated to `return_rows`). To keep this test focused on `return_rows` itself, the test
-        table has no computed columns. If batch_update's cascade behavior is fixed later, add a
-        cascade-with-computed-columns case here mirroring `test_update_return_rows`.
+        To keep this test focused on `return_rows` itself, the test table has no computed columns.
         """
         p = db_root.make_catalog_path
         t = pxt.create_table(
@@ -3542,8 +3514,8 @@ class TestTable:
         assert {r['val'] for r in status.rows} == {20, 30}
         restore()
 
-        # return_rows=True with cascade=True: the recomputed computed column is reflected in the dict
-        status = t.update({'val': 100}, where=t.id == 1, return_rows=True, cascade=True)
+        # return_rows=True: the recomputed computed column is reflected in the dict
+        status = t.update({'val': 100}, where=t.id == 1, return_rows=True)
         assert status.rows is not None
         assert len(status.rows) == 1
         assert status.rows[0]['val'] == 100
@@ -3552,18 +3524,8 @@ class TestTable:
         assert status.rows[0]['name:name_idx'] is not None
         restore()
 
-        # return_rows=True with cascade=False: the new base-column value is present, but the
-        # computed column reflects the *stale* (pre-update) value because it wasn't recomputed.
-        status = t.update({'val': 200}, where=t.id == 2, return_rows=True, cascade=False)
-        assert status.rows is not None
-        assert len(status.rows) == 1
-        assert status.rows[0]['val'] == 200
-        # val was 20 before this update, so val_plus_one is still 21
-        assert status.rows[0]['val_plus_one'] == 21
-        restore()
-
-        # backward compatibility: positional where/cascade still work
-        status = t.update({'name': 'pos'}, t.id == 3, False)
+        # backward compatibility: positional where still works
+        status = t.update({'name': 'pos'}, t.id == 3)
         assert status.rows is None  # default return_rows=False
         assert status.num_rows == 1
 
@@ -3576,7 +3538,7 @@ class TestTable:
         # computed column that depends on two columns: exercise duplicate elimination during query construction
         t.add_computed_column(d2=t.c3 - t.c10)
         r1 = t.where(t.c2 < 5).select(t.c3 + 1.0, t.c10 - 1.0, t.c3, 2.0).order_by(t.c2).collect()
-        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         r2 = t.where(t.c2 < 5).select(t.c3, t.c10, t.d1, t.d2).order_by(t.c2).collect()
         assert_resultset_eq(r1, r2)
 
@@ -4668,10 +4630,12 @@ class TestTable:
         assert all(inserted[f'{name}_errortype'] == inserted['img_errortype'] for name in col_names)
         assert all(inserted[f'{name}_errormsg'] == inserted['img_errormsg'] for name in col_names)
 
+        dependents = {'w': ['w1'], 'mode': ['upper_mode']}
         for name in col_names[1:]:
             for errors_only in (False, True):
-                status = t.recompute_columns(name, errors_only=errors_only, cascade=False)
-                assert (status.num_excs, status.cols_with_excs) == (1, [f'tbl.{name}'])
+                status = t.recompute_columns(name, errors_only=errors_only)
+                expected_cols = [f'tbl.{c}' for c in [name, *dependents.get(name, [])]]
+                assert (status.num_excs, sorted(status.cols_with_excs)) == (len(expected_cols), sorted(expected_cols))
                 assert errors.collect()[0] == inserted
 
         # an update passes it on as well; errormsg is a value, not the error
@@ -4727,21 +4691,6 @@ class TestTable:
             v_i_range = range(t_interval[0], min(t_interval[1], 20))
             assert result['i3'] == [2 * (i + i2_incr) + 1 for i in v_i_range], 'i3'
 
-        # recompute without propagation
-        params.update({'incr': 1})
-        status = t.recompute_columns(t.i1, cascade=False)
-        assert status.num_rows == 100
-        assert set(status.updated_cols) == {'recompute_test.i1'}
-        validate(1, 0)
-
-        # recompute without propagation, with predicate
-        params.update({'incr': 0})
-        status = t.recompute_columns(t.i1, where=t.i < 10, cascade=False)
-        assert status.num_rows == 10
-        assert set(status.updated_cols) == {'recompute_test.i1'}
-        validate(0, 0, t_interval=(0, 10))
-        validate(1, 0, t_interval=(11, 100))
-
         # recompute with propagation, via a ColumnRef
         params.update({'incr': 1})
         status = t.i1.recompute()
@@ -4751,7 +4700,7 @@ class TestTable:
 
         # recompute with propagation and predicate, via a Query
         params.update({'incr': 0})
-        status = t.where(t.i < 10).recompute_columns(t.i1, cascade=True)
+        status = t.where(t.i < 10).recompute_columns(t.i1)
         assert status.num_rows == 10 + view_rows(10)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2'} | view_cols
         validate(0, 0, t_interval=(0, 10))
