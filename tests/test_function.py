@@ -2503,7 +2503,9 @@ class TestFunction:
 
     def test_tool_description_fallback(self) -> None:
         tools = pxt.tools(count_items, documented_tool, pxt.tool(count_items, name='renamed'))
-        assert [t['description'] for t in tools.model_dump()] == ['count_items', 'Echo x.', 'renamed']
+        serialized = tools.model_dump()
+        assert isinstance(serialized, list)
+        assert [t['description'] for t in serialized] == ['count_items', 'Echo x.', 'renamed']
 
     def test_tool_errors(self) -> None:
         # pxt.tool(), pxt.tools() and direct pxt.Tool() construction all get the same checks
