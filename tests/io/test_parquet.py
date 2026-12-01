@@ -578,6 +578,25 @@ class TestParquet:
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
 
+    def test_export_float_precision(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        skip_test_if_not_installed('pyarrow')
+        import pyarrow as pa
+        from pyarrow import parquet
+
+        t = pxt.create_table(p('test_float'), {'idx': pxt.Int | None, 'f': pxt.Float | None})
+        values = [1.0000000001, 16777217.0, 1e300, -1e-300, 0.1, None]
+        validate_update_status(t.insert([{'idx': i, 'f': v} for i, v in enumerate(values)]), expected_rows=len(values))
+
+        export_path = tmp_path / 'export.pq'
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        pq_tab = parquet.read_table(str(export_path))
+        assert pq_tab.schema.field('f').type == pa.float64()
+        assert pq_tab.column('f').to_pylist() == values
+
+        imported = pxt.io.import_parquet(p('test_float_rt'), parquet_path=str(export_path))
+        assert imported.order_by(imported.idx).select(imported.f).collect()['f'] == values
+
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('test_array1'), {'idx': pxt.Int | None, 'a1': pxt.Array[(None, None), np.int64] | None})
