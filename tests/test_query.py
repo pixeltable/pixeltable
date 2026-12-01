@@ -1383,6 +1383,25 @@ class TestQuery:
             _ = t.select(t.annotations[0]).to_coco_dataset()
         assert 'missing key "image"' in str(exc_info.value).lower()
 
+    @pytest.mark.db_roots('local', reason='exports datasets to the local filesystem')
+    def test_export_null_image(self, uses_db: None) -> None:
+        """The null-image error names the column or expression that produced the image."""
+        t = pxt.create_table('images', {'i': pxt.Int, 'image': pxt.Image | None, 'annotations': pxt.Json})
+        annotations = [{'bbox': [0, 0, 10, 10], 'category': 'cat'}]
+        t.insert(
+            [
+                {'i': 0, 'image': get_image_files()[0], 'annotations': annotations},
+                {'i': 1, 'image': None, 'annotations': annotations},
+            ]
+        )
+
+        for image, image_str in ((t.image, 'image'), (t.image.rotate(90), 'image.rotate(90)')):
+            match = re.escape(f'Cannot export a null image from {image_str!r}')
+            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
+                t.select(image).to_pytorch_dataset()
+            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
+                t.select({'image': image, 'annotations': t.annotations}).to_coco_dataset()
+
     def test_distinct(self, db_root: DatabaseRoot, reload_tester: ReloadTester, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         schema: dict[str, Any] = {
