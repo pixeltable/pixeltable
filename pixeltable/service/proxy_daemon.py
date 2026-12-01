@@ -217,19 +217,17 @@ def reinitialize(db: str) -> None:
     response.raise_for_status()
 
 
-def delete(db: str) -> bool:
+def delete(db: str) -> None:
     """Stop the daemon, drop its database, and remove its home directory.
 
-    Returns False if there is no local proxy for db: without its home directory, a database of that name in the
-    shared postmaster belongs to something else and is left alone.
+    Does nothing if the home directory doesn't exist: a database of that name in the shared postmaster belongs to
+    something else.
     """
     home = proxy_home(db)
     if home.exists():
         stop(db)
         _drop_database(db)
         shutil.rmtree(home)
-        return True
-    return False
 
 
 def _reinitialize() -> None:
