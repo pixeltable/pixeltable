@@ -51,6 +51,7 @@ def headline(*, title_upper: str) -> Headline:
   `ingest = FastAPIRouter()`.
 - `prefix=` is prepended to every path of the router, including the media and job paths.
 - An insert, update, delete or compute route is a POST with one JSON field per input.
+- Insert, update and delete routes need a table, not a view or a snapshot; a compute route also accepts a view.
 - The body may leave out a nullable input.
 - With `uploadfile_inputs`, the body is multipart form data: one file per listed media column and one form field per
   other input.
@@ -66,9 +67,11 @@ def headline(*, title_upper: str) -> Headline:
   or `null` when a view's filter drops the row.
 - The decorators `insert_route()`, `update_route()` and `compute_route()` pass each output column to the function as a
   keyword-only argument; a media column arrives as a URL `str`.
+- Each parameter's annotation must accept its column's values: `str | None` for a nullable `String` or media column.
 - A decorated route sends the function's pydantic model as the response.
 - A route path cannot contain a `{parameter}`.
 - The path `/_pxt` is reserved.
+- Without `outputs`, an insert, update or compute route returns every column.
 - `add_insert_route()`, `add_update_route()` and `add_compute_route()` refuse Array and Binary columns in `outputs`.
 
 ## Query routes
@@ -123,6 +126,7 @@ ingest.add_query_route(path='/find', query=find_doc)
 - On a Pixeltable error, a route returns the HTTP status of the error code and
   `{"detail": {"error_code": ..., "message": ..., "retryable": ...}}`.
 - When the error has a retry delay, the response also has `retry_after` and a `Retry-After` header.
+- When a guide explains the error, `detail` also has `guide`, the topic of `pxt guide TOPIC`.
 - On a duplicate primary key, a route returns 422 `CONSTRAINT_VIOLATION`.
 - When a computed column's expression raises an exception, the route returns 400 and stores nothing; `message`
   contains the exception.

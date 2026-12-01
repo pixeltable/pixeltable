@@ -61,7 +61,9 @@ def normalize_schema_names(
     untyped_cols = [in_name for in_name, column_type in in_schema.items() if column_type is None]
     if len(untyped_cols) > 0:
         raise excs.RequestError(
-            excs.ErrorCode.INVALID_TYPE, f'Could not infer pixeltable type for column(s): {", ".join(untyped_cols)}'
+            excs.ErrorCode.INVALID_TYPE,
+            f'Could not infer pixeltable type for column(s): {", ".join(untyped_cols)}. Set their types in '
+            f'`schema_overrides`, such as `schema_overrides={{{untyped_cols[0]!r}: pxt.String}}`.',
         )
 
     # Report any columns in `schema_overrides` that are not in the source

@@ -12,6 +12,7 @@ from .literal import Literal
 from .operators import ArithmeticOperator
 from .row_builder import RowBuilder
 from .sql_element_cache import SqlElementCache
+from .string_op import concat_hint
 
 
 class ArithmeticExpr(Expr):
@@ -49,18 +50,38 @@ class ArithmeticExpr(Expr):
                 f'{self!s}: - is not defined for two Timestamps; `end.seconds_since(start)` returns their difference '
                 'in seconds',
             )
-        if not op1.col_type.is_numeric_type() and not op1.col_type.is_json_type():
-            raise excs.RequestError(
-                excs.ErrorCode.TYPE_MISMATCH,
-                f'{self!s}: {operator} requires numeric types, but left operand has type `{op1.col_type}`',
-            )
-        if not op2.col_type.is_numeric_type() and not op2.col_type.is_json_type():
-            raise excs.RequestError(
-                excs.ErrorCode.TYPE_MISMATCH,
-                f'{self!s}: {operator} requires numeric types, but right operand has type `{op2.col_type}`',
-            )
+        for side, operand, other in (('left', op1, op2), ('right', op2, op1)):
+            if not operand.col_type.is_numeric_type() and not operand.col_type.is_json_type():
+                msg = f'{self!s}: {operator} requires numeric types, but {side} operand has type `{operand.col_type}`'
+                hint, guide = self._operand_hint(operand.col_type, other.col_type)
+                raise excs.RequestError(
+                    excs.ErrorCode.TYPE_MISMATCH, msg if hint == '' else f'{msg}. {hint}', guide=guide
+                )
 
         self._expr_id = self._create_id()
+
+    def _operand_hint(
+        self, operand_type: ts.ColumnType, other_type: ts.ColumnType
+    ) -> tuple[str, excs.GuideTopic | None]:
+        """Return the hint for an operand of operand_type that is not numeric, with the guide that explains it."""
+        if operand_type.is_string_type() and self.operator == ArithmeticOperator.ADD:
+            return concat_hint(other_type)
+        if operand_type.is_date_type() and other_type.is_date_type() and self.operator == ArithmeticOperator.SUB:
+            return '`d2.toordinal() - d1.toordinal()` returns the days between two Dates.', 'expressions'
+        is_add_or_sub = self.operator in (ArithmeticOperator.ADD, ArithmeticOperator.SUB)
+        if operand_type.is_timestamp_type() and is_add_or_sub:
+            return (
+                'Shift a Timestamp with a timedelta, as in `ts + timedelta(hours=1)`, or with `ts.add_seconds(n)`.',
+                'expressions',
+            )
+        if operand_type.is_date_type() and is_add_or_sub:
+            return (
+                'Shift a Date with a timedelta of whole days, as in `d + timedelta(days=1)`, or with `d.add_days(n)`.',
+                'expressions',
+            )
+        if operand_type.is_bool_type():
+            return 'Cast a Bool to a number with `astype(pxt.Int)` first.', 'expressions'
+        return '', None
 
     @property
     def _op1(self) -> Expr:

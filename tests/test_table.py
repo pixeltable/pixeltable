@@ -1,8 +1,10 @@
 import datetime
 import enum
 import errno
+import functools
 import json
 import math
+import operator
 import os
 import platform
 import random
@@ -198,7 +200,7 @@ class TestTable:
             pxt.create_table(p('bad name'), {'c1': pxt.String | None})
         with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=r'Versioned path not allowed here: .*test:120'):
             pxt.create_table(p('test:120'), schema)
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table', guide='tables'):
             pxt.create_table(p('test'), schema)
         with pxt_raises(pxt.ErrorCode.DIRECTORY_NOT_FOUND, match='does not exist'):
             pxt.create_table(p('dir2/test2'), schema)
@@ -1741,7 +1743,11 @@ class TestTable:
         assert all(TestModel2(**out) == row for out, row in zip(output, rows2))
 
         # required fields left at None
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column 's' \(row 0\): expected non-None"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Error in column 's' \(row 0\): expected non-None",
+            guide='tables',
+        ):
             now = datetime.datetime.now()
             rows3 = [TestModel2(i=i, f=i * 1.0, b=i % 2 == 0, t=now) for i in range(100)]
             _ = t.compute(rows3)
@@ -2442,8 +2448,11 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str'):
             t.insert(json_col_2={'a': 'apples', 'b': 'elephant'})  # Wrong type of dict value
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'", guide='json'):
             t.insert(json_col_1={'a': 'apples'})  # Missing required field
+
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not a valid Pixeltable JSON object', guide='json'):
+            t.insert(json_col_1=datetime.datetime.now())  # Not a Json value
 
         # Dict schemas are closed on insert and update: keys the schema doesn't declare are rejected
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'"):
@@ -2888,13 +2897,18 @@ class TestTable:
         t = pxt.create_table(tbl_name, {'c1': pxt.String | None}, _is_data_versioned=is_data_versioned)
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Unsupported data source type'):
             t.insert(['1'])  # xtype: ignore[list-item]
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'pass `list\(result_set\)`'):
+            t.insert(t.collect())
 
         # bad null value
         pxt.drop_table(tbl_name, if_not_exists='ignore')
         t = pxt.create_table(tbl_name, {'c1': pxt.String}, _is_data_versioned=is_data_versioned)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc_info:
             t.insert(c1=None)
         assert 'expected non-None' in str(exc_info.value)
+        # a value of another type
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column c1: .*\nRow: \{'c1': 1\}$"):
+            t.insert(c1=1)
 
         # The insert source validation should happen before the (potentially expensive) plan is executed.
         bad_rows = [{'c1': f'row {i}'} for i in range(2500)]
@@ -3230,6 +3244,15 @@ class TestTable:
         # filter not expressible in SQL
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible'):
             img_t.update({'split': 'train'}, where=img_t.img.width > 100)
+
+        # with one primary key column, the suggested isin() selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.c2.isin(keys)`'), guide='tables'
+        ):
+            t.update({'c3': -1.0}, where=square(t.c2) > 9000)
+        keys = t.where(square(t.c2) > 9000).select(t.c2).collect()['c2']
+        t.update({'c3': -1.0}, where=t.c2.isin(keys))
+        assert t.where(t.c3 == -1.0).order_by(t.c2).select(t.c2).collect()['c2'] == [95, 96, 97, 98, 99]
 
     def test_batch_update_computed_pk(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
@@ -3645,10 +3668,36 @@ class TestTable:
 
         img_t = small_img_tbl
 
-        # filter not expressible in SQL
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as excinfo:
-            img_t.delete(where=img_t.img.width > 100)
-        assert 'not expressible' in str(excinfo.value)
+        # filter not expressible in SQL: without a primary key, the suggested computed column selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.wide == True`'), guide='tables'
+        ):
+            img_t.delete(where=img_t.img.width > 160)
+        widths = img_t.select(w=img_t.img.width).collect()['w']
+        img_t.add_computed_column(wide=img_t.img.width > 160)
+        img_t.delete(where=img_t.wide == True)
+        assert sorted(img_t.select(w=img_t.img.width).collect()['w']) == sorted(w for w in widths if w <= 160)
+
+        # with a composite primary key, the suggested condition per key selects the rows
+        t = pxt.create_table(
+            db_root.make_catalog_path('two_keys'),
+            {'sku': pxt.String, 'region': pxt.String, 'n': pxt.Int},
+            primary_key=['sku', 'region'],
+            _is_data_versioned=is_data_versioned,
+        )
+        # each sku is in two regions, so only the pairs identify the rows
+        t.insert({'sku': f's{n % 3}', 'region': 'east' if n < 3 else 'west', 'n': n} for n in range(6))
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=re.escape(
+                "build one `(t.sku == r['sku']) & (t.region == r['region'])` per row `r`, join them with `|`"
+            ),
+            guide='tables',
+        ):
+            t.delete(where=square(t.n) % 2 == 1)
+        keys = t.where(square(t.n) % 2 == 1).select(t.sku, t.region).collect()
+        t.delete(where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in keys]))
+        assert t.order_by(t.n).select(t.n).collect()['n'] == [0, 2, 4]
 
     def test_add_drop_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Add and drop columns on a populated table. Validates values, dependencies, and persistence."""
@@ -3758,7 +3807,7 @@ class TestTable:
         t = pxt.create_table(p('test'), {'c2': pxt.Float | None})
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c9' uses `sqrt\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c9' uses `sqrt\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c9=t.c2.apply(math.sqrt, col_type=pxt.Float))
         # apply() still works as a query expression
@@ -3856,7 +3905,7 @@ class TestTable:
         assert status.num_rows == 100
         assert status.num_excs == 0
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc:
             t.add_computed_column(add1=self.f2(self.f1(t.c2)))
         assert 'division by zero' in str(exc.value)
 
@@ -3872,6 +3921,13 @@ class TestTable:
         assert t.where(t.add1.errortype != None).count() == 10
         msgs = t.select(msg=t.add1.errormsg).collect()['msg']
         assert sum('division by zero' in msg for msg in msgs if msg is not None) == 10
+
+        # an error with its own guide keeps that guide
+        t = pxt.create_table(p('test_guided_exc'), {'scores': pxt.String}, _is_data_versioned=is_data_versioned)
+        t.insert([{'scores': '[1.0, null]'}])
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='this array contains a null', guide='json') as exc:
+            t.add_computed_column(best=pxtf.json.loads(t.scores).max())
+        assert str(exc.value).count('See: pxt guide') == 1
 
     def test_computed_col_error_keeps_its_fields(self, db_root: DatabaseRoot) -> None:
         t = pxt.create_table(db_root.make_catalog_path('test'), {'x': pxt.Int})

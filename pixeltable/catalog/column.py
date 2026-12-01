@@ -19,7 +19,14 @@ from pixeltable.type_system import sa_type_as_dict
 from pixeltable.types import ColumnSpec
 from pixeltable.utils.object_stores import ObjectOps, warn_if_pxtfs_destination
 
-from .globals import MediaValidation, fold_identifier, is_reserved_column_name, is_valid_identifier
+from .globals import (
+    AGGREGATE_IN_COLUMN_HINT,
+    COLUMN_SPEC_HINT,
+    MediaValidation,
+    fold_identifier,
+    is_reserved_column_name,
+    is_valid_identifier,
+)
 from .types import ColumnVersionMd, QColumnId
 
 if TYPE_CHECKING:
@@ -262,7 +269,9 @@ class Column:
             if comment == '':
                 comment = None
         else:
-            raise excs.RequestError(excs.ErrorCode.TYPE_MISMATCH, f'Invalid spec for column {name!r}: {type(spec)}')
+            raise excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH, f'Invalid spec for column {name!r}: {type(spec)}. {COLUMN_SPEC_HINT}'
+            )
 
         stores_cellmd = cls.should_store_cellmd(col_type=col_type, is_stored=stored, is_computed=value_expr is not None)
         column = cls(
@@ -508,21 +517,18 @@ class Column:
         self.value_expr_dict = self._value_expr.as_dict()
 
     def check_value_expr(self) -> None:
+        from .utils import check_no_cellmd_refs  # utils imports this module
+
         assert self._value_expr is not None
         self._value_expr.check_method_refs(f'Column {self.name!r}: ')
         self._value_expr.validate_storable(f'Computed column {self.name!r}')
-        for e in self._value_expr.subexprs(expr_class=exprs.ColumnPropertyRef, traverse_matches=False):
-            if e.is_cellmd_prop():
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Use of a reference to the {e.prop.name.lower()!r} property of another column '
-                    f'is not allowed in a computed column.',
-                )
+        check_no_cellmd_refs(self._value_expr)
         if self._value_expr.contains_(filter=lambda e: isinstance(e, exprs.FunctionCall) and e.is_std_agg_fn_call):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
                 f'Column {self.name!r}: aggregate functions are not supported in computed columns:\n'
-                f'{self.value_expr!s}',
+                f'{self.value_expr!s}\n{AGGREGATE_IN_COLUMN_HINT}',
+                guide='queries',
             )
         if not self.stored and self.is_computed and self.has_window_fn_call():
             raise excs.RequestError(
