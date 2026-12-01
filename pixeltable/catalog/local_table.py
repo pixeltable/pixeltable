@@ -1231,6 +1231,14 @@ class LocalTable(Table):
                             excs.ErrorCode.UNSUPPORTED_OPERATION,
                             f'Primary key column(s) {", ".join(repr(c) for c in missing_cols)} missing in {row_spec}',
                         )
+                if len(row_updates) > 0 and col_vals.keys() != row_updates[0].keys():
+                    expected_names = ', '.join(sorted(repr(col.name) for col in row_updates[0]))
+                    actual_names = ', '.join(sorted(repr(col.name) for col in col_vals))
+                    raise excs.RequestError(
+                        excs.ErrorCode.INVALID_ARGUMENT,
+                        f'batch_update(): all rows must specify the same columns; '
+                        f'row 0 specifies {expected_names}, but row {len(row_updates)} specifies {actual_names}',
+                    )
                 row_updates.append(col_vals)
 
             tv = self._tbl_version.get()

@@ -3087,6 +3087,36 @@ class TestTable:
         assert res[0].items() >= {'id': 1, 'val_upper': 'UPDATED', 'num_x2': 20.0}.items()
         assert res[1].items() >= {'id': 2, 'val_upper': 'CHANGED', 'num_x2': 40.0}.items()
 
+        # all rows must specify the same columns, for matched as well as unmatched rows
+        before = t.order_by(t.id).collect()
+        for rows, expected_msg in (
+            (
+                [{'id': 1, 'val': 'a'}, {'id': 2, 'val': 'b', 'num': 3.0}],
+                "row 0 specifies 'id', 'val', but row 1 specifies 'id', 'num', 'val'",
+            ),
+            (
+                [{'id': 2, 'val': 'b', 'num': 3.0}, {'id': 1, 'val': 'a'}],
+                "row 0 specifies 'id', 'num', 'val', but row 1 specifies 'id', 'val'",
+            ),
+            (
+                [{'id': 1, 'val': 'a'}, {'id': 2, 'val': 'b'}, {'id': 3, 'num': 3.0}],
+                "row 0 specifies 'id', 'val', but row 2 specifies 'id', 'num'",
+            ),
+        ):
+            for if_not_exists in ('error', 'insert'):
+                with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='all rows must specify the same columns') as e:
+                    t.batch_update(rows, if_not_exists=if_not_exists)  # type: ignore[arg-type]
+                assert expected_msg in str(e.value)
+        assert t.order_by(t.id).collect() == before
+
+        # the order of the keys doesn't matter
+        validate_update_status(
+            t.batch_update([{'id': 1, 'val': 'x', 'num': 5.0}, {'num': 6.0, 'id': 2, 'val': 'y'}]), expected_rows=2
+        )
+        res = t.order_by(t.id).collect()
+        assert res[0].items() >= {'id': 1, 'val': 'x', 'num': 5.0}.items()
+        assert res[1].items() >= {'id': 2, 'val': 'y', 'num': 6.0}.items()
+
     def test_update(
         self, test_tbl: pxt.Table, small_img_tbl: pxt.Table, db_root: DatabaseRoot, is_data_versioned: bool
     ) -> None:

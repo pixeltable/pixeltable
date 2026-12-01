@@ -82,6 +82,8 @@ docs.delete(where=docs.id == 3)
 - `update()` recomputes the computed columns that depend on the updated columns (`cascade=False` keeps their old
   values).
 - `batch_update()` matches rows by primary key.
+- Every row passed to one `batch_update()` call must specify the same columns; split rows with different columns
+  into separate calls.
 - `batch_update(if_not_exists='insert')` inserts the rows with unknown keys; `'ignore'` skips them.
 - Each row inserted by `batch_update()` needs every non-nullable input column; a missing one raises
   `Missing required column(s)`, and `batch_update()` applies none of the rows.

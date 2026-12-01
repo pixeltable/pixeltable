@@ -1179,7 +1179,7 @@ class Table(SchemaObject):
 
         Args:
             rows: an Iterable of dictionaries containing values for the updated columns plus values for the primary key
-                  columns.
+                  columns. All rows must specify the same columns.
             cascade: if True, also update all computed columns that transitively depend on the updated columns.
             if_not_exists: Specifies the behavior if a row to update does not exist:
 
