@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import dataclasses
 import hashlib
 import logging
+import re
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Iterator, Literal, Sequence
+from typing import Literal, Sequence
 
 from pixeltable import catalog, exceptions as excs, metadata
 from pixeltable.config import Config, DatabaseConfig
@@ -23,6 +23,7 @@ from pixeltable.service.management_protocol import (
     DbReceiptResponse,
     DefaultImage,
     DeleteDbRequest,
+    ExpectedGenerations,
     GetDbRequest,
     GetDbResponse,
     PrepareUpdateRequest,
@@ -39,9 +40,9 @@ from pixeltable.utils.project import (
     ProjectFingerprint,
     ProjectPart,
     check_hosted_pixeltable,
+    config_settings,
     declared_requirements,
     image_input_files,
-    normalized_name,
     package_project_archive,
     project_fingerprint,
     requirement_name,
@@ -73,27 +74,21 @@ def db_diff(db_uri: str) -> DbPlan:
 
 
 @dataclasses.dataclass(frozen=True)
-class Deployment:
-    """What a hosted database runs, as its report says."""
+class DbRelease:
+    """The project files and the image that a hosted database runs, as its report says."""
 
-    # the deployed project; None while the database holds no project files
+    # None while the database has no project files
     fingerprint: ProjectFingerprint | None
 
-    # None from a control plane that does not say, which runs a project only on an image built by `pxt db update`
+    # None from a control plane that does not report it, which runs a project only on an image built from the project
     image: ImageKind | None
 
+    # the contents of the shared default image; None from a control plane that does not report them
     default_image: DefaultImage | None
 
-    @property
-    def runtime(self) -> str | None:
-        """What the default image runs, printable; None if the control plane does not say."""
-        if self.default_image is None:
-            return None
-        return f'pixeltable {self.default_image.pixeltable_version}, Python {self.default_image.python_version}'
 
-
-def db_deployment(db_path: catalog.Path, *, desired: bool = False) -> Deployment | None:
-    """Return what a hosted database runs; None for a local one, or one that does not exist.
+def db_release(db_path: catalog.Path, *, desired: bool = False) -> DbRelease | None:
+    """Return what a hosted database runs; None for a local database, and for one that does not exist.
 
     desired: return what the current desired generation runs, which may still be in progress.
     """
@@ -104,33 +99,38 @@ def db_deployment(db_path: catalog.Path, *, desired: bool = False) -> Deployment
         return None
     current = None if report.current is None else report.current.resources
     target = report.target_resources if desired else None
-    fingerprint = None if current is None else current.fingerprint
-    if target is not None and target.fingerprint is not None:
-        fingerprint = target.fingerprint
-    image = (target or current or DatabaseResources()).image
-    return Deployment(fingerprint=fingerprint, image=image, default_image=report.default_image)
+    # a field that the desired generation leaves unset keeps the current generation's value
+    resources = [r for r in (target, current) if r is not None]
+    fingerprint = next((r.fingerprint for r in resources if r.fingerprint is not None), None)
+    image = next((r.image for r in resources if r.image is not None), None)
+    return DbRelease(fingerprint=fingerprint, image=image, default_image=report.default_image)
 
 
 def default_image_mismatches(project_root: Path, config: DatabaseConfig | None, image: DefaultImage) -> list[str]:
-    """What the project declares that the default image does not provide, one printable line each.
+    """Return what the project declares and the default image does not provide, one printable line each.
 
-    Packages are compared by name: the image's versions apply, whatever version a requirement asks for.
+    Packages are compared by name: the image's versions apply, whatever version a requirement asks for. The default
+    image gets no settings, so that every setting of the project counts.
     """
     mismatches: list[str] = []
     for file_name, entry in declared_requirements(project_root):
         name = requirement_name(entry)
         if name == 'pixeltable':
-            # the image runs its own pixeltable, which the plan names
+            # the image runs its own pixeltable
             continue
         if name is None:
             mismatches.append(f'{entry!r} in {file_name}')
         elif name not in image.packages:
             mismatches.append(f'{name} ({file_name})')
+    settings = config_settings(Config.get().create_project_config(config))
+    mismatches += [f'setting {name}' for name in sorted(settings)]
     if config is not None:
-        system_packages = {normalized_name(p) for p in image.system_packages}
+        system_packages = {p.lower() for p in image.system_packages}
         for spec in config.system_dependencies or []:
-            name = requirement_name(spec)
-            if name is None or name not in system_packages:
+            # a conda MatchSpec starts with an optional channel and ends with an optional version:
+            # 'conda-forge::ffmpeg>=6' installs the package 'ffmpeg'
+            name = re.split(r'[\s=<>!~\[]', spec.split('::')[-1], maxsplit=1)[0].lower()
+            if name not in system_packages:
                 mismatches.append(f'system dependency {spec!r}')
         if config.python_version is not None and config.python_version != image.python_version:
             mismatches.append(f'python_version {config.python_version} (the image runs {image.python_version})')
@@ -140,9 +140,9 @@ def default_image_mismatches(project_root: Path, config: DatabaseConfig | None, 
 
 
 def default_image_target(config: DatabaseConfig | None) -> DatabaseTarget:
-    """The target that puts this project's files on a database that runs the default image.
+    """Return the target that puts this project's files on a database that runs the default image.
 
-    It names no size and carries no settings: only `pxt db update` sends those.
+    The target has no size and no settings: only `pxt db update` sends those.
     """
     return DatabaseTarget(
         fingerprint=project_fingerprint(_validated_project_root(), config, project_config={}), image='default'
@@ -150,7 +150,7 @@ def default_image_target(config: DatabaseConfig | None) -> DatabaseTarget:
 
 
 def upload_project(db_uri: str, *, wait: bool = True) -> list[GenerationReceipt]:
-    """Put this project's files on the database at db_uri, which runs the default image, keeping its size and settings.
+    """Put this project's files on the database at db_uri, which runs the default image, and keep its size.
 
     Returns the receipts of the database generation that runs them.
     """
@@ -158,7 +158,8 @@ def upload_project(db_uri: str, *, wait: bool = True) -> list[GenerationReceipt]
     config = Config.get().get_database_config(db_path)
     target = default_image_target(config)
     prepared = _prepare(db_path, target, blob=None)
-    accepted, _ = _submit(db_path, config, target, expected_generation=prepared.generations.database or 0)
+    expected = ExpectedGenerations(database=prepared.generations.database or 0)
+    accepted, _ = submit_project(db_path, config, target, expected)
     return _settle(db_path, accepted, wait=wait)
 
 
@@ -175,8 +176,7 @@ def create_db_update_ops(target: DatabaseResources, current: DatabaseResources |
                 changes = target.fingerprint.changes(current.fingerprint, {ProjectPart.ARCHIVE})
                 ops.append(DbChangeOp.upload_archive(changes))
         elif current is None or current.fingerprint is None or current.image == 'default':
-            # nothing to diff against: the database is new, or still on the base or default image, which holds no
-            # image built from the project
+            # nothing to diff against: the database is new, or still runs the base or the default image
             # TODO: record the base image's fingerprint at provisioning and remove this branch
             ops += [DbChangeOp.build_image(), DbChangeOp.upload_archive()]
         else:
@@ -226,7 +226,7 @@ def db_update(
 
     if expected_generation is None:
         expected_generation = prepared.generations.database or 0
-    accepted, _ = _submit(db_path, config, target, expected_generation=expected_generation)
+    accepted, _ = submit_project(db_path, config, target, ExpectedGenerations(database=expected_generation))
     settled = _settle(db_path, accepted, wait=wait)
     status: OpStatus = 'applied' if wait else 'accepted'
     for op in plan.ops:
@@ -258,7 +258,8 @@ def db_build_image(db_uri: str, *, wait: bool = True) -> tuple[list[DbChangeOp],
         )
     desired = prepared.report.target_resources or prepared.report.current.resources
     target = target.model_copy(update={**desired.capacity().model_dump(), 'force_build_nonce': uuid.uuid4().hex})
-    accepted, uploaded = _submit(db_path, config, target, expected_generation=prepared.generations.database or 0)
+    expected = ExpectedGenerations(database=prepared.generations.database or 0)
+    accepted, uploaded = submit_project(db_path, config, target, expected)
     settled = _settle(db_path, accepted, wait=wait)
     image_op = DbChangeOp.build_image()
     image_op.status = 'applied' if wait else 'accepted'
@@ -334,28 +335,22 @@ def _plan(db_path: catalog.Path, target: DatabaseTarget) -> tuple[DbPlan, Prepar
     return plan, prepared
 
 
-def _prepare(
-    db_path: catalog.Path,
-    target: DatabaseTarget,
-    *,
-    blob: BlobRef | None,
-    service_mutations: Sequence[ServiceMutation] = (),
-) -> PrepareUpdateResponse:
-    request = PrepareUpdateRequest(
-        org=db_path.org,
-        db=_db_name(db_path),
-        database_target=target,
-        service_mutations=list(service_mutations),
-        blob=blob,
-    )
+def _prepare(db_path: catalog.Path, target: DatabaseTarget, *, blob: BlobRef | None) -> PrepareUpdateResponse:
+    request = PrepareUpdateRequest(org=db_path.org, db=_db_name(db_path), database_target=target, blob=blob)
     return PrepareUpdateResponse.model_validate(management_client.api_call(request))
 
 
-@contextlib.contextmanager
-def packaged_project(config: DatabaseConfig | None, target: DatabaseTarget) -> Iterator[tuple[Path, BlobRef]]:
-    """Package the project whose files target's fingerprint describes, and remove the archive afterwards.
+def submit_project(
+    db_path: catalog.Path,
+    config: DatabaseConfig | None,
+    target: DatabaseTarget,
+    expected_generations: ExpectedGenerations,
+    service_mutations: Sequence[ServiceMutation] = (),
+) -> tuple[list[GenerationReceipt], bool]:
+    """Package the project, upload it unless the control plane has it, and submit target and service_mutations
+    against expected_generations, read before the project was packaged.
 
-    Yields the archive's path and its blob reference. Raises if the project changed since it was fingerprinted.
+    Returns the resulting receipts, and whether the archive was uploaded.
     """
     if target.fingerprint is None:
         raise excs.InternalError(excs.ErrorCode.INTERNAL_ERROR, 'a project was submitted without a fingerprint')
@@ -377,47 +372,28 @@ def packaged_project(config: DatabaseConfig | None, target: DatabaseTarget) -> I
                 f'the project changed while it was being packaged ({"; ".join(sorted(changed))}); '
                 'run the command again',
             )
-        yield archive.path, _blob_ref(archive.path)
-    finally:
-        archive.path.unlink(missing_ok=True)
-
-
-def upload_archive(prepared: PrepareUpdateResponse, path: Path, blob: BlobRef) -> bool:
-    """Upload the archive at path where prepared says, unless the control plane holds it already.
-
-    Returns whether it was uploaded.
-    """
-    if prepared.upload is None:
-        return False
-    _put_blob(prepared.upload, path, blob)
-    return True
-
-
-def _submit(
-    db_path: catalog.Path, config: DatabaseConfig | None, target: DatabaseTarget, *, expected_generation: int
-) -> tuple[list[GenerationReceipt], bool]:
-    """Package the project, upload it unless the control plane holds it, and submit target against
-    expected_generation, read before the project was packaged.
-
-    Returns the resulting receipts, and whether the archive was uploaded.
-    """
-    with packaged_project(config, target) as (path, blob):
+        blob = _blob_ref(archive.path)
         prepared = _prepare(db_path, target, blob=blob)
-        uploaded = upload_archive(prepared, path, blob)
+        if prepared.upload is not None:
+            _put_blob(prepared.upload, archive.path, blob)
         request = SubmitUpdateRequest(
             org=db_path.org,
             db=_db_name(db_path),
             database_target=target,
+            service_mutations=list(service_mutations),
             blob=blob,
-            expected_generations=prepared.generations.model_copy(update={'database': expected_generation}),
+            expected_generations=expected_generations,
         )
         accepted = receipts.submit(db_path, request)
-        if len(accepted) != 1:
+        database_receipts = [r for r in accepted if r.kind == 'database']
+        if len(database_receipts) != 1:
             raise excs.InternalError(
                 excs.ErrorCode.INTERNAL_ERROR,
-                f'{db_path.uri_str} accepted a database update as {len(accepted)} receipts rather than one',
+                f'{db_path.uri_str} accepted a database update as {len(database_receipts)} receipts rather than one',
             )
-        return accepted, uploaded
+        return accepted, prepared.upload is not None
+    finally:
+        archive.path.unlink(missing_ok=True)
 
 
 def _blob_ref(path: Path) -> BlobRef:
@@ -473,6 +449,7 @@ def _db_target(config: DatabaseConfig) -> DatabaseTarget:
             _validated_project_root(), config, project_config=Config.get().create_project_config(config)
         ),
         pxt_md_version=metadata.VERSION,
+        image='project',
         **config.capacity().model_dump(),
     )
 

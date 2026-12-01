@@ -19,9 +19,11 @@ import pytest
 import pixeltable as pxt
 from pixeltable.config import Config, DatabaseConfig
 from pixeltable.service import management_client, receipts
+from pixeltable.service.db import DbRelease
 from pixeltable.service.management_protocol import (
     BlobUpload,
     DatabaseReport,
+    DefaultImage,
     ExpectedGenerations,
     GetReceiptsRequest,
     GetReceiptsResponse,
@@ -101,6 +103,8 @@ from .hosted import (
 __all__ = ['current_db', 'project']  # fixtures TestCloudService reaches, directly or through another
 
 _REQUEST_TIMEOUT = 30.0
+
+_DEFAULT_IMAGE = DefaultImage(pixeltable_version='0.7.24', python_version='3.12')
 
 
 @pytest.fixture(scope='module')
@@ -1785,6 +1789,7 @@ class TestServiceUpdateRunning:
         database_fingerprint: ProjectFingerprint | None = None,
         declared: ServiceResources | None = None,
         app_fields: dict[str, Any] | None = None,
+        running: bool = True,
         **record_fields: Any,
     ) -> ServiceDiff:
         """The diff of a hosted instance of 'ingest' that serves app_file's definition and project, as recorded.
@@ -1792,6 +1797,7 @@ class TestServiceUpdateRunning:
         database_fingerprint: the database's desired project; by default the local one.
         declared: the database entry's resources for 'ingest'.
         app_fields: _AppInfo fields to override.
+        running: False for a service that the database does not run yet.
         """
         record = ServiceInstanceRecord(
             service_name='ingest',
@@ -1810,14 +1816,19 @@ class TestServiceUpdateRunning:
             service_resources=services or {},
             model_mismatch_reason=None,
             db_uri='pxt://acme:main',
-            target_db_fingerprint=fingerprint if database_fingerprint is None else database_fingerprint,
+            target_db_release=DbRelease(
+                fingerprint=fingerprint if database_fingerprint is None else database_fingerprint,
+                image=None,
+                default_image=None,
+            ),
             local_fingerprint=fingerprint,
+            default_image_mismatches=(),
         )
         app_info = dataclasses.replace(app_info, **(app_fields or {}))
         return serving_service._service_diff(
             'ingest',
             app_info.services['ingest'],
-            ServiceInstance(record, Mock(spec=ServiceManagerProxy)),
+            ServiceInstance(record, Mock(spec=ServiceManagerProxy)) if running else None,
             app_info,
             PxtPath('pxt://acme:main'),
             otel=False,
@@ -1920,7 +1931,7 @@ class TestServiceUpdateRunning:
         self, app_file: str, database_files: dict[str, str] | None, ops: list[tuple], resolution: Resolution
     ) -> None:
         """A database on the default image gets the project's files from the update itself, and only the files count:
-        its settings and its image stay until `pxt db update`."""
+        its image stays until `pxt db update`."""
         local = ProjectFingerprint(files={}, python_version='3.11', system_dependencies=[], pixeltable_version='test')
         database = (
             None
@@ -1931,10 +1942,11 @@ class TestServiceUpdateRunning:
         diff = self._hosted_diff(
             app_file,
             app_fields={
-                'target_db_fingerprint': database,
-                'local_fingerprint': local.model_copy(update={'config': {'openai': {'base_url': 'x'}}}),
-                'target_db_image': 'default',
-                'default_image_runtime': 'pixeltable 0.7.24, Python 3.12',
+                'target_db_release': DbRelease(fingerprint=database, image='default', default_image=_DEFAULT_IMAGE),
+                # the local config has the database entry, which is not a setting
+                'local_fingerprint': local.model_copy(
+                    update={'config': {'pixeltable': {'database': [{'name': 'pxt://acme:main'}]}}}
+                ),
             },
             fingerprint=database,
         )
@@ -1948,8 +1960,7 @@ class TestServiceUpdateRunning:
         diff = self._hosted_diff(
             app_file,
             app_fields={
-                'target_db_fingerprint': None,
-                'target_db_image': 'default',
+                'target_db_release': DbRelease(fingerprint=None, image='default', default_image=_DEFAULT_IMAGE),
                 'default_image_mismatches': ('torch (requirements.txt)',),
             },
         )
@@ -1958,6 +1969,21 @@ class TestServiceUpdateRunning:
             'blocked',
             {'missing': 'torch (requirements.txt)', 'command': 'pxt db update pxt://acme:main'},
         )
+        assert diff.resolution == 'blocked'
+
+    def test_hosted_default_image_keep_release(self, app_file: str) -> None:
+        """--keep-release uploads no project files, so a new service on a database that lacks them is blocked."""
+        diff = self._hosted_diff(
+            app_file,
+            keep_release=True,
+            running=False,
+            app_fields={
+                'target_db_release': DbRelease(fingerprint=None, image='default', default_image=_DEFAULT_IMAGE)
+            },
+        )
+        [op] = [op for op in diff.ops if op.target == 'project']
+        assert (op.name, op.severity) == ('upload', 'blocked')
+        assert 'update without --keep-release' in op.description
         assert diff.resolution == 'blocked'
 
     def test_hosted_keep_release_no_wait(self, monkeypatch: pytest.MonkeyPatch, app_file: str) -> None:
@@ -2205,12 +2231,14 @@ class TestServiceUpdateHostedSet:
         monkeypatch.setattr('urllib.request.urlopen', put)
         serving_service.service_update(app_file, PxtPath('pxt://acme:main'))
 
-        prepared, submitted, awaited = control_plane.sent
-        assert isinstance(prepared, PrepareUpdateRequest) and isinstance(submitted, SubmitUpdateRequest)
+        # the first prepare reads the services, the second gets the archive's upload url
+        prepared, prepared_upload, submitted, awaited = control_plane.sent
+        assert isinstance(prepared, PrepareUpdateRequest) and isinstance(prepared_upload, PrepareUpdateRequest)
+        assert isinstance(submitted, SubmitUpdateRequest)
         target = submitted.database_target
         assert target is not None and target.image == 'default' and target.cpu is None
         assert target.fingerprint is not None and target.fingerprint.config == {}
-        assert prepared.database_target == target and prepared.blob == submitted.blob
+        assert prepared.database_target == target and prepared_upload.blob == submitted.blob
         assert len(control_plane.uploads) == 1
         assert {m.service_name: m.pin for m in submitted.service_mutations} == {
             'extra': 'submission',

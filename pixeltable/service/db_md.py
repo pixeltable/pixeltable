@@ -13,9 +13,8 @@ from pixeltable.service.resources import DatabaseCapacity
 from pixeltable.utils.project import ProjectFingerprint
 from pixeltable_cli.types import DbState
 
-# what a hosted database's pods run: 'default', the shared default image, which holds no project packages and gets the
-# project's files alone from `pxt schema update` and `pxt service update`; 'project', an image `pxt db update` built
-# from the project
+# the image that a hosted database's pods run: 'default' for the shared default image, which has no project packages,
+# and 'project' for an image built from the project
 ImageKind = Literal['default', 'project']
 
 
@@ -32,9 +31,9 @@ class DatabaseResources(DatabaseCapacity):
     )
     image: ImageKind | None = Field(
         default=None,
-        description="'default' when the pods run the shared default image, which only `pxt db update` replaces with "
-        "one built from the project; 'project' once they run that one; null from a control plane that does not say. "
-        "A submission sets 'default' to send the project's files alone, and leaves it null to build an image",
+        description="the image that the pods run: 'default' for the shared default image, and 'project' for an image "
+        "built from the project; null from a control plane that does not report it. A submission sets 'default' to "
+        "send the project's files alone, and 'project' to build an image from the project",
     )
     default_bucket: str | None = None
 

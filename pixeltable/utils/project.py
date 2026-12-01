@@ -402,8 +402,11 @@ def package_project_archive(
 # what pip installs from a file rather than an index, named without a directory
 _ARCHIVE_SUFFIXES = ('.whl', '.zip', '.tar.gz', '.tar.bz2', '.tar.xz', '.tgz')
 
+# a PEP 508 distribution name
+_DISTRIBUTION_NAME = r'[A-Za-z0-9][A-Za-z0-9._-]*'
+
 # a PEP 508 name, optionally with extras: the text before a direct reference's '@'
-_REQUIREMENT_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?$')
+_REQUIREMENT_NAME = re.compile(rf'{_DISTRIBUTION_NAME}(\[[^\]]*\])?$')
 
 
 def _direct_reference(requirement: str) -> str | None:
@@ -425,32 +428,35 @@ def _local_index_locations(parsed: dict[str, Any]) -> list[str]:
 
 
 def _requirement_lines(text: str) -> list[str]:
-    lines: list[str] = []
+    """Return the entries of a requirements file as pip reads them: continued lines joined, comments removed and
+    blank lines dropped."""
+    joined: list[str] = []
     pending = ''
     for raw in text.splitlines():
         stripped = raw.rstrip()
         if stripped.endswith('\\'):
             pending += stripped[:-1]
             continue
-        lines.append(pending + stripped)
+        joined.append(pending + stripped)
         pending = ''
     if pending != '':
-        lines.append(pending)
-    return lines
+        joined.append(pending)
+    # a comment starts the line or follows whitespace, so that the '#' of a url fragment stays part of the url
+    entries = [re.sub(r'(^|\s)#.*$', '', line).strip() for line in joined]
+    return [entry for entry in entries if entry != '']
 
 
 def declared_requirements(project_dir: Path) -> list[tuple[str, str]]:
-    """What the project declares for its runtime: each entry of requirements.txt and of pyproject.toml's
-    [project].dependencies, as (file name, entry), with comments removed. An option line of requirements.txt counts as
-    an entry."""
+    """Return the entries of requirements.txt and of [project].dependencies in pyproject.toml, as (file name, entry).
+
+    An option line of requirements.txt counts as an entry.
+    """
     declared: list[tuple[str, str]] = []
     requirements = project_dir / 'requirements.txt'
     if requirements.is_file():
-        for line in _requirement_lines(requirements.read_text(encoding='utf-8')):
-            # a comment starts the line or follows whitespace; a '#' inside a url is part of it
-            entry = re.sub(r'(^|\s)#.*$', '', line).strip()
-            if entry != '':
-                declared.append((requirements.name, entry))
+        declared += [
+            (requirements.name, entry) for entry in _requirement_lines(requirements.read_text(encoding='utf-8'))
+        ]
     pyproject = project_dir / PYPROJECT_FILE
     if pyproject.is_file():
         try:
@@ -465,18 +471,20 @@ def declared_requirements(project_dir: Path) -> list[tuple[str, str]]:
 
 
 def requirement_name(entry: str) -> str | None:
-    """The normalized distribution name a requirement entry installs from an index, or None if it installs from a
-    location (a url or a path) or is an option."""
+    """Return the normalized name of the distribution that entry installs from an index.
+
+    Returns None if entry installs from a location (a url or a path) or is an option.
+    """
     if entry.startswith('-') or _direct_reference(entry) is not None:
         return None
-    match = re.match(r'[A-Za-z0-9][A-Za-z0-9._-]*', entry)
+    match = re.match(_DISTRIBUTION_NAME, entry)
     if match is None:
         return None
-    return normalized_name(match.group(0))
+    return _normalized_name(match.group(0))
 
 
-def normalized_name(name: str) -> str:
-    """A distribution name as PEP 503 compares it."""
+def _normalized_name(name: str) -> str:
+    """Return name in its PEP 503 normalized form."""
     return re.sub(r'[-_.]+', '-', name).lower()
 
 
@@ -499,10 +507,7 @@ def _find_links_target(line: str) -> str | None:
 def _local_requirement_files(project_dir: Path, requirements: Path) -> list[Path]:
     """The files requirements.txt installs from a path in the project, rather than from an index or a url."""
     files: list[Path] = []
-    for raw in _requirement_lines(requirements.read_text(encoding='utf-8')):
-        line = raw.split('#', 1)[0].strip()
-        if line == '':
-            continue
+    for line in _requirement_lines(requirements.read_text(encoding='utf-8')):
         if line.startswith(('-r', '--requirement', '-c', '--constraint')):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_CONFIGURATION,
@@ -526,13 +531,13 @@ def _local_requirement_files(project_dir: Path, requirements: Path) -> list[Path
         if line.startswith('-'):
             continue
         # an environment marker decides whether pip installs the line
-        line = line.split(';', 1)[0].strip()
-        if line == '':
+        requirement = line.split(';', 1)[0].strip()
+        if requirement == '':
             continue
 
-        target = _direct_reference(line)
+        target = _direct_reference(requirement)
         if target is None:
-            target = line
+            target = requirement
             # pip reads a bare name as a package, not a path, unless it carries an archive suffix
             if '/' not in target and not target.startswith('.') and not target.endswith(_ARCHIVE_SUFFIXES):
                 continue
@@ -864,7 +869,7 @@ class ProjectFingerprint(pydantic.BaseModel):
             if self.uv_options != other.uv_options:
                 lines.append('uv_options changed')
         if ProjectPart.CONFIG in parts:
-            now, was = _settings(self.config), _settings(other.config)
+            now, was = config_settings(self.config), config_settings(other.config)
             lines += [f'{name} changed' for name in _changed_keys(now, was)]
         return lines
 
@@ -910,7 +915,7 @@ def _changed_keys(now: dict[str, Any], was: dict[str, Any]) -> list[str]:
     return sorted({name for name in set(now) | set(was) if now.get(name) != was.get(name)})
 
 
-def _settings(config: ConfigSections) -> dict[str, Any]:
+def config_settings(config: ConfigSections) -> dict[str, Any]:
     """Return the settings in config as a dict of setting name -> value.
 
     A setting name is '<section>.<key>' for a section's setting, 'var <name>' for a var of the database entry, and

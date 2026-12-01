@@ -3,7 +3,7 @@ from __future__ import annotations
 import pixeltable as pxt
 from pixeltable import catalog, exceptions as excs
 from pixeltable.config import Config
-from pixeltable.service.db import db_deployment, default_image_mismatches, upload_project
+from pixeltable.service.db import db_release, default_image_mismatches, upload_project
 from pixeltable.utils.app_module import (
     check_report,
     check_udf_references,
@@ -148,16 +148,18 @@ def _model_diffs(bases: list[TableModelMeta], catalog_dir: PxtPath) -> list[Tabl
 
 
 def _project_ops(catalog_dir: PxtPath, bases: list[TableModelMeta]) -> list[SchemaChangeOp]:
-    """Return the operation that brings a hosted target's project up to date, if it lacks a udf source file or holds
+    """Return the operation that brings a hosted target's project up to date, if it lacks a udf source file or has
     an older copy: an upload, for a target that runs the default image, or else a blocked operation."""
     db_path = catalog.Path.parse(catalog_dir, allow_empty_path=True)
-    deployment = db_deployment(db_path)
-    on_default = deployment is not None and deployment.image == 'default'
-    if deployment is None or (deployment.fingerprint is None and not on_default):
-        # the target reads the udfs from the files on disk, or runs the base image of a control plane that does not
-        # run projects on it
+    release = db_release(db_path)
+    if release is None:
+        # the target reads the udfs from the files on disk
         return []
-    deployed = deployment.fingerprint.files if deployment.fingerprint is not None else {}
+    on_default = release.image == 'default'
+    if release.fingerprint is None and not on_default:
+        # the database runs the base image of a control plane that does not report the image
+        return []
+    deployed = release.fingerprint.files if release.fingerprint is not None else {}
     project_root = Config.get().project_root
     assert project_root is not None
     config = Config.get().get_database_config(db_path)
@@ -173,12 +175,12 @@ def _project_ops(catalog_dir: PxtPath, bases: list[TableModelMeta]) -> list[Sche
     command = f'pxt db update {db_path.uri_str}'
     if not on_default:
         return [SchemaChangeOp.needs_db_update(stale, command)]
-    assert deployment is not None
-    if deployment.default_image is not None:
-        mismatches = default_image_mismatches(project_root, config, deployment.default_image)
-        if len(mismatches) > 0:
-            return [SchemaChangeOp.needs_project_image(mismatches, command)]
-    return [SchemaChangeOp.upload_project(stale, deployment.runtime)]
+    if release.default_image is None:
+        return [SchemaChangeOp.upload_project(stale, None)]
+    mismatches = default_image_mismatches(project_root, config, release.default_image)
+    if len(mismatches) > 0:
+        return [SchemaChangeOp.needs_project_image(mismatches, command)]
+    return [SchemaChangeOp.upload_project(stale, release.default_image.versions)]
 
 
 def _schema_plan(diffs: list[TableDiff], app_file: str, catalog_dir: PxtPath, ops: list[SchemaChangeOp]) -> SchemaPlan:

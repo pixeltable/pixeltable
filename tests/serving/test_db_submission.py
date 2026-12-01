@@ -23,11 +23,12 @@ from pixeltable.catalog.model import schema as schema_module
 from pixeltable.config import Config, DatabaseConfig
 from pixeltable.service import management_client, receipts
 from pixeltable.service.db import (
-    Deployment,
+    DbRelease,
     create_db_update_ops,
     db_build_image,
     db_change_lifecycle,
     db_diff,
+    db_release,
     db_retry,
     db_update,
     default_image_mismatches,
@@ -416,7 +417,7 @@ class TestDefaultImage:
         assert (op.target, op.details) == ('archive', {'changes': 'app.py changed'})
 
         # `pxt db update` on the default image builds the project's image, whatever the files
-        project_target = DatabaseResources(fingerprint=fingerprint)
+        project_target = DatabaseResources(fingerprint=fingerprint, image='project')
         assert [op.target for op in create_db_update_ops(project_target, current)] == ['image', 'archive']
 
     def test_mismatches(self, project: Path) -> None:
@@ -429,20 +430,31 @@ class TestDefaultImage:
         (project / 'pyproject.toml').write_text(
             '[project]\nname = "app"\ndependencies = ["boto3", "spacy>=3"]\n', encoding='utf-8'
         )
+        (project / 'pixeltable.toml').write_text(
+            f'[openai]\nbase_url = "https://example.com"\n\n[[pixeltable.database]]\nname = "{_DB_URI}"\n',
+            encoding='utf-8',
+        )
+        Config.init(reinit=True, project_root=project)
         config = DatabaseConfig(
-            name=_DB_URI, system_dependencies=['ffmpeg>=6', 'poppler'], python_version='3.11', uv_options='--x'
+            name=_DB_URI,
+            system_dependencies=['ffmpeg>=6', 'conda-forge::ffmpeg', 'poppler'],
+            python_version='3.11',
+            uv_options='--x',
         )
         assert default_image_mismatches(project, config, self._IMAGE) == [
             'torch (requirements.txt)',
             "'--extra-index-url https://example.com/simple' in requirements.txt",
             "'local-lib @ file:///tmp/local-lib' in requirements.txt",
             'spacy (pyproject.toml)',
+            'setting openai.base_url',
             "system dependency 'poppler'",
             'python_version 3.11 (the image runs 3.12)',
             'uv_options',
         ]
         (project / 'requirements.txt').write_text('openai\n', encoding='utf-8')
         (project / 'pyproject.toml').unlink()
+        (project / 'pixeltable.toml').write_text(f'[[pixeltable.database]]\nname = "{_DB_URI}"\n', encoding='utf-8')
+        Config.init(reinit=True, project_root=project)
         assert default_image_mismatches(project, None, self._IMAGE) == []
 
     @pytest.mark.parametrize(
@@ -466,13 +478,15 @@ class TestDefaultImage:
     ) -> None:
         """`pxt schema update` uploads the udf sources a database on the default image lacks, and is blocked by them
         on an image built from the project."""
+        # schema_diff() reads the tables of the hosted catalog, which this test cannot reach, so the release and the
+        # udf sources are set directly
         (project / 'udfs.py').write_text('def f(): ...\n', encoding='utf-8')
         (project / 'requirements.txt').write_text('openai\n', encoding='utf-8')
         local = schema_module.project_fingerprint(project, None)
         files = local.files if database_files == 'local' else database_files
         fingerprint = None if files is None else local.model_copy(update={'files': files})
-        deployment = Deployment(fingerprint=fingerprint, image=image, default_image=self._IMAGE)
-        monkeypatch.setattr(schema_module, 'db_deployment', lambda db_path: deployment)
+        release = DbRelease(fingerprint=fingerprint, image=image, default_image=self._IMAGE)
+        monkeypatch.setattr(schema_module, 'db_release', lambda db_path: release)
         monkeypatch.setattr(schema_module, 'udf_source_files', lambda bases: {'udfs.py'})
 
         ops = schema_module._project_ops(CliPath(_DB_URI), [])
@@ -491,13 +505,61 @@ class TestDefaultImage:
     def test_schema_ops_lacking_a_package(self, project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (project / 'udfs.py').write_text('import torch\n', encoding='utf-8')
         (project / 'requirements.txt').write_text('torch\n', encoding='utf-8')
-        deployment = Deployment(fingerprint=None, image='default', default_image=self._IMAGE)
-        monkeypatch.setattr(schema_module, 'db_deployment', lambda db_path: deployment)
+        release = DbRelease(fingerprint=None, image='default', default_image=self._IMAGE)
+        monkeypatch.setattr(schema_module, 'db_release', lambda db_path: release)
         monkeypatch.setattr(schema_module, 'udf_source_files', lambda bases: {'udfs.py'})
         [op] = schema_module._project_ops(CliPath(_DB_URI), [])
         assert op.severity == 'blocked'
         assert 'torch (requirements.txt)' in op.description
-        assert op.details.command == f'pxt db update {_DB_URI}'
+        assert (op.details.command, op.details.missing) == (f'pxt db update {_DB_URI}', 'torch (requirements.txt)')
+
+    @pytest.mark.db_roots('local', reason='the hosted catalog is faked by the local one')
+    def test_schema_update(self, uses_db: None, project_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`pxt schema update` uploads the udf sources before it creates the columns that call them."""
+        # the local catalog stands in for the hosted one, which this test cannot reach
+        (project_env / 'udfs.py').write_text('def f(): ...\n', encoding='utf-8')
+        schema_file = project_env / 'schema.py'
+        schema_file.write_text(
+            'import pixeltable as pxt\n\nTableModel = pxt.model_base()\n\n\n'
+            "class Docs(TableModel, name='docs'):\n    title: pxt.String\n",
+            encoding='utf-8',
+        )
+        release = DbRelease(fingerprint=None, image='default', default_image=self._IMAGE)
+        monkeypatch.setattr(schema_module, 'db_release', lambda db_path: release)
+        monkeypatch.setattr(schema_module, 'udf_source_files', lambda bases: {'udfs.py'})
+        tables_at_upload: list[list[str]] = []
+        monkeypatch.setattr(
+            schema_module, 'upload_project', lambda db_uri: tables_at_upload.append(pixeltable.list_tables())
+        )
+
+        plan = schema_module.schema_update(str(schema_file), CliPath(''))
+        assert tables_at_upload == [[]], 'the upload precedes the migration'
+        [op] = plan.ops
+        assert (op.name, op.status) == ('upload', 'applied')
+        assert pixeltable.list_tables() == ['docs']
+
+    def test_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A field that the desired generation leaves unset keeps the current generation's value."""
+        old = ProjectFingerprint(
+            files={'app.py': 'a'}, python_version='3.12', system_dependencies=[], pixeltable_version='0.7.24'
+        )
+        new = old.model_copy(update={'files': {'app.py': 'b'}})
+        report = DatabaseReport(
+            db='main',
+            current=DatabaseStatus(
+                resources=DatabaseResources(fingerprint=old, image='default'), state=DbState.AVAILABLE
+            ),
+            target_resources=DatabaseResources(fingerprint=new),
+            default_image=self._IMAGE,
+        )
+        monkeypatch.setattr(
+            management_client, 'api_call', lambda request: GetDbResponse(report=report).model_dump(mode='json')
+        )
+        db_path = PxtPath.parse(_DB_URI, allow_empty_path=True)
+        assert db_release(db_path) == DbRelease(fingerprint=old, image='default', default_image=self._IMAGE)
+        assert db_release(db_path, desired=True) == DbRelease(
+            fingerprint=new, image='default', default_image=self._IMAGE
+        )
 
 
 class TestResend:

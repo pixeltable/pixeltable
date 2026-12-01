@@ -74,7 +74,7 @@ def _validate_hosted_name(value: str, kind: str) -> str:
 
 
 class DefaultImage(BaseModel):
-    """What the shared default image holds, which a database runs until its first `pxt db update`."""
+    """The contents of the shared default image, which a database runs until its first `pxt db update`."""
 
     model_config = ConfigDict(extra='ignore')
 
@@ -84,6 +84,11 @@ class DefaultImage(BaseModel):
         default_factory=dict, description='the Python distributions it installs, by normalized name, with versions'
     )
     system_packages: list[str] = Field(default_factory=list, description='the system packages it installs')
+
+    @property
+    def versions(self) -> str:
+        """The image's Pixeltable and Python versions, printable."""
+        return f'pixeltable {self.pixeltable_version}, Python {self.python_version}'
 
 
 class DatabaseReport(BaseModel):
@@ -108,7 +113,8 @@ class DatabaseReport(BaseModel):
     )
 
     default_image: DefaultImage | None = Field(
-        default=None, description='what the default image holds; null from a control plane that does not say'
+        default=None,
+        description='the contents of the default image; null from a control plane that does not report them',
     )
 
 

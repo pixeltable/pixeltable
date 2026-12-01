@@ -24,6 +24,21 @@ def _summary(changes: list[str]) -> str:
     return f'{"; ".join(changes[:3])} and {len(changes) - 3} more'
 
 
+def _upload_description(changes: list[str] | None, image_versions: str | None, *, restarts: str) -> str:
+    """Describe a project upload to a database that runs the default image."""
+    state = 'the database has no project files' if changes is None else _summary(changes)
+    image = 'the default image' if image_versions is None else f'the default image ({image_versions})'
+    return f'{state}, and update uploads the project files to {image}, which restarts {restarts}'
+
+
+def _needs_project_image_description(missing: list[str], command: str) -> str:
+    """Describe a project that the default image cannot run."""
+    return (
+        f'the default image lacks what the project declares ({_summary(missing)}), so run {command} to build an '
+        'image from the project'
+    )
+
+
 class ChangeOp(pydantic.BaseModel):
     """One reconciliation operation against a target."""
 
@@ -61,6 +76,8 @@ class SchemaChangeOpDetails(pydantic.BaseModel):
     stored: bool | None = None  # altered computed columns only: whether the column is stored
     index_ref: SchemaChangeIndexRef | None = None  # the new index for an index add or alter
     command: str | None = None  # a blocked op: the command that clears it
+    changes: str | None = None  # a project upload: the changed files
+    missing: str | None = None  # a project op on the default image: what the project declares and the image lacks
 
 
 class SchemaChangeOp(ChangeOp):
@@ -89,20 +106,18 @@ class SchemaChangeOp(ChangeOp):
         )
 
     @classmethod
-    def upload_project(cls, changes: list[str], runtime: str | None) -> SchemaChangeOp:
-        """The database runs the default image, which gets the project's udf sources from this command.
+    def upload_project(cls, changes: list[str], image_versions: str | None) -> SchemaChangeOp:
+        """The database runs the default image and lacks the current udf sources, which the update uploads.
 
-        runtime: what the default image runs, printable; None if the control plane does not say.
+        image_versions: DefaultImage.versions; None from a control plane that does not report the default image.
         """
-        image = 'the default image' if runtime is None else f'the default image ({runtime})'
         return cls(
             target='project',
             name='upload',
             op='alter',
             severity='additive',
-            description=f'the project files will be uploaded to run on {image} ({_summary(changes)}), which '
-            'restarts the database',
-            details=SchemaChangeOpDetails(),
+            description=_upload_description(changes, image_versions, restarts='the database'),
+            details=SchemaChangeOpDetails(changes='; '.join(changes)),
             requires_restart=True,
         )
 
@@ -114,9 +129,8 @@ class SchemaChangeOp(ChangeOp):
             name='project',
             op='alter',
             severity='blocked',
-            description=f'the default image the database runs lacks what the project declares ({_summary(missing)}); '
-            f'run {command} to build an image from the project',
-            details=SchemaChangeOpDetails(command=command),
+            description=_needs_project_image_description(missing, command),
+            details=SchemaChangeOpDetails(command=command, missing='; '.join(missing)),
         )
 
     @classmethod
@@ -240,49 +254,59 @@ class ServiceChangeOp(ChangeOp):
         )
 
     @classmethod
-    def needs_db_update(cls, command: str, missing: list[str] | None = None) -> ServiceChangeOp:
-        """The target runs the base image, so it holds neither this project's dependencies nor its files.
-
-        missing: what the project declares that the default image lacks; None when the control plane does not run
-        projects on the default image.
-        """
-        if missing is None:
-            return cls(
-                target='project',
-                name='project',
-                op='alter',
-                severity='blocked',
-                description=f'run {command} to build the project image and upload its files',
-                details={'command': command},
-            )
+    def needs_db_update(cls, command: str) -> ServiceChangeOp:
+        """The target runs the base image, so it holds neither this project's dependencies nor its files."""
         return cls(
             target='project',
             name='project',
             op='alter',
             severity='blocked',
-            description=f'the default image the database runs lacks what the project declares ({_summary(missing)}); '
-            f'run {command} to build an image from the project',
-            details={'missing': '; '.join(missing), 'command': command},
+            description=f'run {command} to build the project image and upload its files',
+            details={'command': command},
         )
 
     @classmethod
-    def upload_project(cls, changes: list[str] | None, runtime: str | None) -> ServiceChangeOp:
-        """The database runs the default image, which gets the project's files from this command.
+    def needs_project_image(cls, missing: list[str], command: str) -> ServiceChangeOp:
+        """The database runs the default image, which lacks what the project declares."""
+        return cls(
+            target='project',
+            name='project',
+            op='alter',
+            severity='blocked',
+            description=_needs_project_image_description(missing, command),
+            details={'command': command, 'missing': '; '.join(missing)},
+        )
 
-        changes: ProjectFingerprint.changes() of the files; None when the database holds no project files yet.
-        runtime: what the default image runs, printable; None if the control plane does not say.
+    @classmethod
+    def upload_project(cls, changes: list[str] | None, image_versions: str | None) -> ServiceChangeOp:
+        """The database runs the default image and lacks the current project files, which the update uploads.
+
+        changes: ProjectFingerprint.changes() of the files; None when the database has no project files yet.
+        image_versions: DefaultImage.versions; None from a control plane that does not report the default image.
         """
-        image = 'the default image' if runtime is None else f'the default image ({runtime})'
-        what = '' if changes is None else f' ({_summary(changes)})'
         return cls(
             target='project',
             name='upload',
             op='alter',
             severity='additive',
-            description=f'the project files will be uploaded to run on {image}{what}, which restarts the database '
-            'and the service',
+            description=_upload_description(changes, image_versions, restarts='the database and the service'),
             details={} if changes is None else {'changes': '; '.join(changes)},
             requires_restart=True,
+        )
+
+    @classmethod
+    def upload_needs_new_release(cls, changes: list[str] | None) -> ServiceChangeOp:
+        """The database runs the default image and lacks the current project files, and --keep-release keeps the
+        update from uploading them."""
+        state = 'the database has no project files' if changes is None else _summary(changes)
+        return cls(
+            target='project',
+            name='upload',
+            op='alter',
+            severity='blocked',
+            description=f'{state}, and an update with --keep-release does not upload them, so update without '
+            '--keep-release',
+            details={} if changes is None else {'changes': '; '.join(changes)},
         )
 
     @classmethod
