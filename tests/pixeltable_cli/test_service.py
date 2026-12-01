@@ -455,7 +455,7 @@ class TestService:
             ('route', 'add'),
             ('project', 'alter'),
         ], r.stdout
-        assert r.json['summary']['restarts'] == 1
+        assert r.json['summary']['restarts'] == (0 if db_root.is_cloud else 1)
 
         # a dry run reports the same and changes nothing
         r = cli('service', 'update', str(app_file), target, '-n', check=False)
@@ -464,14 +464,16 @@ class TestService:
             # pid is only available for local
             assert get_services(cli, target)['ingest']['pid'] == before['pid']
 
-        # restarting a running service interrupts its callers, so without a terminal it needs -f
-        r = cli('service', 'update', str(app_file), target, '--json', check=False)
-        assert r.returncode == 3
-        assert [n['command'] for n in r.json['next']] == [f'pxt service update {app_file} {target} --json -f']
-        if not db_root.is_cloud:
+        if db_root.is_cloud:
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            r = cli('service', 'update', str(app_file), target, '--json')
+        else:
+            # restarting a running local service interrupts its callers, so without a terminal it needs -f
+            r = cli('service', 'update', str(app_file), target, '--json', check=False)
+            assert r.returncode == 3
+            assert [n['command'] for n in r.json['next']] == [f'pxt service update {app_file} {target} --json -f']
             assert get_services(cli, target)['ingest']['pid'] == before['pid']
-
-        r = cli('service', 'update', str(app_file), target, '-f', '--json')
+            r = cli('service', 'update', str(app_file), target, '-f', '--json')
         assert [s['status'] for s in r.json['services']] == ['applied']
         after = assert_serving(cli, str(app_file), target, 'ingest')['ingest']
         if not db_root.is_cloud:
