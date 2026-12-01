@@ -401,7 +401,7 @@ async def transcriptions(
 
         >>> tbl.add_computed_column(
         ...     transcription=transcriptions(
-        ...         tbl.audio, model='whisper-1', language='en'
+        ...         tbl.audio, model='whisper-1', model_kwargs={'language': 'en'}
         ...     )
         ... )
     """
@@ -446,7 +446,7 @@ async def translations(
         of the table `tbl`:
 
         >>> tbl.add_computed_column(
-        ...     translation=translations(tbl.audio, model='whisper-1', language='en')
+        ...     translation=translations(tbl.audio, model='whisper-1')
         ... )
     """
     if model_kwargs is None:
