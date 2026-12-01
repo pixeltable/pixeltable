@@ -36,6 +36,7 @@ def import_csv(
     return pxt.create_table(
         tbl_name,
         source=filepath_or_buffer,
+        source_format='csv',
         schema_overrides=schema_overrides,
         primary_key=primary_key,
         comment=comment,
