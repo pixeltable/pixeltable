@@ -169,6 +169,7 @@ def service_update(
         diff.state = started.state
         diff.endpoint = started.endpoint
         diff.exists = True
+        diff.local = isinstance(started.record, LocalServiceInstanceRecord)
         for op in diff.ops:
             op.status = 'skipped' if op.severity == 'blocked' else status
     return plan

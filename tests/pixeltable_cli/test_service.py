@@ -338,7 +338,8 @@ class TestService:
         assert get_services(cli, target) == {}
 
         # starting a service interrupts nothing, so it needs no -f, even without a terminal
-        cli('service', 'update', app, target)
+        r = cli('service', 'update', app, target, '--json')
+        assert [(s['exists'], s['local']) for s in r.json['services']] == [(True, not db_root.is_cloud)]
         running = assert_serving(cli, app, target, 'ingest')
         assert running['ingest']['app_module'] == 'apps.basic'  # the app corpus sits at <project>/apps
         assert running['ingest']['catalog_path'] == target
