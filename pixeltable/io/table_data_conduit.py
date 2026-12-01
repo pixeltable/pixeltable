@@ -396,9 +396,8 @@ class JsonTableDataConduit(TableDataConduit):
         kwargs = {k: v for k, v in tds.__dict__.items() if k in tds_fields}
         t = cls(**kwargs)
         assert isinstance(t.source, str)
-        source_str = t.source
-        path = fetch_url(source_str, allow_local_file=True)
-        if source_str.lower().rstrip('/').endswith('.jsonl'):
+        path = fetch_url(t.source, allow_local_file=True)
+        if path.name.lower().endswith('.jsonl'):
             rows = _parse_jsonl_from_path(path, t.extra_fields)
         else:
             rows = json.loads(path.read_text(encoding='utf-8'), **t.extra_fields)
