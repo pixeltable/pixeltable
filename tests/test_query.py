@@ -1395,12 +1395,18 @@ class TestQuery:
             ]
         )
 
-        for image, image_str in ((t.image, 'image'), (t.image.rotate(90), 'image.rotate(90)')):
-            match = re.escape(f'Cannot export a null image from {image_str!r}')
-            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
-                t.select(image).to_pytorch_dataset()
+        cases = [
+            (image, re.escape(f'Cannot export a null image from {image_str!r}'))
+            for image, image_str in ((t.image, 'image'), (t.image.rotate(90), 'image.rotate(90)'))
+        ]
+        for image, match in cases:
             with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
                 t.select({'image': image, 'annotations': t.annotations}).to_coco_dataset()
+
+        skip_test_if_not_installed('torch', 'torchvision', 'pyarrow')
+        for image, match in cases:
+            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
+                t.select(image).to_pytorch_dataset()
 
     def test_distinct(self, db_root: DatabaseRoot, reload_tester: ReloadTester, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
