@@ -100,15 +100,14 @@ class TableDataConduit:
             return PandasTableDataConduit.from_tds(tds)
         if HFTableDataConduit.is_applicable(tds):
             return HFTableDataConduit.from_tds(tds)
-        if tds.source_format == 'csv' or (isinstance(tds.source, str) and '.csv' in tds.source.lower()):
+        path_hint = tds.source.lower() if tds.source_format is None and isinstance(tds.source, str) else ''
+        if tds.source_format == 'csv' or '.csv' in path_hint:
             return CSVTableDataConduit.from_tds(tds)
-        if tds.source_format == 'excel' or (isinstance(tds.source, str) and '.xls' in tds.source.lower()):
+        if tds.source_format == 'excel' or '.xls' in path_hint:
             return ExcelTableDataConduit.from_tds(tds)
-        if tds.source_format == 'json' or (isinstance(tds.source, str) and '.json' in tds.source.lower()):
+        if tds.source_format == 'json' or '.json' in path_hint:
             return JsonTableDataConduit.from_tds(tds)
-        if tds.source_format == 'parquet' or (
-            isinstance(tds.source, str) and any(s in tds.source.lower() for s in ['.parquet', '.pq', '.parq'])
-        ):
+        if tds.source_format == 'parquet' or any(s in path_hint for s in ['.parquet', '.pq', '.parq']):
             return ParquetTableDataConduit.from_tds(tds)
         if tds.is_rowdata_structure(tds.source) or isinstance(tds.source, Iterator):
             return RowDataTableDataConduit.from_tds(tds)
