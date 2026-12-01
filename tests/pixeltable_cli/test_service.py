@@ -329,6 +329,7 @@ class TestService:
         r = cli('service', 'diff', app, target, '--json', check=False)
         assert r.returncode == 2
         assert [(s['name'], s['resolution']) for s in r.json['services']] == [('ingest', 'create')]
+        assert [(s['exists'], s['local']) for s in r.json['services']] == [(False, not db_root.is_cloud)]
         assert {op['name'] for op in r.json['services'][0]['ops']} == {
             'POST /docs',
             'POST /preview',
@@ -1854,6 +1855,7 @@ class TestServiceUpdateRunning:
             'ingest',
             app_info.services['ingest'],
             ServiceInstance(record, Mock(spec=ServiceManagerProxy)),
+            False,
             app_info,
             PxtPath('pxt://acme:main'),
             otel=False,

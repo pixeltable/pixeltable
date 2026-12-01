@@ -740,7 +740,10 @@ class ServiceDiff(pydantic.BaseModel):
     state: str | None  # the service's state, None when it does not exist
     endpoint: str | None
     local: bool = pydantic.Field(
-        description='whether the service is local rather than hosted; false when it does not exist'
+        description=(
+            'whether target is the local catalog, whose services run as processes on this machine, '
+            'rather than a hosted database'
+        )
     )
 
     # the catalog path that binds the referenced models
