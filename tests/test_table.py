@@ -3315,7 +3315,7 @@ class TestTable:
 
         # the parameters after rows are keyword-only
         with pytest.raises(TypeError, match='takes 2 positional arguments but 3 were given'):
-            t.batch_update([{'id': 1, 'name': 'pos'}], False)  # type: ignore[misc]
+            t.batch_update([{'id': 1, 'name': 'pos'}], False)  # type: ignore[arg-type, misc]
 
     def test_insert_if_exists(self, db_root: DatabaseRoot, is_data_versioned: bool, tmp_path: Path) -> None:
         p = db_root.make_catalog_path
