@@ -1,6 +1,7 @@
 import datetime
 import pathlib
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -28,7 +29,7 @@ from ..utils import (
 )
 
 
-def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
+def validate_parquet_files(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
     """Validate that the parquet files in the directory match the rows."""
     pq_table = pa_parquet.read_table(str(path))
     assert pq_table.num_rows == len(rows)
@@ -36,6 +37,7 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
     col_names = list(rows[0].keys())
     assert set(pq_table.column_names) == set(col_names)
 
+    pydict: Mapping[str, list[Any] | np.ndarray]
     if any(
         isinstance(pq_table.column(name).type, pa.FixedShapeTensorType) and pq_table.column(name).null_count
         for name in col_names
@@ -589,7 +591,7 @@ class TestParquet:
     def test_export_null_fixed_shape_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('test_null_array'), {'idx': pxt.Int | None, 'a1': pxt.Array[(2, 2), np.int64] | None})
-        rows = [{'idx': 0, 'a1': np.ones((2, 2), dtype=np.int64)}, {'idx': 1, 'a1': None}]
+        rows: list[dict[str, Any]] = [{'idx': 0, 'a1': np.ones((2, 2), dtype=np.int64)}, {'idx': 1, 'a1': None}]
         validate_update_status(t.insert(rows), expected_rows=len(rows))
 
         export_path = tmp_path / 'export.pq'
@@ -600,6 +602,11 @@ class TestParquet:
 
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
+
+        imported = pxt.io.import_parquet(p('imported_null_array'), parquet_path=export_path)
+        imported_rows = imported.order_by(imported.idx).collect()
+        assert np.array_equal(imported_rows[0]['a1'], rows[0]['a1'])
+        assert imported_rows[1]['a1'] is None
 
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path

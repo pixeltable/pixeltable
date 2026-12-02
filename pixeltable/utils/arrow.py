@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, ca
 import numpy as np
 import PIL.Image
 import pyarrow as pa
+import pyarrow.compute as pc
 
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
@@ -350,19 +351,26 @@ def find_null_fields(schema: pa.Schema) -> list[str]:
     return paths
 
 
-def to_pydict(batch: pa.Table | pa.RecordBatch) -> dict[str, list | np.ndarray]:
+def to_pydict(batch: pa.Table | pa.RecordBatch) -> dict[str, list[Any] | np.ndarray]:
     """Convert a RecordBatch to a dictionary of lists
 
     FixedShapeTensor columns are converted to numpy arrays with the correct shape.
     """
-    out: dict[str, list | np.ndarray] = {}
+    out: dict[str, list[Any] | np.ndarray] = {}
     for k, name in enumerate(batch.schema.names):
         col = batch.column(k)
         if isinstance(col.type, pa.FixedShapeTensorType):
             # we want a list of ndarrays of the correct shape
             if isinstance(col, pa.ChunkedArray):
                 col = col.combine_chunks()
-            out[name] = list(cast(pa.FixedShapeTensorArray, col).to_numpy_ndarray())
+            tensor_array = cast(pa.FixedShapeTensorArray, col)
+            if tensor_array.null_count:
+                # to_numpy_ndarray() rejects nulls; convert non-null values and reinsert None.
+                null_mask = tensor_array.is_null()
+                values = iter(tensor_array.filter(pc.invert(null_mask)).to_numpy_ndarray())
+                out[name] = [None if is_null else next(values) for is_null in null_mask.to_pylist()]
+            else:
+                out[name] = list(tensor_array.to_numpy_ndarray())
         else:
             # for the rest, use pydict to preserve python types
             out[name] = col.to_pylist()
