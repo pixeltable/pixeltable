@@ -135,19 +135,19 @@ metadata references by name.
 **Paths:** `pixeltable/catalog/table_version.py`, `pixeltable/catalog/view.py`, `pixeltable/plan.py`,
 `pixeltable/exec/**`, `pixeltable/store.py`
 
-### INCR-0: Every data change propagates to all dependent views and computed columns
+### INCR-0: Every data change propagates to all derived data
 
-Insert, update, batch update, recompute and delete cascade recursively to every mutable view, under one version
-bump.
+Derived data is every dependent view, computed column and index value. Insert, update, batch update, recompute and
+delete cascade recursively to all of it, under one version bump.
 
-- **Why:** a view or computed column that silently misses a change returns wrong data with no error, and the wrong
-  values persist.
+- **Why:** derived data that silently misses a change returns wrong data with no error, and the wrong values persist;
+  a stale index makes queries return wrong rows or miss rows.
 - **Breaks when:** a write path bypasses propagation; the view load or update plans miss or duplicate rows; an
   update re-inserts a row before soft-deleting the old one (this breaks primary-key uniqueness); view membership is
   recomputed incorrectly.
 - **Enforced in:** the insert, update, recompute and delete paths and their propagation to views in
   `pixeltable/catalog/table_version.py`; the view load and update plans in `pixeltable/plan.py`; soft deletion in
-  `pixeltable/store.py`.
+  `pixeltable/store.py`, which also moves index values to their undo columns so the store index sees only live rows.
 
 ### INCR-1: Revert restores the previous version exactly
 
@@ -210,20 +210,7 @@ joins or window functions; changes to batching, scheduling or ordering in expres
 **Paths:** `pixeltable/index/**`, `pixeltable/exprs/comparison.py`, `pixeltable/exprs/similarity_expr.py`,
 `pixeltable/utils/dbms.py`
 
-### INDEX-0: Index values track the rows they index across every write and revert
-
-An index value column is computed like any other column on insert, update and recompute. On a data-versioned table,
-soft deletion moves a row's index value to the index's undo column, so the store index sees only live rows, and
-revert moves it back.
-
-- **Why:** a stale, missing or expired index value makes a query return wrong rows or miss rows, with no error.
-- **Breaks when:** a write path changes an indexed column without recomputing its index value; soft deletion or
-  revert skips the move between the value and undo columns; an index is added to a data-versioned table without an
-  undo column; expired rows remain visible to the store index.
-- **Enforced in:** soft deletion in `pixeltable/store.py`; index creation and revert in
-  `pixeltable/catalog/table_version.py`.
-
-### INDEX-1: A truncated B-tree value narrows a string filter but never decides it
+### INDEX-0: A truncated B-tree value narrows a string filter but never decides it
 
 A B-tree index value for a string column holds only a prefix of the string. A comparison may use the index value
 alone only when the result cannot depend on the truncated part; otherwise it must also compare the full stored
@@ -238,7 +225,7 @@ value.
 - **Enforced in:** B-tree use in comparison translation in `pixeltable/exprs/`; truncation in
   `pixeltable/index/btree.py`.
 
-### INDEX-2: Similarity search keeps its metric, its query compatibility and its approximation contract
+### INDEX-1: Similarity search keeps its metric, its query compatibility and its approximation contract
 
 A query is embedded with the index's own embedding function for the query's type, or must be a vector of the
 index's dimension. Similarity scores keep the meaning of the declared metric, and ordering by similarity puts the
