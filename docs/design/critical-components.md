@@ -356,18 +356,21 @@ contract between the two repositories. Behind it, each side may change freely.
 `pixeltable/service/pxtfs_protocol.py`, `pixeltable/utils/cloud_utils.py` (request and response models)
 **Paths (client side):** `pixeltable/service/**`, `pixeltable/utils/pxt_store.py`
 
-### CLOUD-0: Released clients keep working with deployed Cloud, and the reverse
+### CLOUD-0: Changes to the Cloud boundary are deliberate and coordinated
 
-- **Why:** users run released client versions for a long time, and Cloud deploys independently. A breaking wire
-  change breaks every installed client at once, and a client release cannot be recalled.
-- **Breaks when:** a request or response field is removed or renamed; a field's type or meaning changes; an
-  optional field becomes required; an operation's semantics change; the proxy protocol version or the metadata
-  version (sent as `schema_version`) is bumped, which changes what Cloud accepts. The management protocol has no
-  version number, so only additive changes are safe there; its models ignore unknown fields so that new server
-  fields do not break them. A boundary change needs a matching pixeltable-cloud PR, or a statement in the PR
-  description that Cloud needs none.
-- **Enforced in:** the pydantic models in the boundary modules; protocol version checking in the proxy daemon and
-  client in `pixeltable/service/`.
+The client and Cloud deploy independently, so changing a request or response between them, or what an operation
+does, changes a contract between two systems. Such a change is made on purpose: Cloud supports it through a matching pixeltable-cloud change,
+and its effect on released clients is a stated choice rather than a side effect. Which released clients Cloud keeps
+supporting is a product decision outside this register.
+
+- **Why:** an unintended incompatibility breaks installed clients or a Cloud deploy at once, and a client release
+  cannot be recalled.
+- **Breaks when:** a change to the boundary modules alters what the client sends or accepts, such as a field, its
+  type, meaning or optionality, an operation's semantics, or a protocol or metadata version, without a matching
+  pixeltable-cloud PR, or without the PR description stating that Cloud needs none and which released clients the
+  change affects.
+- **Enforced in:** the pydantic models in the boundary modules, including the management models' tolerance of
+  unknown fields; protocol version checking in the proxy daemon and client in `pixeltable/service/`.
 
 ### CLOUD-1: Credentials are chosen by a fixed precedence and kept private
 
