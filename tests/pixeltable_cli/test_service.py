@@ -329,7 +329,7 @@ class TestService:
         r = cli('service', 'diff', app, target, '--json', check=False)
         assert r.returncode == 2
         assert [(s['name'], s['resolution']) for s in r.json['services']] == [('ingest', 'create')]
-        assert [(s['exists'], s['local']) for s in r.json['services']] == [(False, not db_root.is_cloud)]
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(False, not db_root.is_cloud)]
         assert {op['name'] for op in r.json['services'][0]['ops']} == {
             'POST /docs',
             'POST /preview',
@@ -340,7 +340,7 @@ class TestService:
 
         # starting a service interrupts nothing, so it needs no -f, even without a terminal
         r = cli('service', 'update', app, target, '--json')
-        assert [(s['exists'], s['local']) for s in r.json['services']] == [(True, not db_root.is_cloud)]
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(True, not db_root.is_cloud)]
         running = assert_serving(cli, app, target, 'ingest')
         assert running['ingest']['app_module'] == 'apps.basic'  # the app corpus sits at <project>/apps
         assert running['ingest']['catalog_path'] == target
@@ -1685,7 +1685,7 @@ def _plan(
                 generation=generation,
                 state=state,
                 endpoint=None,
-                local=target == '',
+                is_local=target == '',
                 catalog_path=PxtPath(target),
                 kind='declarative',
                 # a registered instance that is not serving is started, whatever its definition says
@@ -2114,7 +2114,7 @@ class TestServiceUpdateHostedSet:
                 generation=3 if name == 'ingest' else 0,
                 state=ServiceState.AVAILABLE if name == 'ingest' else None,
                 endpoint=None,
-                local=False,
+                is_local=False,
                 catalog_path=target,
                 kind='declarative',
                 resolution=resolution,

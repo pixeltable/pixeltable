@@ -72,8 +72,8 @@ class ServiceManagerBase(abc.ABC):
     """The container of the service instances of one catalog."""
 
     catalog_uri: catalog.Path
-    local: ClassVar[bool]
-    """Whether each instance is a process on this machine, which an update stops before starting it again."""
+    is_local: ClassVar[bool]
+    """Whether each instance is a process on this machine."""
 
     @abc.abstractmethod
     def get(self, name: str, base_path: str = '') -> ServiceInstance | None:
@@ -156,7 +156,7 @@ class ServiceManager(ServiceManagerBase):
     starts and stops.
     """
 
-    local = True
+    is_local = True
 
     _HEALTH_TIMEOUT = 2.0
     _STOP_TIMEOUT = 10.0

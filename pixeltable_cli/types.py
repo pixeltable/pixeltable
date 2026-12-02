@@ -739,7 +739,7 @@ class ServiceDiff(pydantic.BaseModel):
     )
     state: str | None  # the service's state, None when it does not exist
     endpoint: str | None
-    local: bool = pydantic.Field(
+    is_local: bool = pydantic.Field(
         description=(
             'whether target is the local catalog, whose services run as processes on this machine, '
             'rather than a hosted database'
@@ -779,7 +779,7 @@ class ServiceDiff(pydantic.BaseModel):
         """Whether applying the plan interrupts the service: an update stops a local process before starting it again,
         while a hosted service keeps serving until its new pods are ready."""
         return (
-            self.local
+            self.is_local
             and self.state == ServiceState.AVAILABLE
             and self.resolution in ('update_additive', 'update_destructive')
         )

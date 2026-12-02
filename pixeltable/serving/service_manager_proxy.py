@@ -48,7 +48,7 @@ from .service_manager import ServiceManagerBase
 class ServiceManagerProxy(ServiceManagerBase):
     """The manager of service instances of one hosted database."""
 
-    local = False
+    is_local = False
 
     _POLL_INTERVAL = 5.0
     _ENDPOINT_TIMEOUT = 60.0
