@@ -5,6 +5,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
+import time
 import typing
 import warnings
 from datetime import datetime, timezone
@@ -20,13 +22,14 @@ import __main__
 import pixeltable as pxt
 import pixeltable.functions as pxtf
 import pixeltable.type_system as ts
-from pixeltable import env, func
+from pixeltable import env, exceptions as excs, func, telemetry_schemas
 from pixeltable.func import Batch, Function
 from pixeltable.utils.app_module import load_app_module
 
 from .utils import (
     SAMPLE_IMAGE_URL,
     DatabaseRoot,
+    RecordingSubscriber,
     ReloadTester,
     assert_resultset_eq,
     assert_type_eq,
@@ -161,6 +164,53 @@ class pop_n(pxt.Aggregator):
         return f'{self.init_n}:{self.update_n}'
 
 
+# These udfs are defined at module level, because a udf needs a module path to be serialized by path or used in a
+# computed column.
+@pxt.udf(run_in_thread=True)
+def udf_threaded(x: int) -> int:
+    return x + 1
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_thread_name(x: int) -> str:
+    return threading.current_thread().name
+
+
+@pxt.udf
+def inline_thread_name(x: int) -> str:
+    return threading.current_thread().name
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_sleep_inv(x: int, n: int) -> int:
+    # an earlier row sleeps longer, so that the calls do not finish in input order
+    time.sleep((n - x) * 0.01)
+    return x
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_raise_on_2(x: int) -> int:
+    if x == 2:
+        raise ValueError(f'boom {x}')
+    return x
+
+
+@pxt.udf
+def inline_raise_on_2(x: int) -> int:
+    if x == 2:
+        raise ValueError(f'boom {x}')
+    return x
+
+
+_two_call_barrier = threading.Barrier(2)
+
+
+@pxt.udf(run_in_thread=True)
+def threaded_barrier_wait(x: int) -> int:
+    _two_call_barrier.wait(timeout=10)
+    return x
+
+
 T = typing.TypeVar('T')
 
 
@@ -194,6 +244,149 @@ class TestFunction:
         assert isinstance(deserialized, func.CallableFunction)
         # TODO: add Function.exec() and then use that
         assert deserialized.py_fn(1) == 2
+
+    def test_run_in_thread(self, init_env: None) -> None:
+        assert udf_threaded.run_in_thread
+        assert not self.func.run_in_thread
+
+        # module UDFs serialize by path; the flag is re-derived from the decorator on load
+        deserialized = Function.from_dict(udf_threaded.as_dict())
+        assert isinstance(deserialized, func.CallableFunction)
+        assert deserialized.run_in_thread
+
+        # a UDF with no module path (_force_stored stands in for a notebook-defined UDF) serializes by value; the flag
+        # is stored with its pickled body
+        @pxt.udf(run_in_thread=True, _force_stored=True)
+        def local_threaded(x: int) -> int:
+            return x + 1
+
+        local_dict = local_threaded.as_dict()
+        assert 'binary' in local_dict
+        deserialized = Function.from_dict(local_dict)
+        assert isinstance(deserialized, func.CallableFunction)
+        assert deserialized.run_in_thread
+
+        # a by-value UDF stored before run_in_thread existed has no entry and loads as inline
+        del local_dict['store_md']['run_in_thread']
+        deserialized = Function.from_dict(local_dict)
+        assert isinstance(deserialized, func.CallableFunction)
+        assert not deserialized.run_in_thread
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with batch_size'):
+
+            @pxt.udf(batch_size=4, run_in_thread=True)
+            def batched_threaded(x: Batch[int]) -> Batch[int]:
+                return x
+
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with resource_pool'
+        ):
+
+            @pxt.udf(resource_pool='rate-limits:test', run_in_thread=True)
+            def pooled_threaded(x: int) -> int:
+                return x
+
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread cannot be combined with resource_pool'
+        ):
+
+            @udf_threaded.resource_pool
+            def _(x: int) -> str:
+                return 'rate-limits:test'
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread requires a synchronous function'):
+
+            @pxt.udf(run_in_thread=True)
+            async def async_threaded(x: int) -> int:
+                return x
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='run_in_thread requires a synchronous function'):
+
+            @udf_threaded.overload
+            async def _(x: str) -> str:
+                return x
+
+    def test_run_in_thread_exec(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        n = 20
+        path = p('test')
+        t = pxt.create_table(path, {'c1': pxt.Int})
+        t.add_computed_column(inserted=threaded_thread_name(t.c1))
+        validate_update_status(t.insert({'c1': i} for i in range(n)), expected_rows=n)
+
+        # a run_in_thread UDF runs on a thread of the cpu pool, in an insert and in a query. An unmarked UDF does not.
+        res = t.select(t.inserted, queried=threaded_thread_name(t.c1), inline=inline_thread_name(t.c1)).collect()
+        assert all(name.startswith('pxt-cpu') for name in [*res['inserted'], *res['queried']])
+        assert not any(name.startswith('pxt-cpu') for name in res['inline'])
+
+        # the results come back in input order, although the calls do not finish in that order
+        res = t.order_by(t.c1).select(out=threaded_sleep_inv(t.c1, n)).collect()
+        assert res['out'] == list(range(n))
+
+        # the UDF of a computed column still runs on the cpu pool after a catalog reload
+        reload_catalog()
+        t = pxt.get_table(path)
+        validate_update_status(t.insert({'c1': i} for i in range(n, 2 * n)), expected_rows=n)
+        res = t.where(t.c1 >= n).select(t.inserted).collect()
+        assert len(res) == n
+        assert all(name.startswith('pxt-cpu') for name in res['inserted'])
+
+        # a run_in_thread UDF that maps the elements of a json list also runs on the cpu pool
+        t_json = pxt.create_table(p('json'), {'c1': pxt.Json})
+        validate_update_status(t_json.insert([{'c1': [1, 2, 3]}]), expected_rows=1)
+        res = t_json.select(out=pxtf.map(t_json.c1['*'], lambda x: threaded_thread_name(x))).collect()
+        assert len(res['out'][0]) == 3
+        assert all(name.startswith('pxt-cpu') for name in res['out'][0])
+
+        # a failing run_in_thread UDF reports the same error for its cell as a failing unmarked UDF
+        t = pxt.create_table(p('errors'), {'c1': pxt.Int})
+        t.add_computed_column(threaded=threaded_raise_on_2(t.c1))
+        t.add_computed_column(inline=inline_raise_on_2(t.c1))
+        status = t.insert(({'c1': i} for i in range(4)), on_error='ignore')
+        assert status.num_excs == 2
+        res = t.where(t.c1 == 2).select(threaded_type=t.threaded.errortype, inline_type=t.inline.errortype).collect()
+        assert res['threaded_type'] == res['inline_type'] == ['ValueError']
+        res = t.where(t.c1 == 2).select(threaded_msg=t.threaded.errormsg, inline_msg=t.inline.errormsg).collect()
+        assert res['threaded_msg'] == res['inline_msg'] == ['boom 2']
+
+        # with on_error='abort', a failing run_in_thread UDF fails the query
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='encountered exception ValueError:\nboom 2'):
+            t.select(out=threaded_raise_on_2(t.c1)).collect()
+
+    @pytest.mark.db_roots('local', reason='uses a barrier and the telemetry recorder of the test process')
+    def test_run_in_thread_local(self, db_root: DatabaseRoot, telemetry_recorder: RecordingSubscriber) -> None:
+        p = db_root.make_catalog_path
+        # two calls run at the same time: each call waits at the barrier until the other call arrives, and a call
+        # that waits alone fails after the timeout
+        _two_call_barrier.reset()
+        t = pxt.create_table(p('parallel'), {'c1': pxt.Int})
+        validate_update_status(t.insert([{'c1': 0}, {'c1': 1}]), expected_rows=2)
+        res = t.select(out=threaded_barrier_wait(t.c1)).collect()
+        assert sorted(res['out']) == [0, 1]
+
+        # a run_in_thread UDF counts into the same call, latency and error metrics as an unmarked UDF:
+        # 4 rows give 4 calls, 4 latency records and 1 error (row 2) for each
+        t = pxt.create_table(p('metrics'), {'c1': pxt.Int})
+        validate_update_status(t.insert({'c1': i} for i in range(4)), expected_rows=4)
+        t.add_computed_column(threaded=threaded_raise_on_2(t.c1), on_error='ignore')
+        t.add_computed_column(inline=inline_raise_on_2(t.c1), on_error='ignore')
+        for udf_name in ('threaded_raise_on_2', 'inline_raise_on_2'):
+            calls = sum(
+                n
+                for counter, n, attrs in telemetry_recorder.counter_adds
+                if counter is telemetry_schemas.udf_calls and attrs['pxt.udf'] == udf_name
+            )
+            errors = sum(
+                n
+                for counter, n, attrs in telemetry_recorder.counter_adds
+                if counter is telemetry_schemas.udf_errors and attrs['pxt.udf'] == udf_name
+            )
+            latencies = [
+                value
+                for histogram, value, attrs in telemetry_recorder.histogram_records
+                if histogram is telemetry_schemas.udf_latency and attrs['pxt.udf'] == udf_name
+            ]
+            assert (calls, errors, len(latencies)) == (4, 1, 4), udf_name
 
     def test_display_name_fallback(self, init_env: None) -> None:
         # a CallableFunction with no name falls back to the base display_name rather than leaking None into
@@ -313,22 +506,27 @@ class TestFunction:
                 return x
             """
         )
-        broken_modules = {
+        broken_modules: dict[str, tuple[str, str, excs.GuideTopic | None]] = {
             'list_functions_missing_dep': (
                 'import no_such_dependency',
                 "ModuleNotFoundError: No module named 'no_such_dependency'",
+                None,
             ),
-            'list_functions_bad_udf': (bad_udf_src, "Cannot infer pixeltable type for parameter 'x'"),
-            'list_functions_syntax': ('def f(:', r'SyntaxError: invalid syntax \(list_functions_syntax.py, line 1\)'),
-            'list_functions_raises': ("raise RuntimeError('no config')", 'RuntimeError: no config'),
+            'list_functions_bad_udf': (bad_udf_src, "Cannot infer pixeltable type for parameter 'x'", 'udfs'),
+            'list_functions_syntax': (
+                'def f(:',
+                r'SyntaxError: invalid syntax \(list_functions_syntax.py, line 1\)',
+                None,
+            ),
+            'list_functions_raises': ("raise RuntimeError('no config')", 'RuntimeError: no config', None),
         }
         # a new sys.path entry: importlib cached the listing of tmp_path when it imported list_functions_app
         (tmp_path / 'broken').mkdir()
-        for module, (src, _) in broken_modules.items():
+        for module, (src, _, _) in broken_modules.items():
             (tmp_path / 'broken' / f'{module}.py').write_text(f'{src}\n')
         monkeypatch.syspath_prepend(tmp_path / 'broken')
-        for module, (_, reason) in broken_modules.items():
-            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=f'error loading {module}: {reason}'):
+        for module, (_, reason, guide) in broken_modules.items():
+            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=f'error loading {module}: {reason}', guide=guide):
                 pxt.list_functions(module)
 
     def test_eval_udf(self, db_root: DatabaseRoot) -> None:
@@ -385,7 +583,7 @@ class TestFunction:
 
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'f1' uses `f1\(\)`, which was created with `\.apply\(\)` or defined as a local",
+            match=r"Computed column 'f1' uses `f1\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(f1=f1(t.c1, t.c2))
 
@@ -411,7 +609,7 @@ class TestFunction:
         from_local = local_udf.using(c=2.0)
         assert not from_local.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(from_local=from_local(t.c1, t.c2))
 
@@ -439,7 +637,7 @@ class TestFunction:
 
         assert not pickled_q.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(bad=pickled_q(t.c1))
 
@@ -933,6 +1131,9 @@ class TestFunction:
             t.order_by(t.prompt).select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': 3})).collect()
         )
         assert [r['out'] for r in res] == ['a:3', 'b:3', 'c:3', 'd:3']
+        # a value that differs between rows, for a parameter of a batched udf that is not a Batch
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'declare model_kwargs as `Batch\[\.\.\.\]`'):
+            _ = t.select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': t.grp})).collect()
 
         # a list, an array, an image, and a dict nested in a dict that isn't constant
         img = PIL.Image.new('RGB', (64, 64))
@@ -1758,6 +1959,16 @@ class TestFunction:
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='has no matching signature'):
             fn(t.c3, t.c3)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z\); expected one of',
+        ):
+            self.overloaded_udf.using(z=17)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z, api_key\); expected one of',
+        ):
+            self.overloaded_udf.using(z='b', api_key='sk-123')
 
         res = t.select(fc_str2, fc_int2).order_by(t.c2).collect()
         res_direct = t.select(format('{0}{1}', t.c1, t.c1), t.c2 + t.c2 + 1).order_by(t.c2).collect()

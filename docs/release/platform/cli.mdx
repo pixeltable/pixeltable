@@ -254,7 +254,7 @@ pxt status --sizes --json
 
 ### `pxt config`
 
-Every documented configuration setting with its current value and source (`env`, `file`, or `unset`). Credentials show `<redacted>` when set; the `source` column reveals presence even when the value is masked.
+Every documented configuration setting with its current value and source (`env`, `file`, or `unset`). Credentials and config vars (section `pixeltable.database.vars`) show `<redacted>` when set; the `source` column reveals presence even when the value is masked.
 
 ```bash
 pxt config
@@ -280,7 +280,7 @@ pxt rows my_dir/my_table --cols id,text,score
 
 ### `pxt get`
 
-Look up a single row by primary key. An `Int`, `Float`, or `UUID` PK column parses its value and rejects one that does not parse. A `String` PK column keeps the value as typed, so `007` stays `007`. Lookup by a PK of any other type, such as `Date` or `Timestamp`, is not supported yet and finds no row. The table must declare a primary key. Unstored computed columns are skipped unless requested explicitly via `--cols` (consistent with `rows`).
+Look up a single row by primary key. `pxt get` supports `String`, `Int`, `Float`, `UUID`, `Bool`, `Date` and `Timestamp` PK columns; a PK of any other type produces an error. A `String` PK column keeps the value as typed, so `007` stays `007`. The other types parse the value and reject one that does not parse: `Bool` takes `true` or `false`, and `Date` and `Timestamp` take ISO 8601, such as `2024-01-02` or `2024-01-02T03:04:05`. The table must declare a primary key. Unstored computed columns are skipped unless requested explicitly via `--cols` (consistent with `rows`).
 
 | Flag | Description |
 |---|---|
@@ -1379,12 +1379,14 @@ pxt usage --json                 # the control plane's answer, as it is
 ```
 
 Shows this month's usage of the organization your credential belongs to: the plan and the days left
-in the month (UTC), the cost so far against what the plan includes, each meter, and what the
-organization holds against its plan's limits. Any member can run it.
+in the month (UTC), the cost so far against what the plan includes, the CPU and memory its databases
+and services hold right now, each meter, and what the organization holds against its plan's limits.
+Any member can run it.
 
 ```
 Community plan, 2026-11-01 to 2026-11-30 (UTC), 13 days left
 $18.42 of $25 used; past $25 your databases and services stop until the 1st (UTC), around November 22 at this rate
+Running now: 2.5 vCPU, 5,120 MB
 
 METER                           QUANTITY          COST
 Compute, vCPU-hours             120.5 vCPU-hour  $4.22
@@ -1402,7 +1404,8 @@ Egress this month           2.1 GB / 5 GB
 ```
 
 Costs are at Pro's rates and bytes are decimal GB. Compute lags up to an hour, storage and egress
-up to a day. On Pro, the cost line ends with an estimate of what bills past the included credit.
+up to a day. On Pro, the cost line ends with an estimate of what bills past the included credit, and
+the `Running now` line with what the running resources cost a month.
 
 ### Plan limits
 

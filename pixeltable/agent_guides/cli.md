@@ -55,6 +55,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
   OS.
 - `pxt service update` restarts a running service when its routes, the project's files or `--otel` have changed.
 - A restarted service keeps its port.
+- `pxt service update app.py my_app ingest --port 8000` serves `ingest` on port 8000; `--port` works only when the
+  command starts one service.
 - `pxt service update` fails while the tables differ from the models; it exits 1 with a
   `next: pxt schema update ...` line.
 - `pxt service list` prints each service's endpoint, process id and routes; with `--json`, each service is an object
@@ -66,6 +68,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
   stops it.
 - `pxt service run app.py my_app` serves one service in the foreground and records nothing, so `pxt service list` and
   `pxt service stop` do not see it.
+- `pxt service run` serves on port 8000 unless given `--port`.
+- A service fails to start when another process uses its port.
 - `pxt recompute my_app/docs title_upper` recomputes stored values; `pxt guide tables` says which rows and columns it
   recomputes.
 
@@ -89,6 +93,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 - With `--json`, the output is one JSON document on stdout.
 - On a failure, the document also has `error_code`, `message` and `retryable`, and `retry_after` and `next` when they
   apply.
+- When a guide explains the error, the message ends with a line such as `See: pxt guide tables`, and the document has
+  `guide`, such as `"guide": "tables"`.
 - `next` is a list of `{"command": ..., "effect": ...}`.
 - The error message also goes to stderr.
 
@@ -96,6 +102,7 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 
 - A catalog path separates directories with `/`: `my_app/docs`. `pxt count my_app.docs` exits 2 with
   `pxt paths use '/' as the separator`.
+- A name in a catalog path starts with a letter and contains only ASCII letters, digits, `_` and `-`.
 - `pxt rows my_app/docs` prints the first 10 rows.
 - `pxt rows` leaves out unstored computed columns unless `--cols` lists them, since it would have to compute them.
 - `pxt get my_app/docs d1` looks up a row by primary key.
@@ -103,7 +110,7 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 - `pxt get` and `pxt errors` need a table with a primary key.
 - `pxt errors` ends with a `next:` line for each column whose failed cells can be recomputed.
 - `pxt config` prints every setting with its value and its source: an environment variable, a file, or `unset`.
-  Credentials are redacted.
+  Credentials and config vars are redacted.
 - `pxt feedback --kind gap 'TEXT'` prints a report for the Pixeltable team without sending it; `--send` sends it.
 - With `DO_NOT_TRACK` set to `1`, `true` or `yes`, `--send` sends nothing and exits 3.
 - `pxt dashboard` opens the daemon's dashboard in a browser and prints its URL.

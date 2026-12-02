@@ -40,6 +40,7 @@ from pixeltable import env, exceptions as excs, exprs, telemetry_schemas, type_s
 from pixeltable.func import Batch
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.http import exponential_backoff, parse_duration_str
+from pixeltable.utils.image import save as save_image
 from pixeltable.utils.local_store import TempStore
 
 if TYPE_CHECKING:
@@ -380,7 +381,7 @@ def _pil_to_gemini_image(image: PIL.Image.Image) -> 'genai.types.Image':
     from google.genai import types
 
     with io.BytesIO() as buffer:
-        image.save(buffer, format='webp')
+        save_image(image, buffer, format='webp')
         return types.Image(image_bytes=buffer.getvalue(), mime_type='image/webp')
 
 
@@ -445,9 +446,10 @@ async def generate_video(
     if client.vertexai:
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'generate_video() currently supports only the Gemini Developer API. '
-            'Unset GOOGLE_GENAI_USE_VERTEXAI and set GEMINI_API_KEY or GOOGLE_API_KEY to use it. '
-            'If you need Vertex AI support, please open an issue at https://github.com/pixeltable/pixeltable/issues.',
+            'generate_video() supports only the Gemini Developer API, not Vertex AI. Set `GEMINI_API_KEY`, or '
+            '`api_key` in the `[gemini]` section of `$PIXELTABLE_HOME/config.toml`; either selects the Developer API '
+            'even when `GOOGLE_GENAI_USE_VERTEXAI` is set.',
+            guide='providers',
         )
 
     contents: list[dict[str, str]] = []

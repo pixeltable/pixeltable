@@ -148,6 +148,19 @@ class TestTimestamp:
         )
         assert actual_py == expected, actual_py
 
+    def test_second(self, uses_db: None) -> None:
+        # Regression test: the `second` SQL translation must drop the fractional part (without rounding), so that
+        # filters match the Python semantics.
+        from pixeltable.functions.timestamp import second
+
+        test_dts = [datetime.fromisoformat(f'2024-01-01T00:00:{sec}-08:00') for sec in ('28', '28.500000', '29')]
+        t = pxt.create_table('test_tbl', {'dt': pxt.Timestamp | None})
+        validate_update_status(t.insert({'dt': dt} for dt in test_dts), expected_rows=len(test_dts))
+
+        assert t.where(t.dt.second == 28).order_by(t.dt).collect()['dt'] == test_dts[:2]
+        actual = t.order_by(t.dt).select(out=second(t.dt)).collect()['out']
+        assert actual == [28, 28, 29], actual
+
     def make_arithmetic_table(self) -> tuple[list[dict[str, Any]], pxt.Table]:
         Env.get().default_time_zone = ZoneInfo('America/Anchorage')
         t = pxt.create_table(
@@ -280,6 +293,16 @@ class TestTimestamp:
         validate_update_status(t.insert([{'id': len(rows), 'dt': self.BEFORE_DST}]), expected_rows=1)
         res = t.select(t.later).order_by(t.id).collect()
         assert res['later'] == [self.shifted(row['dt'], 3600) for row in rows] + [self.shifted(self.BEFORE_DST, 3600)]
+
+        dts = [row['dt'] for row in rows] + [self.BEFORE_DST]
+        validate_update_status(t.update({'end': t.dt - timedelta(days=1)}), expected_rows=len(dts))
+        assert t.select(t.end).order_by(t.id).collect()['end'] == [self.shifted(dt, -86400) for dt in dts]
+        year_end = datetime(2020, 12, 31, tzinfo=timezone.utc)
+        year_later = [self.shifted(dt, 365 * 86400) for dt in dts]
+        validate_update_status(
+            t.where(t.dt + timedelta(days=365) < year_end).delete(),
+            expected_rows=sum(later is not None and later < year_end for later in year_later),
+        )
 
     def test_timestamp_arithmetic_errors(self, uses_db: None) -> None:
         _, t = self.make_arithmetic_table()

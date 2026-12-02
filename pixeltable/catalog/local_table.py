@@ -47,6 +47,7 @@ from .table_path import TableVersionPath
 from .table_version_handle import TableVersionHandle
 from .types import QColumnId
 from .update_status import UpdateStatus
+from .utils import check_no_cellmd_refs
 
 if TYPE_CHECKING:
     import torch.utils.data
@@ -512,7 +513,9 @@ class LocalTable(Table):
             if new_col_name in existing_col_names:
                 if if_exists == IfExistsParam.ERROR:
                     raise excs.AlreadyExistsError(
-                        excs.ErrorCode.COLUMN_ALREADY_EXISTS, f'Duplicate column name: {new_col_name}'
+                        excs.ErrorCode.COLUMN_ALREADY_EXISTS,
+                        f"Duplicate column name: {new_col_name}. Pass `if_exists='ignore'` to keep the existing "
+                        "column, or `if_exists='replace'` to drop it and add the new one.",
                     )
                 elif if_exists == IfExistsParam.IGNORE:
                     cols_to_ignore.append(new_col_name)
@@ -652,17 +655,15 @@ class LocalTable(Table):
 
     def _verify_computed_col_value(self, col_name: str, value_expr: 'exprs.Expr') -> None:
         """Verify a user-supplied value expression for a computed column of this table."""
-        for e in value_expr.subexprs(expr_class=exprs.ColumnPropertyRef, traverse_matches=False):
-            if e.is_cellmd_prop():
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Use of a reference to the {e.prop.name.lower()!r} property of another column '
-                    f'is not allowed in a computed column.',
-                )
+        # alter_computed_column() checks for dependency cycles before Column.check_value_expr() runs
+        check_no_cellmd_refs(value_expr)
         if not value_expr.is_bound_by([self._tbl_version_path]):
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'The value expression of column {col_name!r} ({value_expr!s}) is not bound by {self._display_str()}',
+                f'The value expression of column {col_name!r} ({value_expr!s}) is not bound by {self._display_str()}: '
+                'it references a column of another table. To read another table, call a `@pxt.query` function in '
+                'the column.',
+                guide='queries',
             )
 
     @classmethod
@@ -804,7 +805,9 @@ class LocalTable(Table):
             if col.col_type.nullable or new_col_type != col.col_type.copy(nullable=True):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Column {col.name!r} type cannot be changed from {col.col_type} to {new_col_type}',
+                    f'Column {col.name!r} type cannot be changed from {col.col_type} to {new_col_type}: '
+                    '`alter_column()` only changes a column to its nullable type, such as `pxt.String` to '
+                    '`pxt.String | None`.',
                 )
             dependents = get_runtime().catalog.get_non_nullable_dependents(col)
             if len(dependents) > 0:
@@ -1209,7 +1212,12 @@ class LocalTable(Table):
                 )
             rowids: list[tuple[int, ...]] = []
             if len(pk_col_names) == 0 and not has_rowid:
-                raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, 'Table must have primary key for batch update')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    'Table must have primary key for batch update. Use `update()` with `where=` instead; a primary key '
+                    'is declared when the table is created.',
+                    guide='tables',
+                )
 
             for row_spec in rows:
                 col_vals = self._tbl_version.get()._validate_update_spec(
@@ -1285,7 +1293,9 @@ class LocalTable(Table):
             )
         if errors_only and len(columns) > 1:
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, 'Cannot use errors_only=True with multiple columns'
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'Cannot use errors_only=True with multiple columns. Call `recompute_columns(col, errors_only=True)` '
+                'once per column.',
             )
 
         col_names: list[str] = []

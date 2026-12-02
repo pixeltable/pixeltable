@@ -36,8 +36,14 @@ class Trips(TableModel, name='trips'):
     author = payload.author.astype(pxt.String | None)
 ```
 
-- `pxt.Json[...]` takes a TypedDict, a Pydantic model or `list[...]`.
+- `pxt.Json[...]` takes a TypedDict, a Pydantic model, `list[...]`, `tuple[...]` or a dict of types, such as
+  `pxt.Json[{'a': pxt.Int}]`.
+- `pxt.Json[int]` raises `does not represent a valid JSON type`; a scalar column takes its own type, such as `pxt.Int`.
 - `pxt.Json` is untyped, and so is `pxt.Json[dict[str, str]]`, since a `dict` has no declared keys.
+- A Json value can contain dicts with string keys, lists, strings, numbers, booleans, `None`, PIL images, NumPy arrays
+  and bytes.
+- An insert of any other Python value into a Json column, such as a `datetime` or a set, fails with `not a valid
+  Pixeltable JSON object`; convert it first, as in `ts.isoformat()`.
 - An insert checks each value of a typed Json column: `missing required key: 'delay'`, `unexpected key: 'extra'`,
   and `expected float, got int` for an int in a `float` field.
 - A path into a typed column has the nullable form of the declared type: `first_stop` is `String | None`,
@@ -50,7 +56,11 @@ class Trips(TableModel, name='trips'):
 ## Paths
 
 - `.name` and `['name']` select a key, `[0]` and `[-1]` an element, `[1:3]` a slice, and `['*']` every element.
-- A key selected on a list applies to every element: `stops.delay` is the same as `stops['*'].delay`.
+- In a typed column, a key selected on a list applies to every element: `stops.delay` is the same as
+  `stops['*'].delay`.
+- The rest of the path also applies to each element: `stops.delay[-1]` indexes each delay and raises `cannot resolve
+  [-1] on primitive type`, while `stops[-1].delay` is the delay of the last stop.
+- In untyped Json, a key selected on a list yields null; `payload.orders['*'].price` selects the key in every element.
 - A method name takes precedence over a key of the same name: `payload.values` without a call raises
   `payload.values is the method values(); call it to get a value, or use payload['values'] for the JSON field`.
 - An attribute of the expression, such as `col_type`, also takes precedence over a key.
@@ -63,11 +73,16 @@ class Trips(TableModel, name='trips'):
 - `map()`, `filter()` and `sort()` take a lambda that receives one element, as in `late_stops` above.
 - `pxtf.map()`, `pxtf.filter()` and `pxtf.sort()` are the same functions.
 - Inside the lambda, conditions combine with `&`, `|` and `~`.
+- The lambda receives an expression, not a Python value: call methods such as `x.len()`, not Python functions such as
+  `len(x)`.
 - `sort()` without a lambda orders the elements by their own values.
 - `sort(asc=False)` reverses the order.
 - On lists: `len()`, `contains(value)`, `count(value)`, `flatten()`, `concat(other)` and `is_empty()`.
 - On lists of numbers: `sum()`, `min()`, `max()` and `mean()`.
 - For an empty list, `sum()` returns 0, and `min()`, `max()` and `mean()` return null.
+- Known issue (PXT-1817): a null element, such as one from a missing key in `stops.platform`, makes `sum()`, `min()`,
+  `max()` and `mean()` fail, and on a stored column the database raises the error. Drop the nulls first, as in
+  `stops.platform.filter(lambda x: x != None).max()`.
 - On objects: `get(key, default)`, `keys()`, `values()`, `items()`, `contains(key)` and `merge(other)`.
 - `merge(other)` takes the value from `other` for a key in both objects.
 - `len()` counts the elements of a list, the keys of an object or the characters of a string.

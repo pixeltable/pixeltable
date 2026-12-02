@@ -143,10 +143,10 @@ def _no_credential(purpose: str) -> excs.Error:
     return excs.AuthorizationError(
         excs.ErrorCode.MISSING_CREDENTIALS,
         f'A Pixeltable API key or sign-in is required to {purpose}.\n'
-        'Either run `pxt login`; or, with no account, run `pxt new` for a free trial database; '
-        'or set the `PIXELTABLE_API_KEY` environment variable to an existing key; '
-        'or put `api_key` in the `pixeltable` section of your user configuration file.\n'
-        'For details, see: https://docs.pixeltable.com/platform/configuration',
+        'To sign in, run `pxt login`; a person confirms its code in a browser. Without an account, run `pxt new` for '
+        'a free trial database. To use an existing key, set `PIXELTABLE_API_KEY`, or `api_key` in the `[pixeltable]` '
+        'section of `$PIXELTABLE_HOME/config.toml`.',
+        guide='cloud',
     )
 
 
@@ -229,8 +229,13 @@ def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> ex
         # the control plane accepted the credential and refused the operation, so signing in again cannot help
         holder = 'Your Pixeltable session' if sent.kind == 'session' else f'The API key from {sent.source}'
         return excs.AuthorizationError(
-            excs.ErrorCode.INSUFFICIENT_PRIVILEGES, f'{holder} is valid but is not permitted to {purpose}: {reason}.'
+            excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
+            f'{holder} is valid but is not permitted to {purpose}: {reason}. Sign in as a member of the '
+            "organization, or use one of the organization's API keys; `pxt key update NAME --grant ...` adds a grant "
+            'to a runtime key.',
+            guide='cloud',
         )
+    guide: excs.GuideTopic | None = None
     if sent.kind == 'session':
         message = f'Your Pixeltable session was rejected: {reason}. {auth.SIGN_IN_AGAIN}'
     elif sent.kind == 'trial':
@@ -240,12 +245,16 @@ def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> ex
             'ask its person to run `pxt login`. Otherwise, run `pxt logout`, then `pxt new`, to start another trial.'
         )
     else:
-        message = f'The API key from {sent.source} was rejected: {reason}.'
+        message = (
+            f'The API key from {sent.source} was rejected: {reason}. Replace it with a valid key, or remove it and '
+            'sign in with `pxt login`: an API key takes precedence over a session.'
+        )
+        guide = 'cloud'
     # PROVIDER_AUTH_ERROR, not PROVIDER_ERROR: a refused credential is not retryable, and retrying
     # one only delays the error. A 401 is always the control plane's own decision -- it answers 503,
     # never 401, when WorkOS is the thing that could not be reached.
     return excs.ExternalServiceError(
-        excs.ErrorCode.PROVIDER_AUTH_ERROR, message, provider='pixeltable_cloud', status_code=status_code
+        excs.ErrorCode.PROVIDER_AUTH_ERROR, message, guide=guide, provider='pixeltable_cloud', status_code=status_code
     )
 
 

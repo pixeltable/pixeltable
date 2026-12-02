@@ -172,7 +172,9 @@ def __pd_coltype_to_pxt_type(pd_dtype: DtypeObj, data_col: pd.Series, nullable: 
             return inferred_type.copy(nullable=nullable)
 
     raise excs.RequestError(
-        excs.ErrorCode.INVALID_TYPE, f'Could not infer Pixeltable type of column: {data_col.name} (dtype: {pd_dtype})'
+        excs.ErrorCode.INVALID_TYPE,
+        f'Could not infer Pixeltable type of column: {data_col.name} (dtype: {pd_dtype}). Set its type in '
+        f'`schema_overrides`, such as `schema_overrides={{{data_col.name!r}: pxt.String}}`.',
     )
 
 
