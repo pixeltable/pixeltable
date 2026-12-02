@@ -473,7 +473,8 @@ class TestService:
             # restarting a running local service interrupts its callers, so without a terminal it needs -f
             r = cli('service', 'update', str(app_file), target, '--json', check=False)
             assert r.returncode == 3
-            assert [n['command'] for n in r.json['next']] == [f'pxt service update {app_file} {target} --json -f']
+            next_command = shlex.join(['pxt', 'service', 'update', str(app_file), target, '--json', '-f'])
+            assert [n['command'] for n in r.json['next']] == [next_command]
             assert get_services(cli, target)['ingest']['pid'] == before['pid']
             r = cli('service', 'update', str(app_file), target, '-f', '--json')
         assert [s['status'] for s in r.json['services']] == ['applied']
