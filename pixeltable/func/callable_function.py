@@ -265,9 +265,14 @@ class CallableFunction(Function):
                 # since in that case the FunctionCall is part of an unresolved template; the check will be done again
                 # when the template is fully resolved.
                 if param.name in bound_args and not isinstance(bound_args[param.name], (exprs.Literal, exprs.Variable)):
+                    hint = (
+                        ''
+                        if self.is_builtin
+                        else f'; to pass a value that differs between rows, declare {param.name} as `Batch[...]`'
+                    )
                     raise excs.RequestError(
                         excs.ErrorCode.INVALID_ARGUMENT,
-                        f'{self.display_name}(): parameter {param.name} must be a constant value',
+                        f'{self.display_name}(): parameter {param.name} must be a constant value{hint}',
                     )
 
     def __repr__(self) -> str:

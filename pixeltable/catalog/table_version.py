@@ -59,6 +59,20 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
+_ADD_PK_COLUMN_HINT = (
+    'A primary key is declared when the table is created. Without `primary_key=True`, the column is added as a '
+    "regular column; to make it a key, create a new table with the key and insert this table's rows."
+)
+
+_ADD_COMPUTED_COLUMN_FIX = (
+    "To add the column anyway, pass `on_error='ignore'` to `add_computed_column()`: the failed cells are null, and the "
+    "column's `errortype` and `errormsg` record their errors."
+)
+
+_SCHEMA_UPDATE_FIX = f"Change the column's expression to handle that row, or change the row. {PY_RERUN_HINT}"
+
+_ADD_NON_NULLABLE_COLUMN_HINT = 'Declare it nullable, as in `pxt.String | None`.'
+
 
 def _plan_node_names(plan: 'exec.ExecNode') -> list[str]:
     """Node class names in plan-chain order (consumer first), for PlanAttrs.nodes."""
@@ -507,7 +521,8 @@ class TableVersion:
         # we're creating a new schema version
         self.bump_version(bump_schema_version=True)
         self._add_index_md(col, idx_name, idx)
-        status = self._materialize_new_columns(print_stats=False, on_error='abort')
+        # an index column records an error in its cell metadata rather than aborting, so no fix_hint applies
+        status = self._materialize_new_columns(print_stats=False, on_error='abort', fix_hint='')
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Added index {idx_name} on column {col.name} to table {self.name}')
@@ -639,7 +654,8 @@ class TableVersion:
             if col.is_pk:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add primary key column {col.name!r} after table creation',
+                    f'Cannot add primary key column {col.name!r} after table creation. {_ADD_PK_COLUMN_HINT}',
+                    guide='tables',
                 )
             # TODO: check this elsewhere?
             if not col.col_type.nullable and not col.is_computed:
@@ -648,7 +664,9 @@ class TableVersion:
                 if row_count > 0:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows',
+                        f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows. '
+                        f'{_ADD_NON_NULLABLE_COLUMN_HINT}',
+                        guide='tables',
                     )
             col.tbl_handle = self.handle
             col.id = self.next_col_id()
@@ -706,7 +724,9 @@ class TableVersion:
         start_ts = time.perf_counter()
         self.bump_version(bump_schema_version=True)
         self._apply_column_changes_md(cols, ())
-        status = self._materialize_new_columns(print_stats=print_stats, on_error=on_error)
+        status = self._materialize_new_columns(
+            print_stats=print_stats, on_error=on_error, fix_hint=_ADD_COMPUTED_COLUMN_FIX
+        )
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Added columns {[col.name for col in cols]} to table {self.name}, new version: {self.version}')
@@ -733,7 +753,9 @@ class TableVersion:
             if not col.col_type.nullable and not col.is_computed and row_count > 0:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows',
+                    f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows. '
+                    f'{_ADD_NON_NULLABLE_COLUMN_HINT}',
+                    guide='tables',
                 )
 
         next_pos = self._next_col_pos()
@@ -755,7 +777,7 @@ class TableVersion:
             self.path.clear_cached_md()
 
     def _populate_columns(
-        self, cols: Iterable[Column], print_stats: bool, on_error: Literal['abort', 'ignore']
+        self, cols: Iterable[Column], print_stats: bool, on_error: Literal['abort', 'ignore'], fix_hint: str
     ) -> UpdateStatus:
         """Compute and store the values of cols. The columns must be already recorded in this version's metadata.
 
@@ -782,7 +804,9 @@ class TableVersion:
             with get_runtime().report_progress():
                 try:
                     plan.ctx.title = self.display_str()
-                    excs_per_col = self.store_tbl.write_column(col, plan, on_error == 'abort' and col not in idx_cols)
+                    excs_per_col = self.store_tbl.write_column(
+                        col, plan, on_error == 'abort' and col not in idx_cols, fix_hint
+                    )
                 except sql_exc.DBAPIError as exc:
                     get_runtime().catalog.convert_sql_exc(exc, self.id, self.handle, convert_db_excs=True)
                     # If it wasn't converted, re-raise as a generic Pixeltable error
@@ -979,7 +1003,7 @@ class TableVersion:
         """Make the store changes of a schema change prepared by apply_schema_change_md(), and write the new version's
         metadata."""
         assert self.is_mutable
-        status = self._materialize_new_columns(print_stats=False, on_error='abort')
+        status = self._materialize_new_columns(print_stats=False, on_error='abort', fix_hint=_SCHEMA_UPDATE_FIX)
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Applied model updates to table {self.name}, new version: {self.version}')
@@ -1007,7 +1031,8 @@ class TableVersion:
             if col.is_pk:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add primary key column {col.name!r} after table creation',
+                    f'Cannot add primary key column {col.name!r} after table creation. {_ADD_PK_COLUMN_HINT}',
+                    guide='tables',
                 )
             col.tbl_handle = self.handle
             col.id = self.next_col_id()
@@ -1048,10 +1073,13 @@ class TableVersion:
             # the altered value expressions are part of the CVMD that create_add_column_plan() reads
             self.path.clear_cached_md()
 
-    def _materialize_new_columns(self, print_stats: bool, on_error: Literal['abort', 'ignore']) -> UpdateStatus:
+    def _materialize_new_columns(
+        self, print_stats: bool, on_error: Literal['abort', 'ignore'], fix_hint: str
+    ) -> UpdateStatus:
         """Materialize the columns and indexes added by the current schema version in the store.
 
-        Do not recompute altered computed columns."""
+        Do not recompute altered computed columns. With on_error='abort', the error for a computed column that raises
+        ends with fix_hint, the user's next action."""
         new_cols: list[Column] = [
             col for col in self.cols_by_id.values() if col.schema_version_add == self.schema_version
         ]
@@ -1066,7 +1094,9 @@ class TableVersion:
         for col in new_cols:
             if col.is_stored:
                 self.store_tbl.add_column(col, if_not_exists=False)
-        status = self._populate_columns(self._topological_order(new_cols), print_stats=print_stats, on_error=on_error)
+        status = self._populate_columns(
+            self._topological_order(new_cols), print_stats=print_stats, on_error=on_error, fix_hint=fix_hint
+        )
         for idx_id in new_idx_ids:
             self.store_tbl.create_index(idx_id)
         return status
@@ -1465,7 +1495,9 @@ class TableVersion:
         if len(unmatched_rows) > 0:
             if error_if_not_exists:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.ROW_NOT_FOUND, f'batch_update(): {len(unmatched_rows)} row(s) not found'
+                    excs.ErrorCode.ROW_NOT_FOUND,
+                    f"batch_update(): {len(unmatched_rows)} row(s) not found. Pass `if_not_exists='insert'` to "
+                    "insert them, or `if_not_exists='ignore'` to skip them.",
                 )
             if insert_if_not_exists:
                 if not self.is_insertable:
@@ -1535,7 +1567,8 @@ class TableVersion:
                 )
             if col.col_type.is_media_type() and not allow_media:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r} is a media column and cannot be updated'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'batch_update() cannot update the media column {col_name!r}; use update() with `where=` instead.',
                 )
 
             # make sure that the value is compatible with the column type, whose dict schemas are closed on update
@@ -1776,8 +1809,29 @@ class TableVersion:
         analysis_info = Planner.analyze(self.path, pred)
         # for now we require that the updated rows can be identified via SQL, rather than via a Python filter
         if analysis_info.filter is not None:
+            pk = self.primary_key
+            if len(pk) == 1:
+                fix = (
+                    f'collect the keys of the matching rows, as in `keys = t.where(...).select(t.{pk[0]}).collect()'
+                    f"['{pk[0]}']`, then pass `where=t.{pk[0]}.isin(keys)`"
+                )
+            elif len(pk) > 1:
+                key_cols = ', '.join(f't.{name}' for name in pk)
+                key_match = ' & '.join(f"(t.{name} == r['{name}'])" for name in pk)
+                fix = (
+                    f'collect the keys of the matching rows, as in `rows = t.where(...).select({key_cols}).collect()`, '
+                    f'then build one `{key_match}` per row `r`, join them with `|` and pass the result as `where`'
+                )
+            else:
+                fix = (
+                    'add a computed column with the condition, as in `t.add_computed_column(wide=t.img.width > 100)`, '
+                    'then pass `where=t.wide == True`'
+                )
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Filter not expressible in SQL: {analysis_info.filter!s}'
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Filter not expressible in SQL: {analysis_info.filter!s}. The `where` condition must run in SQL; '
+                f'{fix}.',
+                guide='tables',
             )
 
     def delete(self, where: exprs.Expr | None = None) -> UpdateStatus:
@@ -1931,8 +1985,7 @@ class TableVersion:
             view.get()._revert()
 
         # force reload on next operation
-        self.is_validated = False
-        get_runtime().catalog.remove_tbl_version(self.key)
+        get_runtime().catalog.invalidate_version(self.id, old_version)
 
         # delete newly-added data
         # Do this at the end, after all DB operations have completed.
@@ -2177,18 +2230,11 @@ class TableVersion:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'Snapshot does not support indices')
         candidates = [info for info in self.idxs_by_col.get(col.qid, []) if isinstance(info.idx, idx_cls)]
         if len(candidates) == 0:
-            raise excs.NotFoundError(
-                excs.ErrorCode.INDEX_NOT_FOUND, f'No {idx_cls.display_name()} index found for column {col.name!r}'
-            )
+            raise idx_cls.not_found_error(col.name)
         if len(candidates) > 1 and idx_name is None:
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column {col.name!r} has multiple {idx_cls.display_name()} indices; specify `idx_name` instead',
-            )
+            raise idx_cls.ambiguous_error(col.name, (info.name for info in candidates))
         if idx_name is not None and idx_name not in [info.name for info in candidates]:
-            raise excs.NotFoundError(
-                excs.ErrorCode.INDEX_NOT_FOUND, f'Index {idx_name!r} not found for column {col.name!r}'
-            )
+            raise idx_cls.name_not_found_error(idx_name, col.name)
         return candidates[0] if idx_name is None else next(info for info in candidates if info.name == idx_name)
 
     def get_idx_by_name(self, name: str) -> TableVersion.IndexInfo | None:

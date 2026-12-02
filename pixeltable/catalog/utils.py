@@ -281,3 +281,16 @@ def rebase_table_md(tbl_md: TableMetadata, catalog_uri: Path) -> TableMetadata:
 
 def _rebase_path(path_str: str, catalog_uri: Path) -> str:
     return str(Path.parse(path_str, allow_versioned_path=True).with_catalog(catalog_uri))
+
+
+def check_no_cellmd_refs(value_expr: exprs.Expr) -> None:
+    """Raise if value_expr reads the errortype or errormsg property of a column."""
+    for e in value_expr.subexprs(expr_class=exprs.ColumnPropertyRef, traverse_matches=False):
+        if e.is_cellmd_prop():
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Use of a reference to the {e.prop.name.lower()!r} property of another column '
+                f'is not allowed in a computed column. Read it in a query instead, such as '
+                f'`t.where(t.{e!s} != None)`.',
+                guide='tables',
+            )

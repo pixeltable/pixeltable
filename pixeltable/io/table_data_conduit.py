@@ -22,6 +22,7 @@ import pixeltable as pxt
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 from pixeltable.catalog import fold_identifier, fold_mapping_keys
+from pixeltable.catalog.globals import NULLABLE_HINT
 from pixeltable.io.pandas import _df_check_primary_key_values, _df_prepare_columns, _df_rows, df_infer_schema
 from pixeltable.utils.http import fetch_url
 from pixeltable.utils.pydantic import is_json_convertible
@@ -30,11 +31,25 @@ from .schema import normalize_schema_names
 
 _logger = logging.getLogger(__name__)
 
+_COMPUTED_COLUMN_HINT = (
+    'Leave it out: Pixeltable computes it, and `insert(..., return_rows=True)` returns the computed values. To supply '
+    'the value, declare an input column instead.'
+)
+
 
 if TYPE_CHECKING:
     import datasets  # type: ignore[import-untyped]
 
     from pixeltable.api import RowData, TableDataSource
+
+
+def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
+    """Return the detail of the error for val, which col_type refuses with e, and the guide that explains it."""
+    msg = str(e)
+    detail = msg[0].lower() + msg[1:]
+    if val is None:
+        return f'{detail}. {NULLABLE_HINT}', 'tables'
+    return detail, 'json' if col_type.is_json_type() else None
 
 
 class TableDataConduitFormat(str, enum.Enum):
@@ -112,9 +127,14 @@ class TableDataConduit:
             return ParquetTableDataConduit.from_tds(tds)
         if tds.is_rowdata_structure(tds.source) or isinstance(tds.source, Iterator):
             return RowDataTableDataConduit.from_tds(tds)
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Unsupported data source type: {type(tds.source)}'
+        msg = (
+            f'Unsupported data source type: {type(tds.source)}. Pass a list of dicts or Pydantic models, a pandas '
+            'DataFrame, a Hugging Face dataset, a `Table` or `Query`, or the path or URL of a CSV, Excel, JSON or '
+            'Parquet file.'
         )
+        if isinstance(tds.source, pxt.ResultSet):
+            msg += ' For a `ResultSet` from `collect()`, pass `list(result_set)`.'
+        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg)
 
     def __post_init__(self) -> None:
         """If no extra_fields were provided, initialize to empty dict"""
@@ -187,7 +207,9 @@ class TableDataConduit:
         missing_cols = self.reqd_col_names - mapped_col_to_original_col.keys()
         if len(missing_cols) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.MISSING_REQUIRED, f'Missing required column(s) ({", ".join(missing_cols)})'
+                excs.ErrorCode.MISSING_REQUIRED,
+                f'Missing required column(s) ({", ".join(missing_cols)}). {NULLABLE_HINT}',
+                guide='tables',
             )
 
 
@@ -266,25 +288,33 @@ class RowDataTableDataConduit(TableDataConduit):
         missing_cols = self.reqd_col_names - folded_input_row.keys()
         if len(missing_cols) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.MISSING_REQUIRED, f'Missing required column(s) ({", ".join(missing_cols)}) in row {row}'
+                excs.ErrorCode.MISSING_REQUIRED,
+                f'Missing required column(s) ({", ".join(missing_cols)}) in row {row}. {NULLABLE_HINT}',
+                guide='tables',
             )
         for col_name, val in folded_input_row.items():
             if col_name not in self.pxt_schema:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column name {col_name} in row {row}'
+                    excs.ErrorCode.COLUMN_NOT_FOUND,
+                    f'Unknown column name {col_name} in row {row}. The columns of table {self.tbl_name!r} are '
+                    f'{", ".join(self.pxt_schema)}. Leave {col_name!r} out of the row, or add the column first.',
+                    guide='tables',
                 )
             if col_name in self.computed_col_names:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Value for computed column {col_name} in row {row}'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Value for computed column {col_name} in row {row}. {_COMPUTED_COLUMN_HINT}',
+                    guide='tables',
                 )
             # basic sanity checks here
             try:
                 checked_val = self.pxt_schema[col_name].create_literal(val)
             except TypeError as e:
-                msg = str(e)
+                detail, guide = _invalid_value_detail(e, val, self.pxt_schema[col_name])
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Error in column {col_name}: {msg[0].lower() + msg[1:]}\nRow: {row}',
+                    f'Error in column {col_name}: {detail}\nRow: {row}',
+                    guide=guide,
                 ) from e
             output_row[col_name] = checked_val
         return output_row
@@ -794,7 +824,9 @@ class PydanticTableDataConduit(TableDataConduit):
             for col_name in sorted_reqd_cols:
                 if raw_row.get(col_name) is None:
                     raise excs.RequestError(
-                        excs.ErrorCode.MISSING_REQUIRED, f'Missing required column {col_name!r} in row {i}'
+                        excs.ErrorCode.MISSING_REQUIRED,
+                        f'Missing required column {col_name!r} in row {i}. {NULLABLE_HINT}',
+                        guide='tables',
                     )
             self.dumped_rows[i] = self._convert_row(i, raw_row)
 
@@ -817,10 +849,11 @@ class PydanticTableDataConduit(TableDataConduit):
             try:
                 pxt_row[col_name] = col_type.create_literal(val)
             except TypeError as e:
-                msg = str(e)
+                detail, guide = _invalid_value_detail(e, val, col_type)
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Error in column {col_name!r} (row {i}): {msg[0].lower() + msg[1:]}',
+                    f'Error in column {col_name!r} (row {i}): {detail}',
+                    guide=guide,
                 ) from e
         return pxt_row
 

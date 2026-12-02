@@ -69,12 +69,14 @@ class BtreeIndex(IndexBase):
             if c.is_iterator_col:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot create a B-tree index on column {c.name!r}, which is produced by an iterator.',
+                    f'Cannot create a B-tree index on column {c.name!r}, which is produced by an iterator. A B-tree '
+                    'index on a media column requires an input column; index a scalar column instead.',
                 )
             if c.is_computed:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot create a B-tree index on computed media column {c.name!r}.',
+                    f'Cannot create a B-tree index on computed media column {c.name!r}. A B-tree index on a media '
+                    'column requires an input column; index a scalar column instead.',
                 )
 
     def create_value_expr(self, c: 'catalog.ColumnVersionMd') -> exprs.Expr:

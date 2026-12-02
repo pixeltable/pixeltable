@@ -1064,11 +1064,11 @@ class Env:
                 if not package_info.is_installed:
                     # Still not found.
                     if not_installed_msg is None:
-                        not_installed_msg = f'This feature requires the `{package_name}` package'
-                    raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'{not_installed_msg}. To install it, run: `pip install -U {package_info.library_name}`',
-                    )
+                        not_installed_msg = (
+                            f'This feature requires the `{package_name}` package. To install it, run: '
+                            f'`pip install -U {package_info.library_name}`'
+                        )
+                    raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
 
             if min_version is None:
                 return
