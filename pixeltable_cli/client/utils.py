@@ -5,6 +5,7 @@ stdlib plus psutil, so importing this on every `pxt` invocation stays cheap."""
 
 import contextlib
 import http.client
+import io
 import json
 import os
 import platform
@@ -37,6 +38,30 @@ from pixeltable_cli.utils import (
 )
 
 _IS_WINDOWS = platform.system() == 'Windows'
+
+# Set by coding agents in the environment of the commands they run, as @vercel/detect-agent reads
+# them: variable -> agent. Left out: CURSOR_TRACE_ID and REPL_ID, which every Cursor terminal and
+# Replit shell carries, and the COPILOT_* settings, which a person's shell profile can export.
+AGENT_MARKERS = {
+    'CURSOR_AGENT': 'cursor',
+    'GEMINI_CLI': 'gemini',
+    'CODEX_SANDBOX': 'codex',
+    'CODEX_CI': 'codex',
+    'CODEX_THREAD_ID': 'codex',
+    'ANTIGRAVITY_AGENT': 'antigravity',
+    'AUGMENT_AGENT': 'augment',
+    'OPENCODE_CLIENT': 'opencode',
+    'CLAUDECODE': 'claude',
+    'CLAUDE_CODE': 'claude',
+}
+
+
+def coding_agent() -> str | None:
+    """Return the name of the coding agent whose marker is set in the environment, if any."""
+    if os.environ.get('CURSOR_EXTENSION_HOST_ROLE') == 'agent-exec':
+        return 'cursor'
+    return next((agent for marker, agent in AGENT_MARKERS.items() if os.environ.get(marker, '') != ''), None)
+
 
 # shared exit codes for all commands
 EXIT_IN_AGREEMENT = 0
@@ -339,6 +364,7 @@ class RequestFailedError(Exception):
     detail: str  # the reason, without the status
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
+    guide: str | None  # the topic of the agent guide that explains the error, such as 'tables'
 
     def __init__(
         self,
@@ -351,6 +377,7 @@ class RequestFailedError(Exception):
         detail: str | None = None,
         as_written: bool = False,
         retry_after: float | None = None,
+        guide: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -360,6 +387,7 @@ class RequestFailedError(Exception):
         self.detail = detail or message
         self.as_written = as_written
         self.retry_after = retry_after
+        self.guide = guide
 
     @classmethod
     def from_response(cls, e: urllib.error.HTTPError) -> 'RequestFailedError':
@@ -373,6 +401,7 @@ class RequestFailedError(Exception):
         retryable = body.get('retryable')
         error_code = body.get('error_code')
         retry_after = body.get('retry_after')
+        guide = body.get('guide')
         if not isinstance(error_code, str):
             # the daemon's HTTP layer answers an unknown route, a refused host or an oversized body with no code
             error_code = 'INTERNAL_ERROR' if e.code >= 500 else f'HTTP_{e.code}'
@@ -387,6 +416,7 @@ class RequestFailedError(Exception):
             detail=detail,
             as_written=as_written,
             retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
+            guide=guide if isinstance(guide, str) else None,
         )
 
     @property
@@ -401,7 +431,9 @@ class RequestFailedError(Exception):
 
     def report(self) -> None:
         if json_requested():
-            print_error_document(self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after)
+            print_error_document(
+                self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after, guide=self.guide
+            )
             sys.stdout.flush()
         if self.as_written:
             line = str(self)
@@ -616,11 +648,14 @@ def error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> dict[str, Any]:
-    """A failure's --json fields: error_code, message, retryable, retry_after, next."""
+    """A failure's --json fields: error_code, message, retryable, retry_after, guide, next."""
     doc: dict[str, Any] = {'error_code': error_code, 'message': message, 'retryable': retryable}
     if retry_after is not None:
         doc['retry_after'] = retry_after
+    if guide is not None:
+        doc['guide'] = guide
     if next_steps is not None:
         doc['next'] = next_steps
     return doc
@@ -633,9 +668,12 @@ def print_error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> None:
     """Prints a failure as the one --json document on stdout."""
-    doc = error_document(error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after)
+    doc = error_document(
+        error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after, guide=guide
+    )
     print(json.dumps(doc, indent=2))
 
 
@@ -727,12 +765,37 @@ def refuse_destructive(prog: str, destructive: int, *, force: bool, on_refusal: 
     sys.exit(EXIT_REFUSED)
 
 
+def fail(
+    prog: str,
+    message: str,
+    error_code: str,
+    as_json: bool,
+    *,
+    retryable: bool = False,
+    retry_after: int | None = None,
+    guide: str | None = None,
+    exit_code: int = EXIT_ERROR,
+) -> NoReturn:
+    """Report a failure of prog on stderr, and with as_json also as the --json document on stdout; then exit."""
+    if as_json:
+        print_error_document(error_code, message, retryable=retryable, retry_after=retry_after, guide=guide)
+    flush_stdout()
+    print(f'{prog}: {message}', file=sys.stderr)
+    sys.exit(exit_code)
+
+
 def flush_stdout() -> None:
     # stdout is block-buffered on a pipe; flush it before stderr emits the refusal line
     try:
         sys.stdout.flush()
     except OSError:
         pass
+
+
+def escape_unencodable_stdout() -> None:
+    # on Windows, stdout to a pipe uses the locale's code page, which lacks most characters
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors='backslashreplace')
 
 
 def print_json_schema(adapter: pydantic.TypeAdapter) -> None:

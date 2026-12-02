@@ -20,6 +20,11 @@ from .base import IndexBase
 MAX_EMBEDDING_VECTOR_LENGTH = 2000
 MAX_EMBEDDING_HALFVEC_LENGTH = 4000
 
+_BIND_HINT = (
+    'Bind any other required parameter with `.using()`, such as '
+    "`pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')`."
+)
+
 
 class EmbeddingIndex(IndexBase):
     """
@@ -77,8 +82,9 @@ class EmbeddingIndex(IndexBase):
         ):
             raise excs.RequestError(
                 excs.ErrorCode.MISSING_REQUIRED,
-                'At least one of `embed`, `string_embed`, `image_embed`, `audio_embed`, '
-                '`video_embed`, or `document_embed` must be specified',
+                'An embedding index needs an embedding function: pass `embedding=`, or one of `string_embed=`, '
+                '`image_embed=`, `audio_embed=`, `video_embed=` or `document_embed=`.',
+                guide='indexes',
             )
 
         metric_names = [m.name.lower() for m in self.Metric]
@@ -96,9 +102,10 @@ class EmbeddingIndex(IndexBase):
             if not resolved_fn.is_storable:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'The {embed_type.name.lower()} embedding `{resolved_fn.display_name}()` was created with '
-                    f'`.apply()` or defined as a local function.\n'
-                    'To use it in an embedding index, define it as a module-level `@pxt.udf` and use that instead.',
+                    f'The {embed_type.name.lower()} embedding `{resolved_fn.display_name}()` has no module path that '
+                    f'Pixeltable can import, because it was made with `.apply()` or from a lambda. '
+                    f'{exprs.expr.UDF_MODULE_HINT}',
+                    guide='udfs',
                 )
 
         # Validate array column shape
@@ -156,7 +163,10 @@ class EmbeddingIndex(IndexBase):
         if c.col_type._type not in self.embeddings:
             raise excs.RequestError(
                 excs.ErrorCode.TYPE_MISMATCH,
-                f'The specified embedding function does not support the type `{c.col_type}` of column {c.name!r}.',
+                f'The specified embedding function does not support the type `{c.col_type}` of column {c.name!r}. '
+                f'Pass `embedding=` or `{c.col_type._type.name.lower()}_embed=` with a function whose parameter has '
+                f'type `{c.col_type._to_base_str()}`.',
+                guide='indexes',
             )
 
         embed_fn = self.embeddings[c.col_type._type]
@@ -304,7 +314,8 @@ class EmbeddingIndex(IndexBase):
                     raise excs.RequestError(
                         excs.ErrorCode.INVALID_CONFIGURATION,
                         f'The function `{embed_fn.display_name}` is not a valid {embed_type.name.lower()} '
-                        f'embedding: it must take a single {embed_type.name.lower()} parameter',
+                        f'embedding: it must take a single {embed_type.name.lower()} parameter. {_BIND_HINT}',
+                        guide='indexes',
                     )
                 embeddings[embed_type] = resolved_fn
             elif embed is not None:
@@ -318,7 +329,8 @@ class EmbeddingIndex(IndexBase):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_CONFIGURATION,
                 f'The function `{embed.display_name}` is not a valid embedding: '
-                'it must take a single string, image, audio, video, or document parameter',
+                f'it must take a single string, image, audio, video, or document parameter. {_BIND_HINT}',
+                guide='indexes',
             )
         return embeddings
 
@@ -372,13 +384,17 @@ class EmbeddingIndex(IndexBase):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_CONFIGURATION,
                 f'The function `{embed_fn.display_name}` is not a valid embedding: '
-                f'it must return a 1-dimensional array, but returns {return_type}',
+                f'it must return a 1-dimensional array, but returns {return_type}. Declare a return type with one '
+                'dimension of fixed length, such as `-> pxt.Array[(384,), pxt.Float]`.',
             )
         if shape[0] is None:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_CONFIGURATION,
                 f'The function `{embed_fn.display_name}` is not a valid embedding: '
-                f'it must return a 1-dimensional array of a specific length',
+                "it must return a 1-dimensional array of a specific length. Declare the length in a UDF's return "
+                'type, such as `-> pxt.Array[(384,), pxt.Float]`; pass it to a provider function in '
+                "`.using()`, such as `model_kwargs={'dimensions': 1536}` for `openai.embeddings()`.",
+                guide='providers',
             )
         if shape[0] <= 0:
             raise excs.RequestError(

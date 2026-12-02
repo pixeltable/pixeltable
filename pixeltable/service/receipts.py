@@ -123,6 +123,7 @@ def raise_if_unsuccessful(db_path: catalog.Path, receipts: Sequence[GenerationRe
             raise excs.ExternalServiceError(
                 excs.ErrorCode.PROVIDER_ERROR,
                 f'{_describe(db_path, r)} failed: {r.failure_reason}\n{_retry_hint(db_path, r)}',
+                guide='cloud',
                 provider='pixeltable_cloud',
             )
         if r.superseded:
@@ -174,7 +175,8 @@ def _status_hint(db_path: catalog.Path, receipt: GenerationReceipt) -> str:
 def _retry_hint(db_path: catalog.Path, receipt: GenerationReceipt) -> str:
     if receipt.service_name is None:
         return f'Run `pxt db retry {db_path.uri_str}` to try it again, or change the project and update again.'
+    service_uri = _service_uri(db_path, receipt)
     return (
-        f'Run `pxt service retry {_service_uri(db_path, receipt)}` to try it again, or change the service and '
-        'update again.'
+        f'Run `pxt service logs {service_uri}` to read its console output, which contains the traceback of a failed '
+        f'start. Then run `pxt service retry {service_uri}` to try it again, or change the service and update again.'
     )

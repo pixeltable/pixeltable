@@ -43,9 +43,9 @@ class JsonPath(Expr):
             path_elements = []
 
         if anchor is not None:
-            col_type = self.__resolve_type(anchor.col_type, path_elements)
+            col_type = self.__resolve_type(anchor.col_type, path_elements, per_element=False)
         elif root_type is not None:
-            col_type = self.__resolve_type(root_type, path_elements)
+            col_type = self.__resolve_type(root_type, path_elements, per_element=False)
         else:
             col_type = ts.JsonType(nullable=True)
         super().__init__(col_type)
@@ -83,7 +83,13 @@ class JsonPath(Expr):
             raise AssertionError(f'Invalid JsonPath element: {el}')
 
     @classmethod
-    def __resolve_type(cls, col_type: ts.ColumnType, path_elements: list[str | int | slice]) -> ts.ColumnType:
+    def __resolve_type(
+        cls, col_type: ts.ColumnType, path_elements: list[str | int | slice], per_element: bool
+    ) -> ts.ColumnType:
+        """Return the type of path_elements applied to col_type.
+
+        per_element is True when a key selected on a list applies path_elements to each element of that list.
+        """
         if len(path_elements) == 0:
             # JsonPath expressions always have `nullable=True`, regardless of the schema. This is because
             # schema validation is optional in some runtime contexts, so it's possible to encounter data
@@ -95,10 +101,15 @@ class JsonPath(Expr):
         if not isinstance(col_type, ts.JsonType):
             # There are more path elements, but we've arrived at something other than JsonType;
             # fall back on general JsonType.
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Invalid JsonPath: cannot resolve {cls.__errstr(el)} on primitive type `{col_type}`',
-            )
+            msg = f'Invalid JsonPath: cannot resolve {cls.__errstr(el)} on primitive type `{col_type}`'
+            if per_element and isinstance(el, (int, slice)):
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'{msg}. Selecting a key on a list applies the rest of the path to each element, so index the '
+                    'list before the key, as in `stops[-1].delay` rather than `stops.delay[-1]`.',
+                    guide='json',
+                )
+            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg)
 
         schema = col_type.type_schema
         if schema is None:
@@ -111,21 +122,23 @@ class JsonPath(Expr):
         if el == '*' and isinstance(schema.type_spec, list):
             # '*' is a no-op for type resolution purposes; it simply confirms that the type schema is a list and
             # selects all elements.
-            return cls.__resolve_type(col_type, path_elements[1:])
+            return cls.__resolve_type(col_type, path_elements[1:], per_element)
 
         if isinstance(el, str) and isinstance(schema.type_spec, dict):
             # Dict key resolution. A key that the schema doesn't declare can have any value.
             if el not in schema.type_spec:
                 return ts.JsonType(nullable=True)
-            return cls.__resolve_type(schema.type_spec[el], path_elements[1:])
+            return cls.__resolve_type(schema.type_spec[el], path_elements[1:], per_element)
 
         if isinstance(el, str) and isinstance(schema.type_spec, list):
             # Key resolution on a list: acts transitively on all elements of the list. This corresponds to
             # expressions like `col.f1[0:3].f2` where f1 is a list of dicts, extracting `f2` from each dict in the
             # list.
-            type_spec = [cls.__resolve_type(t, path_elements) for t in schema.type_spec]
+            type_spec = [cls.__resolve_type(t, path_elements, per_element=True) for t in schema.type_spec]
             variadic_type = (
-                cls.__resolve_type(schema.variadic_type, path_elements) if schema.variadic_type is not None else None
+                cls.__resolve_type(schema.variadic_type, path_elements, per_element=True)
+                if schema.variadic_type is not None
+                else None
             )
             return ts.JsonType(ts.JsonType.TypeSchema(type_spec, variadic_type=variadic_type), nullable=True)
 
@@ -133,26 +146,26 @@ class JsonPath(Expr):
             if el >= 0:
                 # Positive index on tuple
                 if el < len(schema.type_spec):
-                    return cls.__resolve_type(schema.type_spec[el], path_elements[1:])
+                    return cls.__resolve_type(schema.type_spec[el], path_elements[1:], per_element)
                 elif schema.variadic_type is not None:
-                    return cls.__resolve_type(schema.variadic_type, path_elements[1:])
+                    return cls.__resolve_type(schema.variadic_type, path_elements[1:], per_element)
             elif schema.variadic_type is None:
                 # Negative index on fixed-length tuple
                 if -el <= len(schema.type_spec):
-                    return cls.__resolve_type(schema.type_spec[el], path_elements[1:])
+                    return cls.__resolve_type(schema.type_spec[el], path_elements[1:], per_element)
             else:
                 # Negative index on variadic tuple: we don't know which element it will reference, so we need to
                 # find the supertype of all possible types it could reference
                 relevant_types = [*schema.type_spec[el:], schema.variadic_type]
                 supertype = ts.ColumnType.common_supertype(relevant_types)
                 if supertype is not None:
-                    return cls.__resolve_type(supertype, path_elements[1:])
+                    return cls.__resolve_type(supertype, path_elements[1:], per_element)
 
         if isinstance(el, slice) and isinstance(schema.type_spec, list):
             if schema.variadic_type is None:
                 # Slice on fixed-length tuple
                 new_type = ts.JsonType(ts.JsonType.TypeSchema(type_spec=schema.type_spec[el]), nullable=True)
-                return cls.__resolve_type(new_type, path_elements[1:])
+                return cls.__resolve_type(new_type, path_elements[1:], per_element)
             elif (el.start is None or el.start >= 0) and (el.stop is None or el.stop >= 0):
                 # Slice with positive indices on variadic tuple.
                 type_spec = schema.type_spec[el]
@@ -162,7 +175,7 @@ class JsonPath(Expr):
                 new_type = ts.JsonType(
                     ts.JsonType.TypeSchema(type_spec=type_spec, variadic_type=variadic_type), nullable=True
                 )
-                return cls.__resolve_type(new_type, path_elements[1:])
+                return cls.__resolve_type(new_type, path_elements[1:], per_element)
             else:
                 # Slice with negative indices on variadic tuple: just make this a variadic tuple of the supertype.
                 # We could try to do something more clever in certain cases, but it's such an edge case that it's
@@ -171,7 +184,7 @@ class JsonPath(Expr):
                 supertype = ts.ColumnType.common_supertype([*schema.type_spec, schema.variadic_type])
                 if supertype is not None:
                     new_type = ts.JsonType(ts.JsonType.TypeSchema([], variadic_type=supertype), nullable=True)
-                    return cls.__resolve_type(new_type, path_elements[1:])
+                    return cls.__resolve_type(new_type, path_elements[1:], per_element)
 
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,

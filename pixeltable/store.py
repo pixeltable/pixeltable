@@ -401,8 +401,10 @@ class StoreBase:
         conn.execute(stmt)
 
     @telemetry.spanned('pixeltable.store.write_column', nest_children=True)
-    def write_column(self, col: catalog.Column, exec_plan: ExecNode, abort_on_exc: bool) -> int:
+    def write_column(self, col: catalog.Column, exec_plan: ExecNode, abort_on_exc: bool, fix_hint: str) -> int:
         """Populate store column of a computed column with values produced by an execution plan
+
+        With abort_on_exc, the error for a row that raises ends with fix_hint, the user's next action.
 
         Returns:
             number of rows with exceptions
@@ -453,9 +455,17 @@ class StoreBase:
                         for row in row_batch:
                             if abort_on_exc and row.has_exc():
                                 exc = row.get_first_exc()
+                                exc_msg = str(exc)
+                                guide: excs.GuideTopic = 'tables'
+                                if isinstance(exc, excs.Error):
+                                    exc_msg = exc.message
+                                    if exc.guide is not None:
+                                        guide = exc.guide
                                 raise excs.RequestError(
                                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                                    f'Error while evaluating computed column {col.name!r}:\n{exc}',
+                                    f'Error while evaluating computed column {col.name!r} for an existing row:\n'
+                                    f'{exc_msg}\n{fix_hint}',
+                                    guide=guide,
                                 ) from exc
                             table_row, num_row_exc = row_builder.create_store_table_row(row, None, row.pk)
                             num_excs += num_row_exc
@@ -647,11 +657,21 @@ class StoreBase:
                 and e.orig.diag.constraint_name is not None
                 and e.orig.diag.constraint_name == self.pk_constraint_name(self.tbl_version.get())
             ):
+                pk_cols = self.tbl_version.get().primary_key_columns()
                 detail = e.orig.diag.message_detail or ''
-                for col in self.tbl_version.get().primary_key_columns():
-                    detail = detail.replace(col.store_name(), col.name)
+                # Postgres reports the store columns, or an index expression such as left(col_3, 2048)
+                match = re.fullmatch(r'Key \(.*?\)=\((.*)\) already exists\.', detail, flags=re.DOTALL)
+                if match is not None:
+                    detail = f'({", ".join(col.name for col in pk_cols)})=({match[1]}) already exists'
+                else:
+                    for col in pk_cols:
+                        detail = detail.replace(col.store_name(), col.name)
                 raise excs.RequestError(
-                    excs.ErrorCode.CONSTRAINT_VIOLATION, f'Duplicate primary key value: {detail}'
+                    excs.ErrorCode.CONSTRAINT_VIOLATION,
+                    f'Duplicate primary key value: {detail.rstrip(".")}. To skip the rows whose key exists, pass '
+                    "`if_exists='ignore'` to `insert()`; to update them, call "
+                    "`batch_update(rows, if_not_exists='insert')`.",
+                    guide='tables',
                 ) from e
             raise
 

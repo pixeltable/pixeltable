@@ -1016,6 +1016,11 @@ KNOWN_CONFIG_OPTIONS: dict[str, dict[str, Any]] = {
         'db': 'Postgres database name',
         'file_cache_size_g': 'Size of the file cache in GB',
         'file_cache_lease_s': 'Seconds a cached media file is protected from eviction after it is accessed',
+        'cpu_pool_size': (
+            'Number of threads for CPU-bound work, such as image decoding and UDFs declared with `run_in_thread=True` '
+            '(default: number of CPU cores)',
+            int,
+        ),
         'time_zone': 'Default time zone for timestamps',
         'hide_warnings': 'Hide warnings from the console',
         'verbosity': 'Verbosity level for console output',
@@ -1093,6 +1098,11 @@ KNOWN_CONFIG_OPTIONS: dict[str, dict[str, Any]] = {
         ' Must not exceed max_connections.',
         'read_timeout': 'HTTP read timeout',
         'write_timeout': 'HTTP write timeout',
+    },
+    'openllm': {
+        'api_key': 'OpenLLM API key (optional for the local daemon)',
+        'base_url': 'OpenLLM API base URL (default: the local daemon at http://127.0.0.1:8787/v1)',
+        'rate_limit': 'Rate limit for OpenLLM API requests',
     },
     'openrouter': {
         'api_key': 'OpenRouter API key',

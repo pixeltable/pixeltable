@@ -1,0 +1,24 @@
+name: label-external-prs
+
+on:
+  pull_request_target:
+    types: [opened]
+
+jobs:
+  label:
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission)
+          echo "$AUTHOR has '$permission' permission"
+          if [[ "$permission" != admin && "$permission" != write ]]; then
+            gh api "repos/$REPO/issues/$PR/labels" -f 'labels[]=external' > /dev/null
+          fi

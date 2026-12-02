@@ -94,6 +94,24 @@ class TestFunctions:
         }
         assert captured.err == "pxt functions: No module named 'no_such_module'\n"
 
+        # an error with a guide
+        bad_udf_src = textwrap.dedent(
+            """
+            import pixeltable as pxt
+
+
+            @pxt.udf
+            def f(x):
+                return x
+            """
+        )
+        (tmp_path / 'cli_functions_bad_udf.py').write_text(bad_udf_src)
+        with pytest.raises(SystemExit) as exc_info:
+            functions.run(['cli_functions_bad_udf', '--json'])
+        assert exc_info.value.code == 1
+        doc = json.loads(capsys.readouterr().out)
+        assert (doc['error_code'], doc['guide']) == ('INVALID_ARGUMENT', 'udfs')
+
     def test_malformed_project_config(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

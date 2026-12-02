@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 from pixeltable import exceptions as excs
 from pixeltable.utils import arrow, parse_local_file_path
 
-from .globals import is_hf_dataset
+from .globals import NULLABLE_HINT, is_hf_dataset
 from .table_path import TableMdPath
 from .table_proxy import TableProxy
 from .update_status import UpdateStatus
@@ -256,7 +256,9 @@ class InsertableTableProxy(TableProxy):
                 for name, val in zip(sql_source.col_names, sa_row, strict=True):
                     if val is None and not schema[name].nullable:
                         raise excs.RequestError(
-                            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Error in column {name}: expected non-None value'
+                            excs.ErrorCode.UNSUPPORTED_OPERATION,
+                            f'Error in column {name}: expected non-None value. {NULLABLE_HINT}',
+                            guide='tables',
                         )
                     row[name] = val
                 yield row

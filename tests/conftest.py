@@ -85,17 +85,30 @@ def pytest_configure(config: PytestConfig) -> None:
 
 
 # Fixtures that download a Hugging Face model. Any test requesting one of these is implicitly a
-# Hugging Face test and is marked 'skip_merge_queue', in the 'large_model' xdist group.
+# Hugging Face test, in the 'large_model' xdist group.
 _HF_FIXTURES = frozenset({'clip_embed', 'e5_embed', 'all_mpnet_embed'})
+
+
+def _xdist_group_names(item: pytest.Item) -> set[str]:
+    return {str(m.args[0] if m.args else m.kwargs.get('name', 'default')) for m in item.iter_markers('xdist_group')}
+
+
+def _xdist_group(item: pytest.Item) -> str | None:
+    """The group --dist loadgroup schedules the item in: its xdist_group names, sorted and joined, as xdist does."""
+    names = _xdist_group_names(item)
+    return '_'.join(sorted(names)) if names else None
+
+
+# the workers that ran each xdist group's tests, as the xdist controller sees them
+_GROUP_WORKERS: dict[str, set[str]] = {}
 
 
 # tryfirst: xdist's worker reads the xdist_group marks in its own pytest_collection_modifyitems, which is registered
 # after this conftest and so otherwise runs first
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: PytestConfig, items: list[pytest.Item]) -> None:
     for item in items:
         if _HF_FIXTURES.intersection(getattr(item, 'fixturenames', ())):
-            item.add_marker(pytest.mark.skip_merge_queue)
             item.add_marker(pytest.mark.xdist_group('large_model'))
 
     for item in items:
@@ -104,17 +117,60 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             for marker_name in marker_names:
                 item.add_marker(marker_name if reason is None else getattr(pytest.mark, marker_name)(reason=reason))
 
+    # an xdist worker gets dist='no', with loadgroup set to whether the controller runs --dist loadgroup
+    if getattr(config.option, 'loadgroup', False):
+        # each report carries its item's group to the controller, which checks that the group stayed on one worker
+        for item in items:
+            group = _xdist_group(item)
+            if group is not None:
+                item.user_properties.append(('xdist_group', group))
+
     offenders: list[str] = []
     for item in items:
         if 'uses_db' in getattr(item, 'fixturenames', ()):
             marker = item.get_closest_marker('db_roots')
             if marker is None or marker.args != ('local',):
                 offenders.append(item.nodeid)
-    if offenders:
+    if len(offenders) > 0:
         raise pytest.UsageError(
             "tests using the 'uses_db' fixture must be marked @pytest.mark.db_roots('local', reason='...'):\n  "
             + '\n  '.join(offenders)
         )
+
+    offenders = [
+        item.nodeid
+        for item in items
+        if 'large_model' in _xdist_group_names(item) and item.get_closest_marker('resource_intensive') is None
+    ]
+    if len(offenders) > 0:
+        raise pytest.UsageError(
+            "tests in the 'large_model' xdist group must be marked @pytest.mark.resource_intensive, so that they run "
+            'only on the large runner:\n  ' + '\n  '.join(offenders)
+        )
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # the xdist controller sets report.node to the worker that sent the report
+    node = getattr(report, 'node', None)
+    if node is None:
+        return
+    for name, value in report.user_properties:
+        if name == 'xdist_group':
+            _GROUP_WORKERS.setdefault(str(value), set()).add(node.gateway.id)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    split = {group: sorted(workers) for group, workers in _GROUP_WORKERS.items() if len(workers) > 1}
+    if len(split) == 0:
+        return
+    # pytest-xdist 3.8.0 marks a group through Node._nodeid, gone in pytest 9.2
+    lines = [f'  {group}: {", ".join(workers)}' for group, workers in sorted(split.items())]
+    reporter = session.config.pluginmanager.get_plugin('terminalreporter')
+    if reporter is not None:
+        reporter.write_sep('=', 'xdist groups split across workers', red=True)
+        reporter.write_line('--dist loadgroup ran these groups on more than one worker:\n' + '\n'.join(lines))
+    if session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 @contextlib.contextmanager
@@ -909,13 +965,13 @@ def local_embed() -> pxt.Function:
 
 # Parametrized embedding selectors for tests that assert real-model semantics:
 # - the 'local_embed' param runs the full test body against the download-free embedding
-# - the real-model param is marked 'skip_merge_queue', in the 'large_model' xdist group
+# - the real-model param is marked 'resource_intensive', in the 'large_model' xdist group
 # Each fixture returns (embedding, is_dummy_model); skip model-dependent assertions when is_dummy_model.
 @pytest.fixture(
     params=[
         pytest.param(False, id='local_embed'),
         pytest.param(
-            True, id='clip_embed', marks=[pytest.mark.skip_merge_queue, pytest.mark.xdist_group('large_model')]
+            True, id='clip_embed', marks=[pytest.mark.resource_intensive, pytest.mark.xdist_group('large_model')]
         ),
     ]
 )
@@ -929,7 +985,7 @@ def clip_or_local(request: pytest.FixtureRequest) -> tuple[pxt.Function, bool]:
     params=[
         pytest.param(False, id='local_embed'),
         pytest.param(
-            True, id='mpnet_embed', marks=[pytest.mark.skip_merge_queue, pytest.mark.xdist_group('large_model')]
+            True, id='mpnet_embed', marks=[pytest.mark.resource_intensive, pytest.mark.xdist_group('large_model')]
         ),
     ]
 )
