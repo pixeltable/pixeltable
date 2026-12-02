@@ -61,12 +61,12 @@ def get_handle_by_extension(path: str, extension: str) -> DocumentHandle | None:
         return DocumentHandle(doc_format, bs_doc=get_xml_handle(path))
     if doc_format == ts.DocumentType.DocumentFormat.TXT:
         return DocumentHandle(doc_format, txt_doc=get_txt(path))
-    if doc_format == ts.DocumentType.DocumentFormat.PPTX:
-        return DocumentHandle(doc_format, md_ast=get_office_handle(path))
-    if doc_format == ts.DocumentType.DocumentFormat.DOCX:
-        return DocumentHandle(doc_format, md_ast=get_office_handle(path))
-    if doc_format == ts.DocumentType.DocumentFormat.XLSX:
-        return DocumentHandle(doc_format, md_ast=get_office_handle(path))
+    if doc_format in (
+        ts.DocumentType.DocumentFormat.PPTX,
+        ts.DocumentType.DocumentFormat.DOCX,
+        ts.DocumentType.DocumentFormat.XLSX,
+    ):
+        return DocumentHandle(doc_format, md_ast=get_office_handle(path, doc_format))
     return None
 
 
@@ -116,14 +116,25 @@ def get_txt(path: str) -> str:
     return _read_text(path, 'Text')
 
 
-def get_office_handle(path: str) -> list:
+def get_office_handle(path: str, doc_format: ts.DocumentType.DocumentFormat) -> list:
     """Convert office documents (PPTX, DOCX, XLSX) to markdown using MarkItDown."""
     Env.get().require_package('mistune', [3, 0])
     Env.get().require_package('markitdown')
     import mistune
-    from markitdown import MarkItDown, MarkItDownException, MissingDependencyException
+    from markitdown import DocumentConverter, MarkItDown, MarkItDownException, MissingDependencyException
+    from markitdown.converters import DocxConverter, PptxConverter, XlsConverter, XlsxConverter
 
-    md = MarkItDown(enable_plugins=False)
+    converters: list[DocumentConverter]
+    if doc_format == ts.DocumentType.DocumentFormat.DOCX:
+        converters = [DocxConverter()]
+    elif doc_format == ts.DocumentType.DocumentFormat.PPTX:
+        converters = [PptxConverter()]
+    else:
+        assert doc_format == ts.DocumentType.DocumentFormat.XLSX
+        converters = [XlsxConverter(), XlsConverter()]
+    md = MarkItDown(enable_builtins=False, enable_plugins=False)
+    for converter in converters:
+        md.register_converter(converter)
     try:
         markdown_text = md.convert(path).text_content
     except MarkItDownException as exc:
