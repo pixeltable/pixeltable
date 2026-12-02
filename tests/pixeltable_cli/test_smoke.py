@@ -1825,6 +1825,8 @@ class TestCli:
         r = cli('--help')
         assert r.returncode == 0
         assert all(name in r.stdout for name in ('health', 'ls', 'shell'))
+        assert 'localproxy' not in r.stdout
+        assert cli('localproxy', '--help').returncode == 0
 
         # no args: prints usage and exits 0 (matches the prior pxt behavior)
         r = cli(check=False)
