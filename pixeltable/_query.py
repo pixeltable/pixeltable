@@ -812,15 +812,14 @@ class Query(QueryBase):
         self._record_query_attrs(num_rows)
         return num_rows
 
-    def update(self, value_spec: dict[str, Any], cascade: bool = True) -> UpdateStatus:
+    def update(self, value_spec: dict[str, Any]) -> UpdateStatus:
         """Update rows in the underlying table of the Query.
 
-        Update rows in the table with the specified value_spec.
+        Update rows in the table with the specified value_spec. The update also recomputes all computed columns that
+        transitively depend on the updated columns, including those in views.
 
         Args:
             value_spec: a dict of column names to update and the new value to update it to.
-            cascade: if True, also update all computed columns that transitively depend
-                    on the updated columns, including within views. Default is True.
 
         Returns:
             UpdateStatus: the status of the update operation.
@@ -841,18 +840,18 @@ class Query(QueryBase):
             >>> person.where(t.year == 2014).update({'age': 30})
         """
         self._validate_mutable('update')
-        return self._mutation_target().update(value_spec, where=self.where_clause, cascade=cascade)
+        return self._mutation_target().update(value_spec, where=self.where_clause)
 
-    def recompute_columns(
-        self, *columns: str | exprs.ColumnRef, errors_only: bool = False, cascade: bool = True
-    ) -> UpdateStatus:
+    def recompute_columns(self, *columns: str | exprs.ColumnRef, errors_only: bool = False) -> UpdateStatus:
         """Recompute one or more computed columns of the underlying table of the Query.
+
+        The recomputation also recomputes all computed columns that transitively depend on the recomputed columns,
+        including those in views.
 
         Args:
             columns: The names or references of the computed columns to recompute.
             errors_only: If True, only run the recomputation for rows that have errors in the column (ie, the column's
                 `errortype` property indicates that an error occurred). Only allowed for recomputing a single column.
-            cascade: if True, also update all computed columns that transitively depend on the recomputed columns.
 
         Returns:
             UpdateStatus: the status of the operation.
@@ -864,9 +863,7 @@ class Query(QueryBase):
             >>> query = person.where(t.age < 18).recompute_columns(person.height)
         """
         self._validate_mutable('recompute_columns')
-        return self._mutation_target().recompute_columns(
-            *columns, where=self.where_clause, errors_only=errors_only, cascade=cascade
-        )
+        return self._mutation_target().recompute_columns(*columns, where=self.where_clause, errors_only=errors_only)
 
     def delete(self) -> UpdateStatus:
         """Delete rows form the underlying table of the Query.

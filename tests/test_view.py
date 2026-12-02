@@ -202,7 +202,7 @@ class TestView:
         check_view(t, v)
 
         # update data: cascade to view
-        status = t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        status = t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         validate_update_status(
             status,
             expected_row_counts=RowCountStats(updated_rows=5),
@@ -508,9 +508,7 @@ class TestView:
         assert_resultset_eq(v2_query.collect(), b2_query.collect())
 
         # update data: cascade to views
-        status = t.update(
-            {'c4': True, 'c3': t.c3 + 1, 'c10': t.c10 - 1.0}, where=(t.c2 >= 5) & (t.c2 < 15), cascade=True
-        )
+        status = t.update({'c4': True, 'c3': t.c3 + 1, 'c10': t.c10 - 1.0}, where=(t.c2 >= 5) & (t.c2 < 15))
         validate_update_status(
             status,
             expected_row_counts=RowCountStats(updated_rows=10),
@@ -598,7 +596,7 @@ class TestView:
 
         # update data: cascade to both views
         base_version, v1_version, v2_version = version(t), version(v1), version(v2)
-        status = t.update({'c4': True, 'c3': t.c3 + 1}, where=t.c2 < 15, cascade=True)
+        status = t.update({'c4': True, 'c3': t.c3 + 1}, where=t.c2 < 15)
         validate_update_status(
             status,
             expected_row_counts=RowCountStats(updated_rows=15),
@@ -613,7 +611,7 @@ class TestView:
 
         # update data: cascade only to v2
         base_version, v1_version, v2_version = version(t), version(v1), version(v2)
-        status = t.update({'c10': t.c10 - 1.0}, where=t.c2 < 15, cascade=True)
+        status = t.update({'c10': t.c10 - 1.0}, where=t.c2 < 15)
         validate_update_status(
             status,
             expected_row_counts=RowCountStats(updated_rows=15),
@@ -901,7 +899,7 @@ class TestView:
         assert_resultset_eq(v.select(v.v1).order_by(v.c2).collect(), t.select(t.c3 * 2.0).order_by(t.c2).collect())
 
         # update data: cascade to view
-        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         assert t.count() == 200
         assert_resultset_eq(v.select(v.v1).order_by(v.c2).collect(), t.select(t.c3 * 2.0).order_by(t.c2).collect())
 
@@ -933,7 +931,7 @@ class TestView:
         assert_resultset_eq(v.order_by(v.c2).collect(), t.where(t.c2 < 10).order_by(t.c2).collect())
 
         # update data
-        t.update({'c4': True, 'c3': t.c3 + 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0}, where=t.c2 < 5)
         assert t.count() == 120
         assert_resultset_eq(v.order_by(v.c2).collect(), t.where(t.c2 < 10).order_by(t.c2).collect())
 
@@ -986,7 +984,7 @@ class TestView:
         check_view(snap, v)
 
         # update data: no changes to view
-        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         assert t.count() == 120
         check_view(snap, v)
 
@@ -1056,7 +1054,7 @@ class TestView:
         check(s, v, view_s)
 
         # update data: no changes to snapshot
-        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         assert t.count() == 120
         check(s, v, view_s)
 
@@ -1613,7 +1611,7 @@ class TestView:
         p = db_root.make_catalog_path
         t = test_tbl
         v = pxt.create_view(p('test_view'), t, additional_columns={'v1': t.c2 + 1})
-        validate_update_status(v.recompute_columns(v.v1, cascade=True, where=v.c2 < 10), expected_rows=10)
+        validate_update_status(v.recompute_columns(v.v1, where=v.c2 < 10), expected_rows=10)
 
     def test_circular_view_def(self, db_root: DatabaseRoot) -> None:
         # tests for a specific scenario in which:
