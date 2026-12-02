@@ -333,7 +333,7 @@ class TestAlterColumn:
             t.drop_column('n')
         assert t.columns() == ['n', 'c']
 
-    def test_alter_computed_column_cascade(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+    def test_alter_computed_column_recomputes_dependents(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         t = pxt.create_table(
             db_root.make_catalog_path('test_tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned
         )
