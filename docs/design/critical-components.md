@@ -401,23 +401,21 @@ field that the client ignores when absent.
 - **Enforced in:** error serialization without detail in `pixeltable/exceptions.py`; HTTP error handling in
   `pixeltable/serving/`.
 
-### SERVE-1: Local servers listen on loopback unless the user explicitly binds the daemon wider
+### SERVE-1: A server reachable beyond the local machine authenticates its callers
 
-The daemon, the media file server and served services bind to loopback, and the daemon accepts only loopback Host
-headers. `pxt daemon --host` is the one explicit way to bind wider: it prints a warning and turns the Host check
-off, because the daemon's API is unauthenticated. A daemon bound that way must sit behind a proxy that
-authenticates its callers.
+A server that Pixeltable starts either accepts connections only from the local machine or authenticates every
+caller, itself or through an authenticating proxy in front of it. Exposing a server without authentication beyond
+loopback is an explicit choice of the user or the deployment, never a default; `pxt daemon --host` is such a
+choice for the CLI daemon.
 
-- **Why:** the media file server serves any absolute path, and the daemon acts with the user's credentials and
-  serves destructive routes without authentication. Reachable beyond the machine without an authenticating proxy,
-  either one exposes the user's machine and data.
-- **Breaks when:** a server binds beyond loopback by default or through a setting that does not say so; the wider
-  bind stops warning; the Host-header or content-type checks are relaxed on a loopback bind; the media file server
-  or a service gains a non-loopback bind or caller; documentation suggests exposing the daemon without an
-  authenticating proxy.
-- **Enforced in:** the default bind address, the `--host` warning and the Host-header check in
-  `pixeltable_cli/server/`; loopback binding of services in `pixeltable/serving/`; the loopback-only media file
-  server that `pixeltable/env.py` starts (`pixeltable/utils/http_server.py`).
+- **Why:** these servers act with the user's credentials, read local files and serve destructive routes; reachable
+  without authentication, they expose the user's machine and data.
+- **Breaks when:** a server without its own authentication becomes reachable beyond the local machine by default
+  or through a setting that does not say so; a server's authentication is weakened; a loopback server's defenses
+  against requests from web pages on other origins are weakened.
+- **Enforced in:** the CLI daemon's default bind address, `--host` warning and Host-header check in
+  `pixeltable_cli/server/`; loopback binding in `pixeltable/serving/service_manager.py` and
+  `pixeltable/utils/http_server.py`; the shared-secret check in `pixeltable/serving/udf_server.py`.
 
 **Higher-risk changes:** changes to authentication, error serialization, bind addresses or request validation.
 
