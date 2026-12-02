@@ -329,6 +329,7 @@ class TestService:
         r = cli('service', 'diff', app, target, '--json', check=False)
         assert r.returncode == 2
         assert [(s['name'], s['resolution']) for s in r.json['services']] == [('ingest', 'create')]
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(False, not db_root.is_cloud)]
         assert {op['name'] for op in r.json['services'][0]['ops']} == {
             'POST /docs',
             'POST /preview',
@@ -337,7 +338,9 @@ class TestService:
         }
         assert get_services(cli, target) == {}
 
-        cli('service', 'update', app, target, '-f')
+        # starting a service interrupts nothing, so it needs no -f, even without a terminal
+        r = cli('service', 'update', app, target, '--json')
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(True, not db_root.is_cloud)]
         running = assert_serving(cli, app, target, 'ingest')
         assert running['ingest']['app_module'] == 'apps.basic'  # the app corpus sits at <project>/apps
         assert running['ingest']['catalog_path'] == target
@@ -454,6 +457,7 @@ class TestService:
             ('route', 'add'),
             ('project', 'alter'),
         ], r.stdout
+        assert r.json['summary']['restarts'] == (0 if db_root.is_cloud else 1)
 
         # a dry run reports the same and changes nothing
         r = cli('service', 'update', str(app_file), target, '-n', check=False)
@@ -462,7 +466,17 @@ class TestService:
             # pid is only available for local
             assert get_services(cli, target)['ingest']['pid'] == before['pid']
 
-        r = cli('service', 'update', str(app_file), target, '-f', '--json')
+        if db_root.is_cloud:
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            r = cli('service', 'update', str(app_file), target, '--json')
+        else:
+            # restarting a running local service interrupts its callers, so without a terminal it needs -f
+            r = cli('service', 'update', str(app_file), target, '--json', check=False)
+            assert r.returncode == 3
+            next_command = shlex.join(['pxt', 'service', 'update', str(app_file), target, '--json', '-f'])
+            assert [n['command'] for n in r.json['next']] == [next_command]
+            assert get_services(cli, target)['ingest']['pid'] == before['pid']
+            r = cli('service', 'update', str(app_file), target, '-f', '--json')
         assert [s['status'] for s in r.json['services']] == ['applied']
         after = assert_serving(cli, str(app_file), target, 'ingest')['ingest']
         if not db_root.is_cloud:
@@ -659,7 +673,9 @@ class TestService:
                 ('workers', {'from': '1', 'to': '2'}),
                 ('file_cache_gb', {'from': '2.0', 'to': '4.0'}),
             ]
-            cli('service', 'update', app, target, '-f')
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            assert r.json['summary']['restarts'] == 0
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 2, 4.0)
 
             # a workers change alone scales the service without a restart
@@ -668,7 +684,7 @@ class TestService:
             [op] = diff['ops']
             assert (op['target'], op['name'], op['requires_restart']) == ('resources', 'workers', False)
             assert op['details'] == {'from': '2', 'to': '3'}
-            cli('service', 'update', app, target, '-f')
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 3, 4.0)
 
             # an entry for another file's service, or for no service at all, leaves the plan unchanged
@@ -1674,6 +1690,7 @@ def _plan(
                 generation=generation,
                 state=state,
                 endpoint=None,
+                is_local=target == '',
                 catalog_path=PxtPath(target),
                 kind='declarative',
                 # a registered instance that is not serving is started, whatever its definition says
@@ -1843,6 +1860,7 @@ class TestServiceUpdateRunning:
             'ingest',
             app_info.services['ingest'],
             ServiceInstance(record, Mock(spec=ServiceManagerProxy)),
+            False,
             app_info,
             PxtPath('pxt://acme:main'),
             otel=False,
@@ -2131,6 +2149,7 @@ class TestServiceUpdateHostedSet:
                 generation=3 if name == 'ingest' else 0,
                 state=ServiceState.AVAILABLE if name == 'ingest' else None,
                 endpoint=None,
+                is_local=False,
                 catalog_path=target,
                 kind='declarative',
                 resolution=resolution,
