@@ -203,31 +203,41 @@ class MultiThreadedScenario:
             remaining = deadline - time.monotonic()
             w.join(timeout=max(remaining, 0))
             if w.is_alive():
-                _log_thread_stacks()
+                _log_thread_stacks('Scenario timed out', threading.enumerate())
+                with exc_lock:
+                    first_exc = exceptions[0][1] if exceptions else None
                 abort.set()
                 self._unblock_all()
-                self._wait_for_workers(workers)
-                check_exceptions()
-                raise TimeoutError(f'Scenario did not finish within {timeout}s')
+                stuck = self._wait_for_workers(workers)
+                msg = f'Scenario did not finish within {timeout}s'
+                if stuck:
+                    stuck_msg = f'Threads still running {_ABORT_GRACE_PERIOD}s after abort: {[t.name for t in stuck]}'
+                    _log_thread_stacks(stuck_msg, stuck)
+                    msg = f'{msg}. {stuck_msg}'
+                if first_exc is not None:
+                    first_exc.add_note(msg)
+                    raise first_exc
+                raise TimeoutError(msg)
 
         check_exceptions()
 
     @staticmethod
-    def _wait_for_workers(workers: list[Thread]) -> None:
-        """Give aborted workers a chance to exit, so that they don't run into the test's teardown or the next test."""
+    def _wait_for_workers(workers: list[Thread]) -> list[Thread]:
+        """Give aborted workers a chance to exit, so that they don't run into the test's teardown or the next test.
+
+        Returns the workers that are still running.
+        """
         deadline = time.monotonic() + _ABORT_GRACE_PERIOD
         for w in workers:
             w.join(timeout=max(deadline - time.monotonic(), 0))
-        stuck = [w.name for w in workers if w.is_alive()]
-        if stuck:
-            _logger.warning(f'Scenario threads still running {_ABORT_GRACE_PERIOD}s after abort: {stuck}')
+        return [w for w in workers if w.is_alive()]
 
 
-def _log_thread_stacks() -> None:
+def _log_thread_stacks(header: str, threads: list[Thread]) -> None:
     frames = sys._current_frames()
     dumps = [
         f'Thread {t.name} (ident={t.ident}):\n{"".join(traceback.format_stack(frames[t.ident]))}'
-        for t in threading.enumerate()
+        for t in threads
         if t.ident in frames
     ]
-    _logger.warning('Scenario timed out; thread stacks:\n' + '\n'.join(dumps))
+    _logger.warning(f'{header}; thread stacks:\n' + '\n'.join(dumps))
