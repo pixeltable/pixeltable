@@ -199,19 +199,6 @@ requested order. Filters, aggregation, limit and offset run at points in the pla
 - **Enforced in:** plan construction in `pixeltable/plan.py`; joins, ordering, filtering (which applies limit and
   offset after the filter) and aggregation in `pixeltable/exec/`.
 
-### QUERY-3: Values and errors stay with the rows they belong to
-
-Batched and concurrent evaluation, including async UDF calls, keeps each value and each error with its input row,
-and keeps the input order when the query needs it. An evaluation error follows the operation's `on_error` policy and
-propagates to the expressions that depend on it.
-
-- **Why:** a correct value stored in the wrong row is persistent corruption that no error reveals. A misplaced or
-  dropped error makes invalid data look valid.
-- **Breaks when:** a batch's outputs are matched to the wrong inputs; completion order replaces a required row
-  order; an error lands in the wrong cell or does not reach its dependents.
-- **Enforced in:** the expression evaluation node, its schedulers and its row buffer in
-  `pixeltable/exec/expr_eval/`; per-row slots and error tracking in `pixeltable/exprs/row_builder.py`.
-
 **Higher-risk changes:** a new or changed SQL translation; changes to the planner's split between SQL and Python;
 changes to null handling in comparisons; changes to where limit, offset, filters or aggregation run; changes to
 joins or window functions; changes to batching, scheduling or ordering in expression evaluation.
