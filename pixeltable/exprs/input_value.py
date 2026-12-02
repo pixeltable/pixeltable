@@ -54,14 +54,12 @@ class InputValue(Expr):
             ) from e
 
         if src_url is not None:
-            # keep the source's file, which a CachePrefetchNode may have downloaded
             data_row.vals[self.slot_idx] = data_row.vals[src_idx]
             data_row.file_urls[self.slot_idx] = src_url
             data_row.file_paths[self.slot_idx] = data_row.file_paths[src_idx]
             data_row.has_val[self.slot_idx] = True
         else:
             if col_type.is_image_type() and isinstance(val, bytes):
-                # saved as a file, which validate_media() can read
                 path, _ = TempStore.save_media_object(
                     val, self.col.tbl_handle.id, self.col.id, self.col.get_tbl().version, format=None
                 )
