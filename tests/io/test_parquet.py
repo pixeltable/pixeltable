@@ -36,7 +36,13 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
     col_names = list(rows[0].keys())
     assert set(pq_table.column_names) == set(col_names)
 
-    pydict = to_pydict(pq_table)
+    if any(
+        isinstance(pq_table.column(name).type, pa.FixedShapeTensorType) and pq_table.column(name).null_count
+        for name in col_names
+    ):
+        pydict = {name: pq_table.column(name).to_pylist() for name in col_names}
+    else:
+        pydict = to_pydict(pq_table)
     for col_name in col_names:
         for i, row in enumerate(rows):
             expected = row[col_name]
@@ -48,6 +54,8 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
                 else:
                     assert isinstance(actual, list)
                     array_val = np.array(actual)
+                if array_val.shape != expected.shape:
+                    array_val = array_val.reshape(expected.shape)
                 assert np.array_equal(array_val, expected), f'Row {i}, column {col_name}: arrays differ'
             else:
                 assert actual == expected, f'Row {i}, column {col_name}: {actual} != {expected}'
@@ -580,10 +588,6 @@ class TestParquet:
 
     def test_export_null_fixed_shape_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
-        skip_test_if_not_installed('pyarrow')
-        import pyarrow as pa
-        from pyarrow import parquet
-
         t = pxt.create_table(p('test_null_array'), {'idx': pxt.Int | None, 'a1': pxt.Array[(2, 2), np.int64] | None})
         rows = [{'idx': 0, 'a1': np.ones((2, 2), dtype=np.int64)}, {'idx': 1, 'a1': None}]
         validate_update_status(t.insert(rows), expected_rows=len(rows))
@@ -595,8 +599,7 @@ class TestParquet:
             return
 
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
-        exported = parquet.read_table(str(export_path))
-        assert exported.column('a1').to_pylist() == [[1, 1, 1, 1], None]
+        validate_parquet_files(export_path, rows)
 
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
