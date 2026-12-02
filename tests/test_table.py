@@ -3031,7 +3031,7 @@ class TestTable:
             t = pxt.create_table(tbl_name, {col_name: col_type}, _is_data_versioned=is_data_versioned)
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected|not a valid Pixeltable JSON object'):
                 t.insert({col_name: r[value_col_name]} for r in rows)
-            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected|not a valid Pixeltable JSON object'):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'Error in column {col_name}:'):
                 t.insert(src.select(**{col_name: src[value_col_name]}))
 
         # rows not list of dicts
