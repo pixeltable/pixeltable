@@ -656,7 +656,7 @@ class Planner:
                 list(materialized),
                 input=plan,
                 maintain_input_order=False,
-                ignore_errors=False,
+                abort_on_exc=True,
             )
             materialized.update(input_val_exprs)
         if skip_existing_keys:
