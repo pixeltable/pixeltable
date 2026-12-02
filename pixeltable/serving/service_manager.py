@@ -63,7 +63,9 @@ def bind_service_port(service_name: str, port: int) -> socket.socket:
     except OSError as e:
         sock.close()
         raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot serve {service_name!r} on port {port}: {e.strerror}'
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'Cannot serve {service_name!r} on port {port}: {e.strerror}. Stop the process on port {port}, or pass '
+            'a free port with `--port`.',
         ) from e
     return sock
 

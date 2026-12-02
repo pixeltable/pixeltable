@@ -545,7 +545,12 @@ def _update(
     _print_plan(applied, as_json=as_json, applied=True, error=error)
     for d in applied.services:
         if db_uri is not None and d.receipt is not None and d.status in ('accepted', 'applied'):
-            exit_unless_observed([d.receipt], retry_command=f'pxt service retry {_service_uri(db_uri, d.receipt)}')
+            service_uri = _service_uri(db_uri, d.receipt)
+            exit_unless_observed(
+                [d.receipt],
+                retry_command=f'pxt service retry {service_uri}',
+                logs_command=f'pxt service logs {service_uri}',
+            )
     if error is not None:
         print_blocked(error)
         sys.exit(EXIT_ERROR)

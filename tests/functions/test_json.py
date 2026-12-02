@@ -361,10 +361,17 @@ class TestJson:
         # surfaces a raw DB cast error (TODO'd in json.py)
         ts = pxt.create_table('json_reduce_err', {'rows': pxt.Json | None, 'j': pxt.Json | None})
         ts.insert([{'rows': [['a', 'b']], 'j': ['a', 'b']}])
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='array of numbers'):
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='array of numbers') as exc_info:
             ts.select(o=pxtf.map(ts.rows, lambda x: x.mean())).collect()
+        assert 'See: pxt guide' not in str(exc_info.value)
         with pytest.raises(Exception, match='numeric'):
             ts.select(ts.j, o=ts.j.mean()).collect()
+
+        # a null element, as from a missing key: the error says that the array contains a null
+        tn = pxt.create_table('json_reduce_null', {'rows': pxt.Json | None})
+        tn.insert([{'rows': [[1.0, None]]}])
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='this array contains a null', guide='json'):
+            tn.select(o=pxtf.map(tn.rows, lambda x: x.max())).collect()
 
     def test_count(self, uses_db: None) -> None:
         t = pxt.create_table('json_count', {'id': pxt.Int | None, 'j': pxt.Json | None})

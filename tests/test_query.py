@@ -776,12 +776,15 @@ class TestQuery:
         t = small_img_tbl
         # Python-only filter forces a non-SQL plan
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=re.escape('count() cannot be used: query plan contains a non-SQL node'),
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used: count() runs in SQL')
         ):
             _ = t.where(t.img.width > 100).count()
 
         t = test_tbl
+        # grouping by a Json column runs in Python
+        for q in (t.group_by(t.c6), t.select(t.c6).distinct()):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('or distinct() over a Json column')):
+                _ = q.count()
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used with limit() or offset()')
         ):

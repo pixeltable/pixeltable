@@ -707,21 +707,13 @@ class TableMdPath(TablePath):
             ]
             if len(candidates) > 0:
                 if len(candidates) > 1 and name is None:
-                    raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'Column {col_name!r} has multiple {idx_class.display_name()} indices; '
-                        'specify `idx_name` instead',
-                    )
+                    raise idx_class.ambiguous_error(col_name, (idx_md.name for idx_md in candidates))
                 if name is not None:
                     named = [idx_md for idx_md in candidates if idx_md.name == name]
                     if len(named) == 0:
-                        raise excs.NotFoundError(
-                            excs.ErrorCode.INDEX_NOT_FOUND, f'Index {name!r} not found for column {col_name!r}'
-                        )
+                        raise idx_class.name_not_found_error(name, col_name)
                     assert len(named) == 1
                     return named[0]
                 return candidates[0]
             level = level.base
-        raise excs.NotFoundError(
-            excs.ErrorCode.INDEX_NOT_FOUND, f'No {idx_class.display_name()} index found for column {col_name!r}'
-        )
+        raise idx_class.not_found_error(col_name)

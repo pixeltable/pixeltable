@@ -641,12 +641,12 @@ class TestIndex:
         # Update the row with a new image
         repl_row = rows[7]
         repl_row['pkey'] = 0
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row again, looking for an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a media column and cannot be updated'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
             img_t.batch_update([repl_row], cascade=True)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
@@ -885,9 +885,7 @@ class TestIndex:
         assert 'Unknown column: does_not_exist' in str(exc_info.value)
 
         with pxt_raises(
-            pxt.ErrorCode.MISSING_REQUIRED,
-            match=r'`embed`, `string_embed`, `image_embed`, `audio_embed`, `video_embed`, or `document_embed` '
-            'must be specified',
+            pxt.ErrorCode.MISSING_REQUIRED, match='An embedding index needs an embedding function', guide='indexes'
         ):
             # no embedding function specified
             img_t.add_embedding_index('img')

@@ -127,6 +127,10 @@ These paths select the text of a reply:
   `text-embedding-ada-002`.
 - For another model, `openai.embeddings()` needs `model_kwargs={'dimensions': N}`; without it, the index fails with
   `it must return a 1-dimensional array of a specific length`.
+- `jina.embeddings()`, `voyageai.embeddings()` and `bedrock.embed()` know the embedding's length for a built-in list
+  of models.
+- For another model, an index needs the length: `dimensions=` for `jina.embeddings()` and `bedrock.embed()`, and
+  `output_dimension=` for `voyageai.embeddings()`.
 - In `.using()` or in a call, binding `model_id` of `huggingface.sentence_transformer()` or `huggingface.clip()`
   loads the model to find the embedding's length, and downloads the model if needed.
 

@@ -45,6 +45,8 @@ _MEDIA_PART_TYPES = ('image_url', 'video_url', 'file_url')
 
 _MAX_DETAIL_LEN = 500
 
+_KEY_HINT = '\nCheck `VLMRUN_API_KEY`, or `api_key` in the `[vlmrun]` section of `$PIXELTABLE_HOME/config.toml`.'
+
 _Artifact = Literal['image', 'video', 'document']
 
 # id prefix and file extension of each kind of generated artifact
@@ -289,10 +291,13 @@ def _status_error(resp: httpx.Response) -> pxt.ExternalServiceError:
         code = pxt.ErrorCode.PROVIDER_ERROR
     else:
         code = pxt.ErrorCode.PROVIDER_BAD_REQUEST
+    is_auth_error = code == pxt.ErrorCode.PROVIDER_AUTH_ERROR
     return pxt.ExternalServiceError(
         code,
-        f'VLM Run request to {resp.url.path} failed with status {status}: {_error_detail(resp)}',
+        f'VLM Run request to {resp.url.path} failed with status {status}: {_error_detail(resp)}'
+        f'{_KEY_HINT if is_auth_error else ""}',
         retry_after=retry_after,
+        guide='providers' if is_auth_error else None,
         provider='vlmrun',
         status_code=status,
     )
@@ -348,9 +353,11 @@ def _execution_error(exc: Exception, execution_id: str | None) -> pxt.ExternalSe
     what = 'agent execution' if execution_id is None else f'execution {execution_id}'
     # the SDK's message without its suggestion, which can recommend a retry
     message = exc.message if isinstance(exc, sdk_errors.VLMRunError) else str(exc)
+    is_auth_error = code == pxt.ErrorCode.PROVIDER_AUTH_ERROR
     return pxt.ExternalServiceError(
         code,
-        f'VLM Run {what} failed: {message[:_MAX_DETAIL_LEN]}',
+        f'VLM Run {what} failed: {message[:_MAX_DETAIL_LEN]}{_KEY_HINT if is_auth_error else ""}',
+        guide='providers' if is_auth_error else None,
         provider='vlmrun',
         status_code=getattr(exc, 'http_status', None),
     )

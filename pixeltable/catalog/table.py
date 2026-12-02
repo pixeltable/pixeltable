@@ -48,6 +48,20 @@ class Table(SchemaObject):
     def _tbl_path(self) -> 'TablePath':
         """The metadata path backing this handle."""
 
+    def _row_write_error(self, verb: Literal['insert into', 'delete from']) -> excs.RequestError:
+        """Return the error for an insert into or a delete from this view or snapshot."""
+        if self._tbl_path.is_snapshot():
+            hint = "A snapshot's rows do not change."
+        elif verb == 'insert into':
+            hint = "Insert into its base table instead; the view's rows follow from the base table's rows."
+        else:
+            hint = "Delete from its base table instead; the view's rows follow from the base table's rows."
+        return excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'{self._display_str()}: Cannot {verb} a {self._display_name()}. {hint}',
+            guide='views',
+        )
+
     def _get_schema(self) -> dict[str, 'ts.ColumnType']:
         """Return the schema (column names and types) of this table, including columns inherited from bases."""
         return {md.name: md.col_type for md in self._tbl_path.column_md() if md.name is not None}
