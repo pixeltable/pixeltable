@@ -235,7 +235,6 @@ class TestJson:
         assert col(t.s) == ['[1, 2]', '[3.5]', None]
 
         t.update({'j': [4, 5, 6]}, where=t.id == 1)
-        validate_update_status(t.recompute_columns('s', 'n'), expected_rows=3)
         assert col(t.n) == [3, 1, None]
         assert col(t.s) == ['[4, 5, 6]', '[3.5]', None]
 

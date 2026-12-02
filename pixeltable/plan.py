@@ -714,8 +714,7 @@ class Planner:
         # Updated cols are columns for which a new value is explicitly provided
         # Recomputed cols are columns for which we need to compute a new value (not necessarily due to upstream change)
         updated_cols = set(update_targets.keys())
-        recomputed_cols = set(recompute_targets)
-        recomputed_cols |= target.get_dependent_columns(updated_cols | recomputed_cols)
+        recomputed_cols = set(recompute_targets) | target.get_dependent_columns(updated_cols | set(recompute_targets))
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, updated_cols, recomputed_cols, return_rows

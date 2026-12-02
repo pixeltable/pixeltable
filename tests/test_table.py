@@ -4680,38 +4680,38 @@ class TestTable:
 
         validate_update_status(t.insert({'i': i, 's': str(i)} for i in range(100)), expected_rows=100 + view_rows(20))
 
-        def validate(i1_incr: int, i2_incr: int, t_interval: tuple[int, int] = (0, 100)) -> None:
+        def validate(incr: int, t_interval: tuple[int, int] = (0, 100)) -> None:
             result = t.where((t.i >= t_interval[0]) & (t.i < t_interval[1])).select(t.i1, t.i2).order_by(t.i).collect()
             t_i_range = range(t_interval[0], t_interval[1])
-            assert result['i1'] == [i + i1_incr for i in t_i_range], 'i1'
-            assert result['i2'] == [2 * (i + i2_incr) for i in t_i_range], 'i2'
+            assert result['i1'] == [i + incr for i in t_i_range], 'i1'
+            assert result['i2'] == [2 * (i + incr) for i in t_i_range], 'i2'
             if v is None:
                 return
             result = v.where((v.i >= t_interval[0]) & (v.i < t_interval[1])).select(v.i3).order_by(v.i).collect()
             v_i_range = range(t_interval[0], min(t_interval[1], 20))
-            assert result['i3'] == [2 * (i + i2_incr) + 1 for i in v_i_range], 'i3'
+            assert result['i3'] == [2 * (i + incr) + 1 for i in v_i_range], 'i3'
 
         # recompute with propagation, via a ColumnRef
         params.update({'incr': 1})
         status = t.i1.recompute()
         assert status.num_rows == 100 + view_rows(20)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2'} | view_cols
-        validate(1, 1)
+        validate(1)
 
         # recompute with propagation and predicate, via a Query
         params.update({'incr': 0})
         status = t.where(t.i < 10).recompute_columns(t.i1)
         assert status.num_rows == 10 + view_rows(10)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2'} | view_cols
-        validate(0, 0, t_interval=(0, 10))
-        validate(1, 1, t_interval=(11, 100))
+        validate(0, t_interval=(0, 10))
+        validate(1, t_interval=(11, 100))
 
         # recompute multiple columns
         params.update({'incr': 1})
         status = t.recompute_columns('i1', t.s1)
         assert status.num_rows == 100 + view_rows(20)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2', 'recompute_test.s1'} | view_cols
-        validate(1, 1)
+        validate(1)
 
         # add some errors
         params.update({'incr': 0, 'error_val': 10})
