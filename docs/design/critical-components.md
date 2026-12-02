@@ -210,36 +210,20 @@ joins or window functions; changes to batching, scheduling or ordering in expres
 **Paths:** `pixeltable/index/**`, `pixeltable/exprs/comparison.py`, `pixeltable/exprs/similarity_expr.py`,
 `pixeltable/utils/dbms.py`
 
-### INDEX-0: A truncated B-tree value narrows a string filter but never decides it
+### INDEX-0: A query that uses an index gets the answer the indexed values would give
 
-A B-tree index value for a string column holds only a prefix of the string. A comparison may use the index value
-alone only when the result cannot depend on the truncated part; otherwise it must also compare the full stored
-value.
+Index data stands in for the values it indexes: comparing, ordering or ranking through an index returns what doing
+the same with the stored values would return. The only exception is that vector search is approximate and may miss
+some nearest neighbors.
 
-- **Why:** treating a truncated value as the complete string matches or orders rows by a shared prefix and returns
-  wrong rows, with no error.
-- **Breaks when:** a comparison with a value of unknown or full length uses the index value without also checking
-  the stored column; a new operator, such as a prefix or pattern match, uses the index value; the truncation length
-  changes while existing index values keep the old length; the store database's `C` collation changes, which the
-  prefix comparisons rely on.
-- **Enforced in:** B-tree use in comparison translation in `pixeltable/exprs/`; truncation in
-  `pixeltable/index/btree.py`.
-
-### INDEX-1: Similarity search keeps its metric, its query compatibility and its approximation contract
-
-A query is embedded with the index's own embedding function for the query's type, or must be a vector of the
-index's dimension. Similarity scores keep the meaning of the declared metric, and ordering by similarity puts the
-most similar rows in the direction the user asked for. The vector index is approximate (HNSW): a search may miss
-some true nearest neighbors, and Pixeltable does not promise exact results.
-
-- **Why:** a query embedded differently from the indexed values, or a flipped score or order direction, ranks
-  irrelevant rows as the best matches, with no error.
-- **Breaks when:** a query embedding comes from a different function or has a different dimension or precision
-  than the index; the similarity expression and the ORDER BY clause disagree on the metric or its sign; the index's
-  operator class does not match its metric; HNSW parameters, precision or the operator class change for existing
-  indexes without a rebuild; documentation or code presents approximate results as exact.
-- **Enforced in:** the metric, operator class and query embedding in `pixeltable/index/embedding_index.py`; the
-  similarity expression in `pixeltable/exprs/`; vector index creation in `pixeltable/utils/dbms.py`.
+- **Why:** an index that answers a different question than the query asks returns wrong rows or ranks them wrongly,
+  with no error.
+- **Breaks when:** a query treats index data as equivalent to the indexed value when it is not, for example a
+  truncated B-tree prefix, or a query embedded with a different function, dimension, precision or metric than the
+  index; the stored form of an index changes while existing indexes keep the old form.
+- **Enforced in:** B-tree use in comparison translation in `pixeltable/exprs/` and truncation in
+  `pixeltable/index/btree.py`; the metric, operator class and query embedding in
+  `pixeltable/index/embedding_index.py`; vector index creation in `pixeltable/utils/dbms.py`.
 
 **Higher-risk changes:** changes to index value or undo columns, B-tree truncation or its use in comparisons,
 similarity scoring or ordering, embedding resolution, or vector index parameters; a new index type.
