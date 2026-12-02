@@ -194,7 +194,12 @@ class ResultSet:
             else:
                 col_name = self._col_names[index[1]]
             return self._rows[index[0]][col_name]
-        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Bad index: {index!s}')
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"Bad index: {index!s}. A ResultSet takes `rows[i]` for one row, `rows['col']` for one column's values, "
+            "or `rows[i, 'col']` for one value; for the first n rows, use `list(rows)[:n]`, or `limit(n)` on the "
+            'query.',
+        )
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return (self._row_to_dict(i) for i in range(len(self)))
@@ -570,7 +575,11 @@ class Query(QueryBase):
 
     def _head(self, n: int = 10, *, media_as_urls: bool = False) -> ResultSet:
         if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with order_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with order_by(): head() returns the first rows in insertion order. To get the '
+                'first n rows in the order of order_by(), use `limit(n).collect()`.',
+            )
         if self._has_joins():
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() not supported for joins')
         if self.sample_clause is not None:
@@ -761,8 +770,7 @@ class Query(QueryBase):
             # that, which the current SqlAggregationNode path doesn't do;
             # count() is meant for exploration, so no need to make every corner case work
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                'count() cannot be used with limit() or offset(). Use `select(pxtf.count())` instead.',
+                excs.ErrorCode.UNSUPPORTED_OPERATION, 'count() cannot be used with limit() or offset().'
             )
 
         if not self._from_clause.is_local:
@@ -790,7 +798,9 @@ class Query(QueryBase):
             if not isinstance(plan_root, exec.SqlNode):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'count() cannot be used: query plan contains a non-SQL node ({type(plan_root).__name__})',
+                    'count() cannot be used: count() runs in SQL, and part of this query runs in Python, such as a '
+                    'UDF call or an image property in where(), or a group_by() or distinct() over a Json column. '
+                    'Use `len(query.collect())` instead.',
                 )
 
         result = count_query.collect()
@@ -802,15 +812,14 @@ class Query(QueryBase):
         self._record_query_attrs(num_rows)
         return num_rows
 
-    def update(self, value_spec: dict[str, Any], cascade: bool = True) -> UpdateStatus:
+    def update(self, value_spec: dict[str, Any]) -> UpdateStatus:
         """Update rows in the underlying table of the Query.
 
-        Update rows in the table with the specified value_spec.
+        Update rows in the table with the specified value_spec. The update also recomputes all computed columns that
+        transitively depend on the updated columns, including those in views.
 
         Args:
             value_spec: a dict of column names to update and the new value to update it to.
-            cascade: if True, also update all computed columns that transitively depend
-                    on the updated columns, including within views. Default is True.
 
         Returns:
             UpdateStatus: the status of the update operation.
@@ -831,18 +840,18 @@ class Query(QueryBase):
             >>> person.where(t.year == 2014).update({'age': 30})
         """
         self._validate_mutable('update')
-        return self._mutation_target().update(value_spec, where=self.where_clause, cascade=cascade)
+        return self._mutation_target().update(value_spec, where=self.where_clause)
 
-    def recompute_columns(
-        self, *columns: str | exprs.ColumnRef, errors_only: bool = False, cascade: bool = True
-    ) -> UpdateStatus:
+    def recompute_columns(self, *columns: str | exprs.ColumnRef, errors_only: bool = False) -> UpdateStatus:
         """Recompute one or more computed columns of the underlying table of the Query.
+
+        The recomputation also recomputes all computed columns that transitively depend on the recomputed columns,
+        including those in views.
 
         Args:
             columns: The names or references of the computed columns to recompute.
             errors_only: If True, only run the recomputation for rows that have errors in the column (ie, the column's
                 `errortype` property indicates that an error occurred). Only allowed for recomputing a single column.
-            cascade: if True, also update all computed columns that transitively depend on the recomputed columns.
 
         Returns:
             UpdateStatus: the status of the operation.
@@ -854,9 +863,7 @@ class Query(QueryBase):
             >>> query = person.where(t.age < 18).recompute_columns(person.height)
         """
         self._validate_mutable('recompute_columns')
-        return self._mutation_target().recompute_columns(
-            *columns, where=self.where_clause, errors_only=errors_only, cascade=cascade
-        )
+        return self._mutation_target().recompute_columns(*columns, where=self.where_clause, errors_only=errors_only)
 
     def delete(self) -> UpdateStatus:
         """Delete rows form the underlying table of the Query.
@@ -958,6 +965,9 @@ class Query(QueryBase):
         }
         ```
 
+        Every row must have an image: a null image raises an error and no dataset is created. Rows without an image
+        can be excluded with `where()`.
+
         Returns:
             Path to the COCO dataset file.
         """
@@ -1005,13 +1015,16 @@ class Query(QueryBase):
             If you have them, you can work around None values by providing your custom collate_fn to the DataLoader
             (and have your model handle it). Or, if these are not meaningful values within a minibtach, you can
             modify or remove any such values through selections and filters prior to calling to_pytorch_dataset().
+
+            Images are the exception: a null image raises an error and no dataset is created. Rows without an image
+            can be excluded with `where()`.
         """
         # check dependencies
         Env.get().require_package('pyarrow', [13])
         Env.get().require_package('torch')
         Env.get().require_package('torchvision')
 
-        from pixeltable.io import export_parquet
+        from pixeltable.io.parquet import _export_parquet
         from pixeltable.utils.pytorch import PixeltablePytorchDataset
 
         cache_key = self._hash_result_set()
@@ -1025,6 +1038,6 @@ class Query(QueryBase):
                 tvps=self._from_clause.tvps, tbl_keys=self.referenced_tbl_keys()
             ):
                 # we need the metadata for PixeltablePytorchDataset
-                export_parquet(self, dest_path, inline_images=True, _write_md=True)
+                _export_parquet(self, dest_path, inline_images=True, write_md=True, reject_null_images=True)
 
         return PixeltablePytorchDataset(path=dest_path, image_format=image_format)
