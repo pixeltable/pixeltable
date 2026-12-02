@@ -600,11 +600,17 @@ class Planner:
         stored_cols = [col for col in tbl.cols_by_id.values() if col.is_stored]
         cls.__check_valid_columns(tbl, stored_cols, 'inserted into')
         input_vals: dict[Column, exprs.Expr] = {}
+        # the values that validating ColumnRefs of media columns validated on read evaluate to
+        validated_input_vals: dict[Column, exprs.Expr] = {}
         # media columns whose stored file the insert references as is
         unsaved_cols: set[Column] = set()
         for e, col_name in query._effective_select_list:
             col = tbl.cols_by_name[col_name]
-            input_vals[col] = cls._query_input_val(e, col)
+            input_vals[col] = cls._query_input_val(
+                e, col, validate_media=col.media_validation == catalog.MediaValidation.ON_WRITE
+            )
+            if col.col_type.is_media_type():
+                validated_input_vals[col] = cls._query_input_val(e, col, validate_media=True)
             if (
                 isinstance(e, exprs.ColumnRef)
                 and e.col.is_stored
@@ -615,9 +621,12 @@ class Planner:
         col_refs: exprs.ExprDict[exprs.Expr] = exprs.ExprDict()
         for col in stored_cols:
             if not col.is_computed:
-                col_refs[exprs.ColumnRef(col.column_version_md())] = input_vals.get(
-                    col, exprs.Literal(None, col.col_type.copy(nullable=True))
-                )
+                null = exprs.Literal(None, col.col_type.copy(nullable=True))
+                col_refs[exprs.ColumnRef(col.column_version_md())] = input_vals.get(col, null)
+                if col.col_type.is_media_type():
+                    col_refs[exprs.ColumnRef(col.column_version_md(), perform_validation=True)] = (
+                        validated_input_vals.get(col, null)
+                    )
         resolve_cols = set(stored_cols)
         col_exprs = [
             col.value_expr.copy().resolve_computed_cols(resolve_cols=resolve_cols).substitute(col_refs)
@@ -640,6 +649,18 @@ class Planner:
             e for e in exprs.Expr.list_subexprs(col_exprs) if isinstance(e, exprs.InputValue)
         )
         if len(input_val_exprs) > 0:
+            # the casts that _query_input_val() adds for strings, which the CachePrefetchNode needs as media values
+            casts = exprs.ExprSet(v.components[0] for v in input_val_exprs if v.components[0] not in materialized)
+            if len(casts) > 0:
+                plan = exec.ExprEvalNode(
+                    row_builder,
+                    list(casts),
+                    list(materialized),
+                    input=plan,
+                    maintain_input_order=False,
+                    abort_on_exc=True,
+                )
+                materialized.update(casts)
             # the query plan downloads the files of ColumnRefs, but not those of other media exprs, eg, astype()
             prefetch_info = [
                 exprs.ColumnSlotIdx(e.col, e.components[0].slot_idx)
@@ -676,8 +697,8 @@ class Planner:
         return plan
 
     @classmethod
-    def _query_input_val(cls, e: exprs.Expr, col: Column) -> exprs.Expr:
-        """Returns the expr whose value col stores for the select list item e: e itself, or an InputValue of e."""
+    def _query_input_val(cls, e: exprs.Expr, col: Column, validate_media: bool) -> exprs.Expr:
+        """Return e, or an InputValue of e if col needs the value converted or, with validate_media, validated."""
         col_type = col.col_type
         # only the values of an input column went through create_literal() when they were inserted; other values, eg,
         # UDF results, can violate their declared type
@@ -696,13 +717,11 @@ class Planner:
                 or (not e.col.is_computed and e.col.media_validation == catalog.MediaValidation.ON_WRITE)
             )
         )
-        validate = (
-            col_type.is_media_type() and col.media_validation == catalog.MediaValidation.ON_WRITE and not is_validated
-        )
+        validate = col_type.is_media_type() and validate_media and not is_validated
         if is_conforming and not validate:
             return e
         if col_type.is_media_type() and e.col_type.is_string_type():
-            # a string is a URL or path, as for astype(); the cast makes its file available to the CachePrefetchNode
+            # a string is a URL or path, as for astype(); as a media value, its file can be downloaded
             e = exprs.TypeCast(e, col_type.copy(nullable=True))
         return exprs.InputValue(e, col, validate)
 

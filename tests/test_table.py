@@ -2652,6 +2652,24 @@ class TestTable:
         assert status.num_excs == 1
         assert dst.where(dst.img.errortype != None).count() == 1
 
+        # so is a string selected into an image column
+        dst.delete()
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
+            dst.insert(paths.select(img=paths.path))
+        assert dst.count() == 0
+        status = dst.insert(paths.select(img=paths.path), on_error='ignore')
+        assert status.num_excs == 1
+        assert dst.where(dst.img.errortype != None).count() == 1
+
+        # a column validated on read stores an invalid image, and the computed columns that read it get the error
+        lazy = pxt.create_table(p('lazy'), {'img': pxt.Image}, media_validation='on_read')
+        lazy.add_computed_column(w=lazy.img.width)
+        status = lazy.insert(query, on_error='ignore')
+        assert status.num_excs == 1
+        assert lazy.count() == 2
+        with PIL.Image.open(get_image_files()[0]) as img:
+            assert lazy.where(lazy.w.errortype == None).select(lazy.w).collect()['w'] == [img.width]
+
         # an image of a column validated on read is validated
         dst.delete()
         on_read = pxt.create_table(p('on_read'), {'img': pxt.Image}, media_validation='on_read')
@@ -2672,8 +2690,14 @@ class TestTable:
             img_dst.insert(blobs.select(img=blobs.b))
         assert img_dst.count() == 0
         status = img_dst.insert(blobs.select(img=blobs.b), on_error='ignore')
-        assert status.num_excs > 0
+        assert status.num_excs == 2
         with PIL.Image.open(get_image_files()[0]) as img:
+            assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [img.width]
+
+            # the image of a string URL is downloaded for the computed columns
+            img_dst.delete()
+            status = img_dst.insert(paths.select(img=paths.path), on_error='ignore')
+            assert status.num_excs == 2
             assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [img.width]
 
     def test_validate_image(self, db_root: DatabaseRoot) -> None:
