@@ -486,7 +486,11 @@ class Query(QueryBase):
                 out[tvh.id] = tvh.get().version
         return out
 
-    def _create_query_plan(self) -> exec.ExecPlan:
+    def _create_query_plan(self, extra_exprs: list[exprs.Expr] | None = None) -> exec.ExecPlan:
+        """
+        Args:
+            extra_exprs: passed to Planner.create_query_plan()
+        """
         assert self._from_clause.is_local
         tvps = self._from_clause.tvps
 
@@ -513,6 +517,7 @@ class Query(QueryBase):
             limit=self.limit_val,
             offset=self.offset_val,
             sample_clause=self.sample_clause,
+            extra_exprs=extra_exprs,
         )
         compile_versions = self._from_clause_tbl_versions()
         return exec.ExecPlan(

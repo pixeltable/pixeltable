@@ -22,7 +22,7 @@ import pixeltable as pxt
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 from pixeltable.catalog import fold_identifier, fold_mapping_keys
-from pixeltable.catalog.globals import NULLABLE_HINT
+from pixeltable.catalog.globals import NULLABLE_HINT, invalid_value_detail
 from pixeltable.io.pandas import _df_check_primary_key_values, _df_prepare_columns, _df_rows, df_infer_schema
 from pixeltable.utils.http import fetch_url
 from pixeltable.utils.pydantic import is_json_convertible
@@ -41,15 +41,6 @@ if TYPE_CHECKING:
     import datasets  # type: ignore[import-untyped]
 
     from pixeltable.api import RowData, TableDataSource
-
-
-def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
-    """Return the detail of the error for val, which col_type refuses with e, and the guide that explains it."""
-    msg = str(e)
-    detail = msg[0].lower() + msg[1:]
-    if val is None:
-        return f'{detail}. {NULLABLE_HINT}', 'tables'
-    return detail, 'json' if col_type.is_json_type() else None
 
 
 class TableDataConduitFormat(str, enum.Enum):
@@ -310,7 +301,7 @@ class RowDataTableDataConduit(TableDataConduit):
             try:
                 checked_val = self.pxt_schema[col_name].create_literal(val)
             except TypeError as e:
-                detail, guide = _invalid_value_detail(e, val, self.pxt_schema[col_name])
+                detail, guide = invalid_value_detail(e, val, self.pxt_schema[col_name])
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Error in column {col_name}: {detail}\nRow: {row}',
@@ -850,7 +841,7 @@ class PydanticTableDataConduit(TableDataConduit):
             try:
                 pxt_row[col_name] = col_type.create_literal(val)
             except TypeError as e:
-                detail, guide = _invalid_value_detail(e, val, col_type)
+                detail, guide = invalid_value_detail(e, val, col_type)
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Error in column {col_name!r} (row {i}): {detail}',

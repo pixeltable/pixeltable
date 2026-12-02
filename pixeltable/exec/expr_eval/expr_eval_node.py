@@ -47,6 +47,7 @@ class ExprEvalNode(ExecNode):
     schedulers: dict[str, Scheduler]  # key: resource pool name
     col_names: dict[int, str]  # Dispatcher protocol; slot idx -> name of the table column it materializes
     eval_ctx: ExprEvalCtx  # for input/output rows
+    _ignore_errors: bool | None  # overrides ExecContext.ignore_errors, if not None
 
     # execution state
     tasks: set[asyncio.Task]  # collects all running tasks to prevent them from getting gc'd
@@ -82,9 +83,11 @@ class ExprEvalNode(ExecNode):
         input_exprs: Iterable[exprs.Expr],
         input: ExecNode,
         maintain_input_order: bool = True,
+        ignore_errors: bool | None = None,
     ):
         super().__init__(row_builder, output_exprs, input_exprs, input)
         self.maintain_input_order = maintain_input_order
+        self._ignore_errors = ignore_errors
         self.outputs = np.zeros(row_builder.num_materialized, dtype=bool)
         output_slot_idxs = [e.slot_idx for e in output_exprs]
         self.outputs[output_slot_idxs] = True
@@ -391,7 +394,8 @@ class ExprEvalNode(ExecNode):
             len(rows), table=tbl.name if tbl is not None else None, table_id=str(tbl.id) if tbl is not None else None
         )
 
-        if not self.ctx.ignore_errors:
+        ignore_errors = self.ctx.ignore_errors if self._ignore_errors is None else self._ignore_errors
+        if not ignore_errors:
             dependency_idxs = [e.slot_idx for e in exec_ctx.row_builder.unique_exprs[slot_with_exc].dependencies()]
             first_row = rows[0]
             # read vals directly: DataRow.__getitem__() decodes a stored image, and a failed decode would raise here

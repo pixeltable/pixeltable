@@ -89,7 +89,6 @@ docs.delete(where=docs.id == 3)
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.
-- Known issue (PXT-1749): an insert from a query leaves the computed columns of the new rows null.
 - `if_exists='ignore'` skips each row whose primary key is already in the table and computes nothing for it.
 - `status.row_count_stats.skipped_rows` counts the skipped rows.
 - With `if_exists='ignore'`, a batch that repeats a new key inserts only the first of those rows.
