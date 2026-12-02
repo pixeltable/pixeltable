@@ -86,7 +86,6 @@ docs.delete(where=docs.id == 3)
 - To insert the rows of a `ResultSet` from `collect()`, pass `list(result_set)`.
 - For a file path or URL, `source_format=` is `'csv'`, `'excel'`, `'parquet'` or `'json'`.
 - For a file path or URL, `schema_overrides=` sets column types.
-- `pxt.io.import_csv()` reads CSV files even when the path has no `.csv` suffix.
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.
