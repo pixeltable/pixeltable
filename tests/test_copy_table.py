@@ -207,39 +207,39 @@ class TestCopyTable:
         FileCache.get().clear()
         assert_resultset_eq(media_rows(t2), media_rows(t))
 
+        # The daemon of a hosted copy downloads the bucket objects below, and the monkeypatch reaches only this process.
+        if db_root.id != 'local':
+            return
         # The copy stores its own copy of each bucket object under the table prefix of the source, because drop_table()
         # and revert() of the source delete that prefix. The copy keeps any other remote url.
         img_file = img_files[0]
         downloaded: list[tuple[str, bool]] = []  # (url, whether a transaction is open)
-        exports: list[table_copy._TableExport] = []
-        export_table = table_copy._export_table
 
         def download(url: str, dest_path: pathlib.Path) -> None:
             downloaded.append((url, get_runtime().in_xact))
             shutil.copy(img_file, dest_path)
 
-        def record_export(*args: Any, **kwargs: Any) -> table_copy._TableExport:
-            exports.append(export_table(*args, **kwargs))
-            return exports[-1]
-
         with monkeypatch.context() as m:
-            # every download returns a copy of img_file
+            # The objects are not in the bucket of the copy, and the copy therefore downloads them. Every download
+            # returns a copy of img_file.
             m.setattr(ObjectOps, 'copy_object_to_local_file', download)
-            # each chunk has one object
-            m.setattr(table_copy, '_MAX_CHUNK_OBJECTS', 1)
-            m.setattr(table_copy, '_export_table', record_export)
+            # each row is a chunk of its own
+            m.setattr(table_copy, '_ROW_BATCH_SIZE', 1)
+            m.setattr(table_copy, '_MAX_CHUNK_ROW_BYTES', 1)
             t = pxt.create_table('bucket_src', {'img': pxt.Image})
             prefix = t._id.hex
             source_urls = [f's3://bucket/media/{prefix}/ab/abcd/{prefix}_1_1_{uuid.uuid4().hex}.jpg' for _ in range(2)]
             other_url = f's3://bucket/media/{uuid.uuid4().hex}.jpg'
-            t.insert([{'img': other_url}, {'img': source_urls[0]}, {'img': source_urls[1]}])
+            # the last row references the object of an earlier chunk
+            t.insert([{'img': other_url}, {'img': source_urls[0]}, {'img': source_urls[1]}, {'img': source_urls[0]}])
             downloaded.clear()
             t2 = pxt.create_table(p('bucket_dst'), source=t)
-            assert [len(chunk.new_objects) for chunk in exports[0].chunks] == [1, 1]
-            # no download runs inside a transaction
+            # the copy downloads each object once, and no download runs inside a transaction
             assert sorted(downloaded) == sorted((url, False) for url in source_urls)
             urls = t2.select(t2.img.fileurl).collect()['img_fileurl']
             assert other_url in urls and set(source_urls).isdisjoint(urls)
+            # the two rows that reference source_urls[0] reference the same copy
+            assert len(set(urls)) == 3
             # the copy still reads the image after the source is dropped
             pxt.drop_table('bucket_src')
             FileCache.get().clear()
@@ -247,15 +247,34 @@ class TestCopyTable:
             assert np.array_equal(np.asarray(img), np.asarray(PIL.Image.open(img_file)))
 
     @pytest.mark.very_expensive
-    def test_copy_table_bucket_destination(self, db_root: DatabaseRoot) -> None:
-        """The copy keeps its own copy of the files that the source wrote to a bucket."""
+    @pytest.mark.parametrize(
+        'dest_id',
+        [
+            test_destination.TestDestination.TESTED_DESTINATIONS[dest_id]
+            for dest_id in (
+                StorageTarget.B2_STORE,
+                StorageTarget.GCS_STORE,
+                StorageTarget.PIXELTABLE_STORE,
+                StorageTarget.R2_STORE,
+                StorageTarget.S3_STORE,
+                StorageTarget.TIGRIS_STORE,
+            )
+        ],
+    )
+    def test_copy_table_bucket_destination(
+        self, db_root: DatabaseRoot, dest_id: StorageTarget, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The copy keeps its own copy of the files that the source wrote to a bucket, and the bucket copies them."""
         p = db_root.make_catalog_path
-        dest_uri = test_destination.TestDestination.resolve_destination_uri(StorageTarget.S3_STORE)
+        dest_uri = test_destination.TestDestination.resolve_destination_uri(dest_id)
         t = pxt.create_table('src', {'id': pxt.Int, 'img': pxt.Image})
         t.add_computed_column(rot=t.img.rotate(90), destination=f'{dest_uri}/copy_table')
         t.insert({'id': i, 'img': f} for i, f in enumerate(get_image_files()[:2]))
         src_rows = t.select(t.id, t.rot).order_by(t.id).collect()
-        t2 = pxt.create_table(p('dst'), source=t)
+        with monkeypatch.context() as m:
+            # a download in this process fails, so that a copy in the local catalog succeeds only without a download
+            m.setattr(ObjectOps, 'copy_object_to_local_file', lambda *_: pytest.fail('the copy downloaded an object'))
+            t2 = pxt.create_table(p('dst'), source=t)
         pxt.drop_table('src')
         FileCache.get().clear()
         assert_resultset_eq(t2.select(t2.id, t2.rot).order_by(t2.id).collect(), src_rows)

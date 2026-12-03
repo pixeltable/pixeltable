@@ -48,14 +48,11 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 _ROW_BATCH_SIZE = 1_000
-# A chunk is a rows file and the media files that first appear in its rows. The destination keeps every rows file
-# until the insert, and stores the media files of one chunk at a time. The media bounds limit its temp disk use.
+# A chunk is a rows file and the local media files that first appear in its rows. The destination keeps every rows
+# file until the insert, and stores the media files of one chunk at a time. The media bounds limit its temp disk use.
 _MAX_CHUNK_ROW_BYTES = 64 * 2**20
 _MAX_CHUNK_MEDIA_BYTES = 512 * 2**20
-# The export cannot know the size of a bucket object, because the object is downloaded after the export's
-# transaction. _MAX_CHUNK_OBJECTS limits the number of objects in a chunk instead.
-_MAX_CHUNK_OBJECTS = 64
-_MAX_UPLOAD_THREADS = 16
+_MAX_MEDIA_THREADS = 16
 # the maximum number of missing media files in an error message
 _MAX_LISTED_FILES = 5
 
@@ -197,8 +194,8 @@ def _check_udfs(md: TableVersionMd) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class CopyChunk:
-    """A part of a table copy: the store rows in the Parquet file rows_file, and the media files that first appear in
-    these rows (media: url -> local path)."""
+    """A part of a table copy: the store rows in the Parquet file rows_file, and the local media files that first
+    appear in these rows (media: url -> local path)."""
 
     rows_file: str
     media: dict[str, str]
@@ -213,13 +210,11 @@ class _Chunk:
     num_media_bytes: int = 0
     # local media files that first appear in this chunk: url -> local path
     new_media: dict[str, str] = dataclasses.field(default_factory=dict)
-    # urls of the bucket objects of the source table that first appear in this chunk, to download for its CopyChunk
-    new_objects: set[str] = dataclasses.field(default_factory=set)
 
 
 class _TableExport:
-    """Writes the store rows of a table into chunks. A chunk also contains the media files to copy: local files and
-    the objects under the table prefix of the source table."""
+    """Writes the store rows of a table into chunks. A chunk also contains the local media files that first appear in
+    its rows."""
 
     md: TableVersionMd
     # the store columns that the export reads: the rowid and the columns of the current version, without v_min and v_max
@@ -228,11 +223,10 @@ class _TableExport:
     missing_files: list[str]  # urls of local media files that don't exist
 
     _tmp_dir: FsPath
-    _tbl_id: uuid.UUID
     _arrow_schema: pa.Schema
     _media_cols: list[str]
     _cellmd_cols: list[str]
-    _exported_media: set[str]  # urls in the new_media and new_objects of the finished chunks
+    _exported_media: set[str]  # urls in the new_media of the finished chunks
     _chunk: _Chunk | None
     _writer: pq.ParquetWriter | None
     _batch: list[Mapping[str, Any]]
@@ -248,7 +242,6 @@ class _TableExport:
         self.chunks = []
         self.missing_files = []
         self._tmp_dir = tmp_dir
-        self._tbl_id = uuid.UUID(md.tbl_md.tbl_id)
         self._arrow_schema = pa.schema([(col.name, arrow.sa_to_arrow_type(col.type)) for col in self.sa_cols])
         self._media_cols = [col.store_name() for col in cols if col.col_type.is_media_type()]
         self._cellmd_cols = [col.cellmd_store_name() for col in cols if col.stores_cellmd]
@@ -272,11 +265,7 @@ class _TableExport:
         self._batch.append(row)
         if len(self._batch) >= _ROW_BATCH_SIZE:
             self._write_batch()
-        if (
-            self._chunk.num_row_bytes >= _MAX_CHUNK_ROW_BYTES
-            or self._chunk.num_media_bytes >= _MAX_CHUNK_MEDIA_BYTES
-            or len(self._chunk.new_objects) >= _MAX_CHUNK_OBJECTS
-        ):
+        if self._chunk.num_row_bytes >= _MAX_CHUNK_ROW_BYTES or self._chunk.num_media_bytes >= _MAX_CHUNK_MEDIA_BYTES:
             self._finish_chunk()
 
     def finish(self) -> None:
@@ -286,15 +275,8 @@ class _TableExport:
     def _add_media_ref(self, url: str) -> None:
         assert self._chunk is not None
         path = parse_local_file_path(url)
-        # Dropping or reverting the source table deletes the objects under its table prefix, and the copy needs its own
-        # copies of those objects. Any other remote url stays as it is.
-        if path is None and not ObjectPath.is_table_object(url, self._tbl_id):
-            return
-        if url in self._exported_media or url in self._chunk.new_media or url in self._chunk.new_objects:
-            return
-        if path is None:
-            # the object is downloaded later, outside of the export's transaction
-            self._chunk.new_objects.add(url)
+        # the export sends only local files, and the destination copies a remote file inside its store
+        if path is None or url in self._exported_media or url in self._chunk.new_media:
             return
         if not path.is_file():
             if len(self.missing_files) < _MAX_LISTED_FILES:
@@ -324,7 +306,7 @@ class _TableExport:
         assert self._writer is not None
         # the file is incomplete until close() writes its footer
         self._writer.close()
-        self._exported_media.update(self._chunk.new_media, self._chunk.new_objects)
+        self._exported_media.update(self._chunk.new_media)
         self.chunks.append(self._chunk)
         self._chunk = None
         self._writer = None
@@ -417,23 +399,10 @@ def copy_table(
                 f'Cannot copy {tbl._display_str()}: it references local media files that no longer exist, '
                 f'including:\n{listed}',
             )
-        # the generator downloads the bucket objects of a chunk when import_table() reads the chunk, after the export's
-        # transaction
-        chunks = (
-            CopyChunk(
-                str(chunk.rows_file), chunk.new_media | {url: _download(url, tmp_dir) for url in chunk.new_objects}
-            )
-            for chunk in export.chunks
-        )
+        chunks = [CopyChunk(str(chunk.rows_file), chunk.new_media) for chunk in export.chunks]
         return dest_catalog.import_table(dest_path, uuid.uuid4(), export.md, chunks, if_exists)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def _download(url: str, tmp_dir: FsPath) -> str:
-    path = tmp_dir / f'media_{uuid.uuid4().hex}{PurePosixPath(urllib.parse.urlparse(url).path).suffix}'
-    ObjectOps.copy_object_to_local_file(url, path)
-    return str(path)
 
 
 def _iter_rows(rows_file: str, columns: list[str] | None = None) -> Iterable[list[dict[str, Any]]]:
@@ -441,9 +410,13 @@ def _iter_rows(rows_file: str, columns: list[str] | None = None) -> Iterable[lis
         yield batch.to_pylist()
 
 
-def place_media(md: TableVersionMd, rows_file: str, new_media: dict[str, str]) -> dict[str, str]:
-    """Store each media file of new_media (url -> local path) in the media store of the copy with metadata md. A file
-    goes to the destination of the column that first references it in rows_file. Return url -> stored url."""
+def place_media(
+    md: TableVersionMd, src_tbl_id: uuid.UUID, rows_file: str, new_media: dict[str, str], stored_urls: Mapping[str, str]
+) -> dict[str, str]:
+    """Store the media files that first appear in rows_file in the media store of the copy with metadata md. These are
+    the local files of new_media (url -> local path) and the objects of the source table src_tbl_id that are not keys
+    of stored_urls. A file goes to the destination of the column that first references it in rows_file. Return
+    url -> stored url."""
     tbl_md = md.tbl_md
     cols = _store_columns(md)
     media_cols = [col for col in cols if col.col_type.is_media_type()]
@@ -451,11 +424,20 @@ def place_media(md: TableVersionMd, rows_file: str, new_media: dict[str, str]) -
     read_cols = [col.store_name() for col in media_cols] + [col.cellmd_store_name() for col in cellmd_cols]
 
     placements: dict[str, tuple[str | None, int]] = {}  # url -> (destination, column id)
+
+    def is_new_file(url: str) -> bool:
+        if url in placements or url in stored_urls:
+            return False
+        # Dropping or reverting the source table deletes the objects under its table prefix, and the copy needs its
+        # own copies of those objects. Any other remote url stays as it is. A local file must be in new_media, so that
+        # a request cannot make the daemon copy a file of its own machine.
+        return url in new_media or (parse_local_file_path(url) is None and ObjectPath.is_table_object(url, src_tbl_id))
+
     for rows in _iter_rows(rows_file, read_cols):
         for row in rows:
             for col in media_cols:
                 url = row[col.store_name()]
-                if url in new_media and url not in placements:
+                if url is not None and is_new_file(url):
                     placements[url] = (col.destination, col.id)
             for col in cellmd_cols:
                 cellmd = row[col.cellmd_store_name()]
@@ -465,7 +447,7 @@ def place_media(md: TableVersionMd, rows_file: str, new_media: dict[str, str]) -
                 if file_urls is None:
                     continue
                 for url in file_urls:
-                    if url in new_media and url not in placements:
+                    if is_new_file(url):
                         placements[url] = (Env.get().cell_materialization_dest, col.id)
 
     unreferenced = new_media.keys() - placements.keys()
@@ -476,20 +458,29 @@ def place_media(md: TableVersionMd, rows_file: str, new_media: dict[str, str]) -
 
     stores: dict[str | None, ObjectStoreBase] = {}
     with ThreadPoolExecutor(
-        max_workers=max(1, min(_MAX_UPLOAD_THREADS, len(placements))), thread_name_prefix='pxt-copy-media'
+        max_workers=max(1, min(_MAX_MEDIA_THREADS, len(placements))), thread_name_prefix='pxt-copy-media'
     ) as executor:
         futures = {}
         for url, (destination, col_id) in placements.items():
             if destination not in stores:
                 stores[destination] = ObjectOps.get_store(destination, False)
             store = stores[destination]
-            src_path = FsPath(new_media[url])
-            file_dest = store.resolve_destination(
-                uuid.UUID(tbl_md.tbl_id), col_id, tbl_md.current_version, ext=src_path.suffix
-            )
-            futures[url] = executor.submit(
-                ObjectOps.put_file_resolved, store, src_path, file_dest, TempStore.contains_path(src_path)
-            )
+            if url in new_media:
+                src_path = FsPath(new_media[url])
+                file_dest = store.resolve_destination(
+                    uuid.UUID(tbl_md.tbl_id), col_id, tbl_md.current_version, ext=src_path.suffix
+                )
+                futures[url] = executor.submit(
+                    ObjectOps.put_file_resolved, store, src_path, file_dest, TempStore.contains_path(src_path)
+                )
+            else:
+                file_dest = store.resolve_destination(
+                    uuid.UUID(tbl_md.tbl_id),
+                    col_id,
+                    tbl_md.current_version,
+                    ext=PurePosixPath(urllib.parse.urlparse(url).path).suffix,
+                )
+                futures[url] = executor.submit(ObjectOps.copy_object_resolved, store, url, file_dest)
         return {url: future.result() for url, future in futures.items()}
 
 

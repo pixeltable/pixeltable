@@ -99,8 +99,9 @@ def create_table(
     [`Table.revert()`][pixeltable.Table.revert] cannot go back past version 0. A local table can be copied to the same
     database or to a hosted database. A hosted table can be copied only within its own database. The copy keeps the
     stored values of computed columns and embedding indexes and does not compute them again. The new table gets its own
-    copies of the local media files of the source table and of the files that the source table stored in a bucket.
-    Other media URLs stay unchanged. To copy only the rows of a table, pass a query such as
+    copies of the local media files of the source table. It also gets its own copies of the files that Pixeltable
+    stored for the source table in a bucket, because dropping the source table deletes these files. Other media URLs
+    stay as they are. To copy only the rows of a table, pass a query such as
     [`tbl.select()`][pixeltable.Table.select] as `source`.
 
     If `schema_source` is provided, then an empty table will be created with the columns, computed columns, primary

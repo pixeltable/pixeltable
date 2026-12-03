@@ -479,6 +479,14 @@ class ObjectStoreBase:
         """Worker-thread side: copy a local file to the destination, returning the new file URL."""
         raise AssertionError
 
+    def copy_object(self, src: StorageObjectAddress, dest: FileDestination) -> str | None:
+        """Worker-thread side: copy the object src to the destination without a download, returning the new file URL.
+
+        Returns None if this store cannot copy src itself, for example because src is in another bucket. The caller
+        then downloads the object and stores the downloaded file. The default returns None.
+        """
+        return None
+
     def copy_object_to_local_file(self, src_path: str, dest_path: Path) -> None:
         """Copies an object from the store to a local media file.
 
@@ -691,6 +699,26 @@ class ObjectOps:
         finally:
             if src_path.exists():
                 TempStore.delete_media_file(src_path)
+
+    @classmethod
+    def copy_object_resolved(cls, store: ObjectStoreBase, src_uri: str, dest: FileDestination) -> str:
+        """Worker-thread side: copy the object at src_uri to dest in store, returning the new file URL. The store
+        copies the object itself if it can. Otherwise the object is downloaded and uploaded."""
+        from pixeltable.utils.local_store import TempStore
+
+        src = ObjectPath.parse_object_storage_addr(src_uri, allow_obj_name=True)
+        copied_url = store.copy_object(src, dest)
+        if copied_url is not None:
+            return copied_url
+        tmp_path = TempStore.create_path(extension=PurePosixPath(src.object_name).suffix)
+        try:
+            cls.copy_object_to_local_file(src_uri, tmp_path)
+        except BaseException:
+            # a failed download can leave a partial file
+            if tmp_path.exists():
+                TempStore.delete_media_file(tmp_path)
+            raise
+        return cls.put_file_resolved(store, tmp_path, dest, relocate_or_delete=True)
 
     @classmethod
     def delete(cls, dest: str | None, tbl_id: UUID, tbl_version: int | None = None) -> int | None:

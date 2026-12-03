@@ -291,7 +291,8 @@ class PxtStore(ObjectStoreBase):
         inner = self._store.resolve_destination(tbl_id, col_id, tbl_version, ext=ext)
         return FileDestination(url=self._to_logical_uri(inner.url), remote_key=inner.remote_key)
 
-    def copy_local_file(self, src_path: Path, dest: FileDestination) -> str:
+    def _check_space(self) -> None:
+        """Raise an error if the store has no space left for a new object."""
         entry = self._pxt_store_entry
         now = time.monotonic()
         if entry.no_space_left and now - entry.quota_checked_at >= _QUOTA_RECHECK_INTERVAL_S:
@@ -315,9 +316,19 @@ class PxtStore(ObjectStoreBase):
                 ErrorCode.STORE_UNAVAILABLE,
                 'No space left in Pixeltable store. Only read and delete operations are allowed.',
             )
+
+    def copy_local_file(self, src_path: Path, dest: FileDestination) -> str:
+        self._check_space()
         # Inner S3 store reads dest.remote_key for the upload and returns dest.url; since
         # dest.url is already the logical (pxt://) URL, we can pass dest through unchanged.
         return self._store.copy_local_file(src_path, dest)
+
+    def copy_object(self, src: StorageObjectAddress, dest: FileDestination) -> str | None:
+        if src.prefix_free_uri != self.soa.prefix_free_uri:
+            return None
+        self._check_space()
+        # src spells the logical bucket name, and the inner store copies inside the physical bucket
+        return self._store.copy_object(src._replace(container=self._pxt_store_entry.physical_bucket_name), dest)
 
     def copy_object_to_local_file(self, src_path: str, dest_path: Path) -> None:
         return self._store.copy_object_to_local_file(src_path, dest_path)

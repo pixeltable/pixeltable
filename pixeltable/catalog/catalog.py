@@ -1872,7 +1872,9 @@ class Catalog(CatalogBase):
         try:
             # the media files are stored before the transaction, so that object store I/O does not hold a db connection
             for chunk in chunks:
-                stored_urls.update(table_copy.place_media(copy_md, chunk.rows_file, chunk.media))
+                stored_urls.update(
+                    table_copy.place_media(copy_md, UUID(md.tbl_md.tbl_id), chunk.rows_file, chunk.media, stored_urls)
+                )
                 rows_files.append(chunk.rows_file)
             tbl, is_created = self._create_table_at(path, if_exists, write_tbl_fn)
         except BaseException:

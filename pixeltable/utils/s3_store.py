@@ -285,6 +285,28 @@ class S3Store(ObjectStoreBase):
             self.handle_s3_error(e, 'uploading file')
             raise
 
+    def copy_object(self, src: StorageObjectAddress, dest: FileDestination) -> str | None:
+        """Copies an object of this bucket inside the bucket. Thread safe."""
+        if src.prefix_free_uri != self.soa.prefix_free_uri:
+            return None
+        assert dest.remote_key is not None
+        # boto3 copies a large object in parts, and that copy loses the Content-Type of the source. The copy
+        # therefore sets ContentType itself. A copy in one part reads ContentType only with MetadataDirective REPLACE.
+        content_type = self.get_object_content_type(src.key)
+        extra_args = {'ContentType': content_type, 'MetadataDirective': 'REPLACE'} if content_type is not None else None
+        try:
+            self.client().copy(
+                CopySource={'Bucket': self.bucket_name, 'Key': src.key},
+                Bucket=self.bucket_name,
+                Key=dest.remote_key,
+                ExtraArgs=extra_args,
+            )
+            _logger.debug(f'Media Storage: copied {src.key} to {dest.url}')
+            return dest.url
+        except ClientError as e:
+            self.handle_s3_error(e, f'copying object {src.key!r}')
+            raise
+
     def get_object_content_type(self, key: str) -> str | None:
         """Get the Content-Type of an object.
 
