@@ -132,6 +132,11 @@ Examples:
   pxt service update app.py my_dir --otel                # emit OpenTelemetry traces from what it starts
   pxt service update app.py pxt://acme:main              # start them in a hosted database
 
+Confirmation:
+  Starting services, as on a first deploy, needs no confirmation, and neither does updating a hosted
+  service, which keeps serving until its new pods are ready. Redeploying a running local service, for any
+  reason, asks [y/N] on a terminal; without one, it exits 3 unless given -f.
+
 Ports:
   A restarted service keeps its previous port, so its callers keep their address; a service that was not
   running gets one from the OS. --port pins it instead, and fails if that port is taken. It takes one port,
@@ -507,12 +512,13 @@ def _update(
             force=force,
             on_refusal=lambda error: _print_plan(plan, as_json=as_json, error=error),
         )
-    restarts = f', interrupting {s.restarts} running service(s)' if s.restarts > 0 else ''
-    confirm_or_exit(
-        f'start or restart {s.create + s.update_additive + s.update_destructive} service(s){restarts}?',
-        force,
-        on_refusal=lambda error: _print_plan(plan, as_json=as_json, error=error),
-    )
+    if s.restarts > 0:
+        updates = s.update_additive + s.update_destructive
+        confirm_or_exit(
+            f'start or restart {s.create + updates} service(s), interrupting {s.restarts} running service(s)?',
+            force,
+            on_refusal=lambda error: _print_plan(plan, as_json=as_json, error=error),
+        )
 
     applied = ServicePlan.model_validate(
         post_request(
@@ -545,7 +551,12 @@ def _update(
     _print_plan(applied, as_json=as_json, applied=True, error=error)
     for d in applied.services:
         if db_uri is not None and d.receipt is not None and d.status in ('accepted', 'applied'):
-            exit_unless_observed([d.receipt], retry_command=f'pxt service retry {_service_uri(db_uri, d.receipt)}')
+            service_uri = _service_uri(db_uri, d.receipt)
+            exit_unless_observed(
+                [d.receipt],
+                retry_command=f'pxt service retry {service_uri}',
+                logs_command=f'pxt service logs {service_uri}',
+            )
     if error is not None:
         print_blocked(error)
         sys.exit(EXIT_ERROR)
@@ -701,7 +712,7 @@ def _list(target: str | None, *, as_json: bool) -> None:
             print(f'    generation {describe_receipt(d.receipt)}')
         for route in d.spec.routes:
             served = ', '.join(route.outputs) if len(route.outputs) > 0 else '-'
-            accepted = ', '.join([*route.inputs, *(f'{n} (file)' for n in route.uploadfile_inputs)])
+            accepted = ', '.join(f'{n} (file)' if n in route.uploadfile_inputs else n for n in route.inputs)
             print(
                 f'    {route.method:<5s} {route.path:<24s} {route.route_type:<8s} in: {accepted or "-"}  out: {served}'
             )

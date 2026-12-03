@@ -28,6 +28,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import requests
+import sqlalchemy as sql
 
 import pixeltable as pxt
 from pixeltable import exceptions as excs
@@ -1196,6 +1197,22 @@ class TestProxyDaemon:
         finally:
             shutil.rmtree(proxy_daemon.proxy_home(db))
 
+    def test_delete_without_home(self, init_env: None) -> None:
+        """delete() leaves a database alone when it has no proxy home, even in the shared postmaster."""
+        env = Env.get()
+        db = f'localproxy_{uuid.uuid4().hex}'
+        assert not proxy_daemon.proxy_home(db).exists()
+        engine = sql.create_engine(env._dbms.default_system_db_url(), isolation_level='AUTOCOMMIT')
+        try:
+            with engine.connect() as conn:
+                conn.execute(sql.text(f'CREATE DATABASE {db}'))
+            proxy_daemon.delete(db)
+            assert env._store_db_exists(db)
+        finally:
+            with engine.connect() as conn:
+                conn.execute(sql.text(f'DROP DATABASE IF EXISTS {db}'))
+            engine.dispose()
+
 
 class _ScriptedResponse:
     def __init__(self, status: int, body: bytes) -> None:
@@ -1795,13 +1812,11 @@ class TestTunnelRetries:
     def test_a_proxy_that_cannot_be_reached_is_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A refused connection to the proxy is retried like any refused connection, then named for the proxy."""
         monkeypatch.setattr(proxy_client, '_TUNNEL_RETRY_MAX_DELAY', 0.3)
-        with socket.socket() as released:
-            released.bind(('127.0.0.1', 0))
-            port = released.getsockname()[1]
-        # nothing listens on the port now, so a connect to it is refused
-        monkeypatch.setenv('HTTPS_PROXY', f'http://127.0.0.1:{port}')
+        # nothing listens on port 1, and no port 0 bind gets it; a port released here could be handed to another
+        # xdist worker's fake proxy, which this test would then reach
+        monkeypatch.setenv('HTTPS_PROXY', 'http://127.0.0.1:1')
         transport = TunnelTransport('org1', 'db1', lambda: _KEY, host='org1-db1.pxt.invalid', port=443)
-        with pytest.raises(ConnectionError, match=rf'Cannot connect to the HTTPS proxy at 127\.0\.0\.1:{port}: '):
+        with pytest.raises(ConnectionError, match=r'Cannot connect to the HTTPS proxy at 127\.0\.0\.1:1: '):
             transport.post(b'body')
 
     def test_a_proxy_that_never_answers_times_out_like_a_connect(self, monkeypatch: pytest.MonkeyPatch) -> None:

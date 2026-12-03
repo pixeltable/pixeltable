@@ -13,7 +13,7 @@ from pixeltable import exceptions as excs
 from pixeltable.runtime import get_runtime
 from pixeltable.utils import arrow, parse_local_file_path
 
-from .globals import IfExistsParam, is_hf_dataset
+from .globals import NULLABLE_HINT, IfExistsParam, is_hf_dataset
 from .table_path import TableMdPath
 from .table_proxy import TableProxy
 from .update_status import UpdateStatus
@@ -82,6 +82,9 @@ class InsertableTableProxy(TableProxy):
         if isinstance(source, Iterator):
             # materialize a generator/iterator of rows, matching the local insert path
             source = list(source)
+        # fsdecode, not fspath: a bytes __fspath__() must become a str
+        if isinstance(source, os.PathLike):
+            source = os.fsdecode(source)
 
         if isinstance(source, str):
             # A file/directory/URL source is sent to the daemon as-is. The exception is a source with media columns,
@@ -263,7 +266,9 @@ class InsertableTableProxy(TableProxy):
                 for name, val in zip(sql_source.col_names, sa_row, strict=True):
                     if val is None and not schema[name].nullable:
                         raise excs.RequestError(
-                            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Error in column {name}: expected non-None value'
+                            excs.ErrorCode.UNSUPPORTED_OPERATION,
+                            f'Error in column {name}: expected non-None value. {NULLABLE_HINT}',
+                            guide='tables',
                         )
                     row[name] = val
                 yield row

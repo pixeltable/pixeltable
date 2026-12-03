@@ -137,6 +137,7 @@ class TestVLMRunClient:
             assert err.error_code == expected, (exc, err)
             assert _is_retryable_udf_error(err)[0] == (expected == code.RATE_LIMITED), (exc, err)
             assert 'Suggestion' not in str(err)
+            assert ('VLMRUN_API_KEY' in str(err)) == (expected == code.PROVIDER_AUTH_ERROR), (exc, err)
 
     def test_artifact_id(self) -> None:
         from pixeltable.functions.vlmrun import _artifact_id

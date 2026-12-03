@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import typing
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pixeltable as pxt
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
+from pixeltable.io.export import null_image_error
 from pixeltable.utils.transactional_directory import transactional_directory
 
 if typing.TYPE_CHECKING:
@@ -16,10 +18,10 @@ if typing.TYPE_CHECKING:
 
 def export_parquet(
     table_or_query: pxt.Table | pxt.Query,
-    parquet_path: Path,
+    parquet_path: str | os.PathLike,
     partition_size_bytes: int = 100_000_000,
     inline_images: bool = False,
-    _write_md: bool = False,
+    if_exists: Literal['error', 'replace'] = 'error',
 ) -> None:
     """
     Exports a query result or table to one or more Parquet files. Requires pyarrow to be installed.
@@ -46,17 +48,59 @@ def export_parquet(
 
     Args:
         table_or_query : Table or Query to export.
-        parquet_path : Path to directory to write the parquet files to.
+        parquet_path : Path to directory to write the parquet files to. Must not be a symbolic link.
         partition_size_bytes : The maximum target size for each chunk. Default 100_000_000 bytes.
         inline_images : If True, images are stored inline in the parquet file. This is useful
                         for small images, to be imported as pytorch dataset. But can be inefficient
                         for large images, and cannot be imported into pixeltable.
                         If False, will raise an error if the Query has any image column.
                         Default False.
+        if_exists: Determines the behavior if `parquet_path` already exists. Must be one of the following:
+
+            - `'error'`: raise an error
+            - `'replace'`: delete the existing directory and all of its contents and write the new export in its
+              place. The existing directory is removed only after the new export has been written successfully.
+              Raises an error if `parquet_path` is a file rather than a directory.
+    """
+    _export_parquet(table_or_query, parquet_path, partition_size_bytes, inline_images, if_exists)
+
+
+def _export_parquet(
+    table_or_query: pxt.Table | pxt.Query,
+    parquet_path: str | os.PathLike,
+    partition_size_bytes: int = 100_000_000,
+    inline_images: bool = False,
+    if_exists: Literal['error', 'replace'] = 'error',
+    *,
+    write_md: bool = False,
+    reject_null_images: bool = False,
+) -> None:
+    """export_parquet(), plus options for internal callers.
+
+    Args:
+        write_md: also write the query and its column types, which PixeltablePytorchDataset reads.
+        reject_null_images: raise an error for a null image instead of exporting it.
     """
     import pyarrow as pa
 
     from pixeltable.utils.arrow import to_record_batches
+
+    if if_exists not in ('error', 'replace'):
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_ARGUMENT, "export_parquet(): `if_exists` must be one of: ['error', 'replace']"
+        )
+
+    path = Path(parquet_path)
+    if path.is_symlink():
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"export_parquet(): '{path!s}' is a symbolic link; pass the directory it points to instead",
+        )
+    if if_exists == 'replace' and path.exists() and not path.is_dir():
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"export_parquet(): '{path!s}' is a file, not a directory; `if_exists='replace'` only replaces directories",
+        )
 
     query: pxt.Query
     if isinstance(table_or_query, pxt.catalog.Table):
@@ -81,13 +125,21 @@ def export_parquet(
             )
 
     # store the changes atomically
-    with transactional_directory(parquet_path) as temp_path:
-        if _write_md:
+    with transactional_directory(path, replace=(if_exists == 'replace')) as temp_path:
+        if write_md:
             json.dump(query.as_dict(), (temp_path / '.pixeltable.json').open('w'))
             type_dict = {k: v.as_dict() for k, v in schema.items()}
             json.dump(type_dict, (temp_path / '.pixeltable.column_types.json').open('w'))  # keep type metadata
 
+        image_exprs = (
+            {name: expr for expr, name in query._effective_select_list if expr.col_type.is_image_type()}
+            if reject_null_images
+            else {}
+        )
         for batch_num, record_batch in enumerate(to_record_batches(query, partition_size_bytes)):
+            for name, expr in image_exprs.items():
+                if record_batch.column(name).null_count > 0:
+                    raise null_image_error(expr)
             output_path = temp_path / f'part-{batch_num:05d}.parquet'
             arrow_tbl = pa.Table.from_batches([record_batch])
             pa.parquet.write_table(arrow_tbl, str(output_path))
@@ -96,7 +148,7 @@ def export_parquet(
 def import_parquet(
     table: str,
     *,
-    parquet_path: str,
+    parquet_path: str | os.PathLike,
     schema_overrides: dict[str, Any] | None = None,
     primary_key: str | list[str] | None = None,
     **kwargs: Any,
@@ -116,11 +168,10 @@ def import_parquet(
     Returns:
         A handle to the newly created table.
     """
-    value = kwargs.pop('source_format', None)
     return pxt.create_table(
         table,
         source=parquet_path,
-        source_format=value,
+        source_format=kwargs.pop('source_format', 'parquet'),
         schema_overrides=schema_overrides,
         primary_key=primary_key,
         extra_args=kwargs,

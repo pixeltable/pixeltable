@@ -41,7 +41,7 @@ Each assignment refers to the columns it reads, so Pixeltable knows what depends
 - An insert computes the new rows. Rows already in the table aren't touched, so loading 100 more videos costs 100 videos of work.
 - An update recomputes what depends on the columns you changed. Change a row's `title` and Pixeltable recomputes its `title_upper` and `summary`.
 - A new computed column is computed for every row already in the table.
-- A changed expression applies to new rows. `pxt schema diff` says that existing values will not be recomputed, and `pxt schema update` prints the command that does it: `pxt recompute my_app/docs summary`. That reruns `summary` on every row, plus the columns, views and indexes built from it. `--no-cascade` leaves the dependent columns alone.
+- A changed expression applies to new rows. `pxt schema diff` says that existing values will not be recomputed, and `pxt schema update` prints the command that does it: `pxt recompute my_app/docs summary`. That reruns `summary` on every row, plus the columns, views and indexes built from it.
 
 When a computed column fails, for example because a model call errors out, the insert stops by default: no row is stored and the caller gets the error. Through a service route, that's the only behavior. From Python, `insert(..., on_error='ignore')` stores the row anyway and keeps the error on the failed column, in `docs.summary.errortype` and `docs.summary.errormsg`. `pxt errors my_app/docs` lists those rows (it needs a primary key to name them), and `pxt recompute my_app/docs summary --errors-only` reruns only them.
 

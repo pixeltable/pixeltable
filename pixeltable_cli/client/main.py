@@ -5,7 +5,7 @@ import re
 import sys
 from typing import Callable
 
-# Single source of truth for both the top-level help message and shell-mode dispatch.
+# Single source of truth for the top-level help message; dispatch accepts these and HIDDEN_COMMANDS.
 # Each key names a module under pixeltable_cli.client.commands.* exposing run(argv: list[str]) -> None.
 COMMANDS: dict[str, str] = {
     'cd': 'set or clear the working directory prepended to relative paths',
@@ -23,12 +23,13 @@ COMMANDS: dict[str, str] = {
     'feedback': 'send a report to the Pixeltable team, after showing it to you (preview by default)',
     'functions': 'list functions, aggregates and iterators with their signatures',
     'get': 'look up a single table row by primary key',
+    'guide': 'print an agent guide to this version of Pixeltable, or list the guides',
     'health': 'show daemon info',
     'history': "show a table's version timeline",
     'idxs': 'list indexes across tables (optionally one)',
     'init': 'write the project configuration here, making this the project root',
     'key': 'manage API keys and scoped runtime keys (list/create/update/delete)',
-    'localproxy': 'manage local proxy daemons (create/start/stop/delete)',
+    'lint': "review the project's Python code against the rules in 'pxt guide review'",
     'login': 'sign in to Pixeltable Cloud in a browser (no API key needed)',
     'logout': 'forget the cached session or trial',
     'ls': 'list catalog entries',
@@ -53,6 +54,8 @@ COMMANDS: dict[str, str] = {
     'whoami': 'show who this machine is signed in as',
 }
 
+HIDDEN_COMMANDS: frozenset[str] = frozenset({'localproxy'})
+
 
 def _resolve(cmd: str) -> Callable[[list[str]], None]:
     mod = importlib.import_module(f'pixeltable_cli.client.commands.{cmd.replace("-", "_")}')
@@ -76,7 +79,7 @@ def _suggestions(cmd: str) -> list[str]:
 
 
 def dispatch(cmd: str, argv: list[str]) -> None:
-    if cmd not in COMMANDS:
+    if cmd not in COMMANDS and cmd not in HIDDEN_COMMANDS:
         print(f'pxt: unknown command: {cmd}', file=sys.stderr)
         for suggestion in _suggestions(cmd):
             print(f'did you mean: pxt {suggestion}', file=sys.stderr)

@@ -1,8 +1,10 @@
 import datetime
 import enum
 import errno
+import functools
 import json
 import math
+import operator
 import os
 import platform
 import random
@@ -134,6 +136,16 @@ def provider_fails(x: int) -> int:
     )
 
 
+@pxt.udf
+def echo_fails(text: str) -> str:
+    raise RuntimeError(f'cannot process {text}')
+
+
+@pxt.udf
+def prompt_fails(text: str, prompt: str) -> str:
+    raise RuntimeError('cannot process')
+
+
 class TestTable:
     # exc for a % 10 == 0
     @staticmethod
@@ -188,7 +200,7 @@ class TestTable:
             pxt.create_table(p('bad name'), {'c1': pxt.String | None})
         with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=r'Versioned path not allowed here: .*test:120'):
             pxt.create_table(p('test:120'), schema)
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table', guide='tables'):
             pxt.create_table(p('test'), schema)
         with pxt_raises(pxt.ErrorCode.DIRECTORY_NOT_FOUND, match='does not exist'):
             pxt.create_table(p('dir2/test2'), schema)
@@ -1101,8 +1113,13 @@ class TestTable:
     def test_validate_on_read_with_computed_col(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         files = get_video_files(include_bad_video=True)
-        rows = [{'media': f, 'is_bad_media': f.endswith('bad_video.mp4')} for f in files]
-        schema: dict[str, Any] = {'media': pxt.Video | None, 'is_bad_media': pxt.Bool | None, 'stage': pxt.Int}
+        rows = [{'id': i, 'media': f, 'is_bad_media': f.endswith('bad_video.mp4')} for i, f in enumerate(files)]
+        schema: dict[str, Any] = {
+            'id': pxt.Int,
+            'media': pxt.Video | None,
+            'is_bad_media': pxt.Bool | None,
+            'stage': pxt.Int,
+        }
 
         # we are testing a nonsensical scenario: a computed column that references a read-validated media column,
         # which forces validation
@@ -1118,7 +1135,7 @@ class TestTable:
             on_read_tbl.select(
                 on_read_tbl.media, *path_cols, on_read_tbl.media.errortype, on_read_tbl.is_bad_media, on_read_tbl.md
             )
-            .order_by(on_read_tbl.media)
+            .order_by(on_read_tbl.id)
             .collect()
         )
 
@@ -1132,7 +1149,7 @@ class TestTable:
             .select(
                 on_read_tbl.media, *path_cols, on_read_tbl.media.errortype, on_read_tbl.is_bad_media, on_read_tbl.md
             )
-            .order_by(on_read_tbl.media)
+            .order_by(on_read_tbl.id)
             .collect()
         )
         assert_resultset_eq(on_read_res_1, on_read_res_2)
@@ -1523,6 +1540,7 @@ class TestTable:
         assert np.array_equal(out['a'], arr * 2)
         assert isinstance(out['rotated'], PIL.Image.Image)
 
+    @pytest.mark.resource_intensive
     def test_compute_with_idx(self, db_root: DatabaseRoot, clip_embed: pxt.Function) -> None:
         p = db_root.make_catalog_path
         skip_test_if_not_installed('transformers')
@@ -1725,7 +1743,11 @@ class TestTable:
         assert all(TestModel2(**out) == row for out, row in zip(output, rows2))
 
         # required fields left at None
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column 's' \(row 0\): expected non-None"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Error in column 's' \(row 0\): expected non-None",
+            guide='tables',
+        ):
             now = datetime.datetime.now()
             rows3 = [TestModel2(i=i, f=i * 1.0, b=i % 2 == 0, t=now) for i in range(100)]
             _ = t.compute(rows3)
@@ -2426,8 +2448,11 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str'):
             t.insert(json_col_2={'a': 'apples', 'b': 'elephant'})  # Wrong type of dict value
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'", guide='json'):
             t.insert(json_col_1={'a': 'apples'})  # Missing required field
+
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not a valid Pixeltable JSON object', guide='json'):
+            t.insert(json_col_1=datetime.datetime.now())  # Not a Json value
 
         # Dict schemas are closed on insert and update: keys the schema doesn't declare are rejected
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'"):
@@ -2436,15 +2461,39 @@ class TestTable:
             t.insert(json_col_2={'z': None})
         with pxt_raises(
             pxt.ErrorCode.TYPE_MISMATCH,
-            match=r"The literal value.*is not compatible with the type.*of column 'json_col_2'",
+            match=r"Column 'json_col_2': the value .* has type .*, which is not compatible with the column type",
         ):
             t.update({'json_col_2': {'a': 'mangoes', 'z': 1}})
 
         with pxt_raises(
             pxt.ErrorCode.TYPE_MISMATCH,
-            match=r"The literal value.*is not compatible with the type.*of column 'json_col_2'",
+            match=r"Column 'json_col_2': the value .* has type .*, which is not compatible with the column type",
         ):
             t.update({'json_col_2': {'a': 15}})  # Validation error on update
+
+    def test_update_expr_type_mismatch(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        counts = pxt.create_table(p('acct_counts'), {'acct': pxt.String, 'n': pxt.Int})
+        counts.insert([{'acct': 'a', 'n': 3}])
+        accts = pxt.create_table(p('accts'), {'acct': pxt.String, 'n': pxt.Int | None})
+        accts.insert([{'acct': 'a'}])
+
+        @pxt.query
+        def acct_counts(acct: str) -> pxt.Query:
+            return counts.where(counts.acct == acct).select(counts.n)
+
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH,
+            match=r"Column 'n': the value acct_counts\(acct\) has type `Json\[\(Int, \.\.\.\)\]`, which is not "
+            r'compatible with the column type `Int \| None`$',
+        ):
+            accts.update({'n': acct_counts(accts.acct)})
+
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH,
+            match=r"Column 'n': the value acct has type `String`, which is not compatible with the column type",
+        ):
+            accts.update({'n': accts.acct})
 
     def test_update_json_expr(self, db_root: DatabaseRoot) -> None:
         # An update expression's values aren't validated, so its type may declare no keys that the column's doesn't
@@ -2456,7 +2505,9 @@ class TestTable:
         t.insert(s='x')
         t.update({'j': {'a': t.s}})  # omitting an optional key is fine
         assert t.collect()['j'] == [{'a': 'x'}]
-        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r"is not compatible with the type.*of column 'j'"):
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH, match=r"Column 'j': the value .* is not compatible with the column type"
+        ):
             t.update({'j': {'a': t.s, 'z': t.s}})
 
     def test_insert_pydantic_json(self, db_root: DatabaseRoot) -> None:
@@ -2575,6 +2626,23 @@ class TestTable:
         res = t.select(video=t.video.localpath, clip=t.clip.localpath).collect()
         assert Path(res[0]['video']).exists()
         assert Path(res[0]['clip']).exists()
+
+    def test_temp_dir_file_in_two_rows(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test'), {'id': pxt.Int, 'img': pxt.Image})
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            img_file = get_image_files()[0]
+            img_path = Path(tmp_dir) / Path(img_file).name
+            shutil.copy(img_file, img_path)
+            validate_update_status(t.insert([{'id': 0, 'img': str(img_path)}, {'id': 1, 'img': str(img_path)}]), 2)
+
+        res = t.select(img=t.img.localpath).collect()
+        assert len(res) == 2
+        paths = [Path(row['img']) for row in res]
+        assert all(path.read_bytes() == Path(img_file).read_bytes() for path in paths)
+        # locally both rows wait on one save; through the proxy, the client sends each row's file separately
+        if db_root.id == 'local':
+            assert paths[0] == paths[1]
 
     @pytest.mark.skipif(
         'PIXELTABLE_INPUT_MEDIA_DEST' in os.environ or 'PIXELTABLE_OUTPUT_MEDIA_DEST' in os.environ,
@@ -2792,6 +2860,7 @@ class TestTable:
         c3_vals = t.select(t.c3).collect()['c3']
         assert any(math.isnan(val) for val in c3_vals)
         assert math.inf in c3_vals
+        assert t.where(t.c3 == math.inf).count() == 1
 
         # drop column, then add it back; insert still works
         t.drop_column('c4')
@@ -2828,13 +2897,18 @@ class TestTable:
         t = pxt.create_table(tbl_name, {'c1': pxt.String | None}, _is_data_versioned=is_data_versioned)
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Unsupported data source type'):
             t.insert(['1'])  # xtype: ignore[list-item]
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'pass `list\(result_set\)`'):
+            t.insert(t.collect())
 
         # bad null value
         pxt.drop_table(tbl_name, if_not_exists='ignore')
         t = pxt.create_table(tbl_name, {'c1': pxt.String}, _is_data_versioned=is_data_versioned)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc_info:
             t.insert(c1=None)
         assert 'expected non-None' in str(exc_info.value)
+        # a value of another type
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column c1: .*\nRow: \{'c1': 1\}$"):
+            t.insert(c1=1)
 
         # The insert source validation should happen before the (potentially expensive) plan is executed.
         bad_rows = [{'c1': f'row {i}'} for i in range(2500)]
@@ -2935,8 +3009,16 @@ class TestTable:
         assert t.where(t.c2 == 200).count() == 0
 
         # unknown primary key: insert
+        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=r'Missing required column\(s\) \(c3, c4, c5, c6, c7\)'):
+            t.batch_update([{'c1': 'zwei', 'c2': 2}, {'c1': 'zweihundert', 'c2': 200}], if_not_exists='insert')
+        assert t.count() == num_rows
+        assert t.where(t.c2 == 2).collect()[0]['c1'] != 'zwei'
+
+        vals = {'c3': 2.0, 'c4': True, 'c5': datetime.datetime(2024, 7, 1), 'c6': {}, 'c7': {}}
         validate_update_status(
-            t.batch_update([{'c1': 'zwei', 'c2': 2}, {'c1': 'zweihundert', 'c2': 200}], if_not_exists='insert'),
+            t.batch_update(
+                [{'c1': 'zwei', 'c2': 2, **vals}, {'c1': 'zweihundert', 'c2': 200, **vals}], if_not_exists='insert'
+            ),
             expected_row_counts=RowCountStats(inserted_rows=1, updated_rows=1),
             expected_cascade_row_counts=RowCountStats(),
         )
@@ -3049,7 +3131,7 @@ class TestTable:
         count = t.count()
         for col_name, literal in test_cases:
             rows = current_rows()
-            status = t.update({col_name: literal}, where=t.c3 < 10.0, cascade=False)
+            status = t.update({col_name: literal}, where=t.c3 < 10.0)
             assert status.num_rows == 10
             assert status.updated_cols == [f'{t._name()}.{col_name}']
             assert t.count() == count
@@ -3072,34 +3154,10 @@ class TestTable:
         t.add_computed_column(computed2=t.computed1 + 1)
         t.add_computed_column(computed3=t.c3 + 3)
 
-        # cascade=False
-        computed1 = t.order_by(t.computed1).collect().to_pandas()['computed1']
-        computed2 = t.order_by(t.computed2).collect().to_pandas()['computed2']
-        computed3 = t.order_by(t.computed3).collect().to_pandas()['computed3']
         assert t.where(t.c3 < 10.0).count() == 10
         assert t.where(t.c3 == 10.0).count() == 1
-        rows = current_rows()
         # update to a value that also satisfies the where clause
-        status = t.update({'c3': 0.0}, where=t.c3 < 10.0, cascade=False)
-        assert status.num_rows == 10
-        assert status.updated_cols == ['test_tbl.c3']
-        assert t.where(t.c3 < 10.0).count() == 10
-        assert t.where(t.c3 == 0.0).count() == 10
-        # computed cols are not updated
-        assert np.all(t.order_by(t.computed1).collect().to_pandas()['computed1'] == computed1)
-        assert np.all(t.order_by(t.computed2).collect().to_pandas()['computed2'] == computed2)
-        assert np.all(t.order_by(t.computed3).collect().to_pandas()['computed3'] == computed3)
-
-        # undo the update, then verify that we're back to where we started
-        tbl_path = t.get_metadata()['path']
-        reload_catalog()
-        t = pxt.get_table(tbl_path)
-        restore(rows)
-        assert t.where(t.c3 < 10.0).count() == 10
-        assert t.where(t.c3 == 10.0).count() == 1
-
-        # cascade=True
-        status = t.update({'c3': 0.0}, where=t.c3 < 10.0, cascade=True)
+        status = t.update({'c3': 0.0}, where=t.c3 < 10.0)
         assert status.num_rows == 10
         assert set(status.updated_cols) == {
             'test_tbl.c3',
@@ -3163,6 +3221,15 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible'):
             img_t.update({'split': 'train'}, where=img_t.img.width > 100)
 
+        # with one primary key column, the suggested isin() selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.c2.isin(keys)`'), guide='tables'
+        ):
+            t.update({'c3': -1.0}, where=square(t.c2) > 9000)
+        keys = t.where(square(t.c2) > 9000).select(t.c2).collect()['c2']
+        t.update({'c3': -1.0}, where=t.c2.isin(keys))
+        assert t.where(t.c3 == -1.0).order_by(t.c2).select(t.c2).collect()['c2'] == [95, 96, 97, 98, 99]
+
     def test_batch_update_computed_pk(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(
@@ -3183,11 +3250,7 @@ class TestTable:
     def test_batch_update_return_rows(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Coverage for the `return_rows` parameter on Table.batch_update().
 
-        Note: at the time of writing, `Table.batch_update()` does not actually cascade to
-        computed columns of the same table even when `cascade=True` (a pre-existing limitation
-        unrelated to `return_rows`). To keep this test focused on `return_rows` itself, the test
-        table has no computed columns. If batch_update's cascade behavior is fixed later, add a
-        cascade-with-computed-columns case here mirroring `test_update_return_rows`.
+        To keep this test focused on `return_rows` itself, the test table has no computed columns.
         """
         p = db_root.make_catalog_path
         t = pxt.create_table(
@@ -3252,7 +3315,7 @@ class TestTable:
 
         # the parameters after rows are keyword-only
         with pytest.raises(TypeError, match='takes 2 positional arguments but 3 were given'):
-            t.batch_update([{'id': 1, 'name': 'pos'}], False)  # type: ignore[misc]
+            t.batch_update([{'id': 1, 'name': 'pos'}], False)  # type: ignore[arg-type, misc]
 
     def test_insert_if_exists(self, db_root: DatabaseRoot, is_data_versioned: bool, tmp_path: Path) -> None:
         p = db_root.make_catalog_path
@@ -3451,8 +3514,8 @@ class TestTable:
         assert {r['val'] for r in status.rows} == {20, 30}
         restore()
 
-        # return_rows=True with cascade=True: the recomputed computed column is reflected in the dict
-        status = t.update({'val': 100}, where=t.id == 1, return_rows=True, cascade=True)
+        # return_rows=True: the recomputed computed column is reflected in the dict
+        status = t.update({'val': 100}, where=t.id == 1, return_rows=True)
         assert status.rows is not None
         assert len(status.rows) == 1
         assert status.rows[0]['val'] == 100
@@ -3461,18 +3524,8 @@ class TestTable:
         assert status.rows[0]['name:name_idx'] is not None
         restore()
 
-        # return_rows=True with cascade=False: the new base-column value is present, but the
-        # computed column reflects the *stale* (pre-update) value because it wasn't recomputed.
-        status = t.update({'val': 200}, where=t.id == 2, return_rows=True, cascade=False)
-        assert status.rows is not None
-        assert len(status.rows) == 1
-        assert status.rows[0]['val'] == 200
-        # val was 20 before this update, so val_plus_one is still 21
-        assert status.rows[0]['val_plus_one'] == 21
-        restore()
-
-        # backward compatibility: positional where/cascade still work
-        status = t.update({'name': 'pos'}, t.id == 3, False)
+        # backward compatibility: positional where still works
+        status = t.update({'name': 'pos'}, t.id == 3)
         assert status.rows is None  # default return_rows=False
         assert status.num_rows == 1
 
@@ -3485,7 +3538,7 @@ class TestTable:
         # computed column that depends on two columns: exercise duplicate elimination during query construction
         t.add_computed_column(d2=t.c3 - t.c10)
         r1 = t.where(t.c2 < 5).select(t.c3 + 1.0, t.c10 - 1.0, t.c3, 2.0).order_by(t.c2).collect()
-        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5, cascade=True)
+        t.update({'c4': True, 'c3': t.c3 + 1.0, 'c10': t.c10 - 1.0}, where=t.c2 < 5)
         r2 = t.where(t.c2 < 5).select(t.c3, t.c10, t.d1, t.d2).order_by(t.c2).collect()
         assert_resultset_eq(r1, r2)
 
@@ -3577,10 +3630,36 @@ class TestTable:
 
         img_t = small_img_tbl
 
-        # filter not expressible in SQL
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as excinfo:
-            img_t.delete(where=img_t.img.width > 100)
-        assert 'not expressible' in str(excinfo.value)
+        # filter not expressible in SQL: without a primary key, the suggested computed column selects the rows
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('then pass `where=t.wide == True`'), guide='tables'
+        ):
+            img_t.delete(where=img_t.img.width > 160)
+        widths = img_t.select(w=img_t.img.width).collect()['w']
+        img_t.add_computed_column(wide=img_t.img.width > 160)
+        img_t.delete(where=img_t.wide == True)
+        assert sorted(img_t.select(w=img_t.img.width).collect()['w']) == sorted(w for w in widths if w <= 160)
+
+        # with a composite primary key, the suggested condition per key selects the rows
+        t = pxt.create_table(
+            db_root.make_catalog_path('two_keys'),
+            {'sku': pxt.String, 'region': pxt.String, 'n': pxt.Int},
+            primary_key=['sku', 'region'],
+            _is_data_versioned=is_data_versioned,
+        )
+        # each sku is in two regions, so only the pairs identify the rows
+        t.insert({'sku': f's{n % 3}', 'region': 'east' if n < 3 else 'west', 'n': n} for n in range(6))
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=re.escape(
+                "build one `(t.sku == r['sku']) & (t.region == r['region'])` per row `r`, join them with `|`"
+            ),
+            guide='tables',
+        ):
+            t.delete(where=square(t.n) % 2 == 1)
+        keys = t.where(square(t.n) % 2 == 1).select(t.sku, t.region).collect()
+        t.delete(where=functools.reduce(operator.or_, [(t.sku == r['sku']) & (t.region == r['region']) for r in keys]))
+        assert t.order_by(t.n).select(t.n).collect()['n'] == [0, 2, 4]
 
     def test_add_drop_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Add and drop columns on a populated table. Validates values, dependencies, and persistence."""
@@ -3690,7 +3769,7 @@ class TestTable:
         t = pxt.create_table(p('test'), {'c2': pxt.Float | None})
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c9' uses `sqrt\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c9' uses `sqrt\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c9=t.c2.apply(math.sqrt, col_type=pxt.Float))
         # apply() still works as a query expression
@@ -3788,7 +3867,7 @@ class TestTable:
         assert status.num_rows == 100
         assert status.num_excs == 0
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc:
             t.add_computed_column(add1=self.f2(self.f1(t.c2)))
         assert 'division by zero' in str(exc.value)
 
@@ -3805,6 +3884,13 @@ class TestTable:
         msgs = t.select(msg=t.add1.errormsg).collect()['msg']
         assert sum('division by zero' in msg for msg in msgs if msg is not None) == 10
 
+        # an error with its own guide keeps that guide
+        t = pxt.create_table(p('test_guided_exc'), {'scores': pxt.String}, _is_data_versioned=is_data_versioned)
+        t.insert([{'scores': '[1.0, null]'}])
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='this array contains a null', guide='json') as exc:
+            t.add_computed_column(best=pxtf.json.loads(t.scores).max())
+        assert str(exc.value).count('See: pxt guide') == 1
+
     def test_computed_col_error_keeps_its_fields(self, db_root: DatabaseRoot) -> None:
         t = pxt.create_table(db_root.make_catalog_path('test'), {'x': pxt.Int})
         t.add_computed_column(y=provider_fails(t.x))
@@ -3814,6 +3900,27 @@ class TestTable:
         assert isinstance(err, pxt.ExternalServiceError)
         assert (err.provider, err.provider_http_status_code, err.provider_error_code) == ('gemini', 500, 'X')
         assert err.retry_after == 3
+
+    def test_computed_col_error_truncates_values(self, db_root: DatabaseRoot) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('test'), {'body': pxt.String})
+        t.add_computed_column(out=echo_fails(t.body))
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'In row 0 the expression echo_fails\(body\) .* RuntimeError'
+        ) as exc:
+            t.insert(body='x' * 10_000)
+        msg = str(exc.value)
+        assert len(msg) < 2_000
+        assert "with 'body' = 'xxx" in msg
+        assert 'more characters]' in msg
+
+        t2 = pxt.create_table(db_root.make_catalog_path('test2'), {'body': pxt.String})
+        t2.add_computed_column(out=prompt_fails(t2.body, 'p' * 10_000))
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='RuntimeError') as exc:
+            t2.insert(body='short')
+        msg = str(exc.value)
+        assert len(msg) < 2_000
+        assert "with 'body' = 'short'" in msg
+        assert msg.count("'pppp") == 1
 
     def test_unsaveable_image(self, db_root: DatabaseRoot, sample_file_server: SampleFileServer) -> None:
         """A computed image that cannot be saved aborts the operation or, with on_error='ignore', is a cell error."""
@@ -3930,6 +4037,8 @@ class TestTable:
         t = pxt.create_table(db_root.make_catalog_path('test_unsaveable_literal'), {'id': pxt.Int, 'img': pxt.Image})
         t.add_computed_column(img_md=t.img.get_metadata())
         t.add_computed_column(img_a=fill_3x4(t.img.width))
+        # for the HSV row this column can be saved although img cannot, and it still gets the error of img
+        t.add_computed_column(img_rgb=t.img.convert('RGB'))
         rows = [
             {'id': 0, 'img': PIL.Image.new('RGB', (0, 0))},
             {'id': 1, 'img': PIL.Image.new('RGB', (8, 8))},
@@ -3943,9 +4052,14 @@ class TestTable:
         for row, row_msg in [(rows[0], msg), (rows[2], hsv_msg), (rows[3], msg)]:
             with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=row_msg):
                 t.insert([row])
+        # an insert that stops at the first unsaveable image also removes the files of the images it did save
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=msg):
+            t.insert(rows)
+        check_temp_store_count(t, tmp_count, db_root)
         status = t.insert(rows, on_error='ignore')
         assert status.num_rows == 4
-        assert status.num_excs == 9
+        assert status.num_excs == 12
+        assert t.select(t.img_rgb.errormsg).order_by(t.id).collect()['img_rgb_errormsg'] == [msg, None, hsv_msg, msg]
         res = (
             t.select(t.img, t.img_md, t.img_a, err_msg=t.img.errormsg, md_msg=t.img_md.errormsg, a_msg=t.img_a.errormsg)
             .order_by(t.id)
@@ -4184,6 +4298,28 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as excinfo:
             t1.revert()
         assert 'version 0' in str(excinfo.value)
+
+    def test_revert_pinned_version(self, db_root: DatabaseRoot) -> None:
+        """A handle pinned to a version must not keep serving rows after that version is reverted."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_revert_pinned'), {'a': pxt.Int})
+        pxt.create_view(p('test_revert_pinned_view'), t)
+        t.insert([{'a': 1}])
+        t.insert([{'a': 2}])
+        pinned = pxt.get_table(p('test_revert_pinned:2'))
+        pinned_view = pxt.get_table(p('test_revert_pinned_view:2'))
+        assert sorted(r['a'] for r in pinned.collect()) == [1, 2]
+        assert sorted(r['a'] for r in pinned_view.collect()) == [1, 2]
+
+        t.revert()
+        with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Version 2 of table'):
+            pinned.collect()
+        with pxt_raises(pxt.ErrorCode.PATH_NOT_FOUND, match='does not exist'):
+            pxt.get_table(p('test_revert_pinned:2'))
+        with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Version 2 of table'):
+            pinned_view.collect()
+        with pxt_raises(pxt.ErrorCode.PATH_NOT_FOUND, match='does not exist'):
+            pxt.get_table(p('test_revert_pinned_view:2'))
 
     def test_add_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         t = test_tbl
@@ -4494,10 +4630,12 @@ class TestTable:
         assert all(inserted[f'{name}_errortype'] == inserted['img_errortype'] for name in col_names)
         assert all(inserted[f'{name}_errormsg'] == inserted['img_errormsg'] for name in col_names)
 
+        dependents = {'w': ['w1'], 'mode': ['upper_mode']}
         for name in col_names[1:]:
             for errors_only in (False, True):
-                status = t.recompute_columns(name, errors_only=errors_only, cascade=False)
-                assert (status.num_excs, status.cols_with_excs) == (1, [f'tbl.{name}'])
+                status = t.recompute_columns(name, errors_only=errors_only)
+                expected_cols = [f'tbl.{c}' for c in [name, *dependents.get(name, [])]]
+                assert (status.num_excs, sorted(status.cols_with_excs)) == (len(expected_cols), sorted(expected_cols))
                 assert errors.collect()[0] == inserted
 
         # an update passes it on as well; errormsg is a value, not the error
@@ -4542,53 +4680,38 @@ class TestTable:
 
         validate_update_status(t.insert({'i': i, 's': str(i)} for i in range(100)), expected_rows=100 + view_rows(20))
 
-        def validate(i1_incr: int, i2_incr: int, t_interval: tuple[int, int] = (0, 100)) -> None:
+        def validate(incr: int, t_interval: tuple[int, int] = (0, 100)) -> None:
             result = t.where((t.i >= t_interval[0]) & (t.i < t_interval[1])).select(t.i1, t.i2).order_by(t.i).collect()
             t_i_range = range(t_interval[0], t_interval[1])
-            assert result['i1'] == [i + i1_incr for i in t_i_range], 'i1'
-            assert result['i2'] == [2 * (i + i2_incr) for i in t_i_range], 'i2'
+            assert result['i1'] == [i + incr for i in t_i_range], 'i1'
+            assert result['i2'] == [2 * (i + incr) for i in t_i_range], 'i2'
             if v is None:
                 return
             result = v.where((v.i >= t_interval[0]) & (v.i < t_interval[1])).select(v.i3).order_by(v.i).collect()
             v_i_range = range(t_interval[0], min(t_interval[1], 20))
-            assert result['i3'] == [2 * (i + i2_incr) + 1 for i in v_i_range], 'i3'
-
-        # recompute without propagation
-        params.update({'incr': 1})
-        status = t.recompute_columns(t.i1, cascade=False)
-        assert status.num_rows == 100
-        assert set(status.updated_cols) == {'recompute_test.i1'}
-        validate(1, 0)
-
-        # recompute without propagation, with predicate
-        params.update({'incr': 0})
-        status = t.recompute_columns(t.i1, where=t.i < 10, cascade=False)
-        assert status.num_rows == 10
-        assert set(status.updated_cols) == {'recompute_test.i1'}
-        validate(0, 0, t_interval=(0, 10))
-        validate(1, 0, t_interval=(11, 100))
+            assert result['i3'] == [2 * (i + incr) + 1 for i in v_i_range], 'i3'
 
         # recompute with propagation, via a ColumnRef
         params.update({'incr': 1})
         status = t.i1.recompute()
         assert status.num_rows == 100 + view_rows(20)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2'} | view_cols
-        validate(1, 1)
+        validate(1)
 
         # recompute with propagation and predicate, via a Query
         params.update({'incr': 0})
-        status = t.where(t.i < 10).recompute_columns(t.i1, cascade=True)
+        status = t.where(t.i < 10).recompute_columns(t.i1)
         assert status.num_rows == 10 + view_rows(10)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2'} | view_cols
-        validate(0, 0, t_interval=(0, 10))
-        validate(1, 1, t_interval=(11, 100))
+        validate(0, t_interval=(0, 10))
+        validate(1, t_interval=(11, 100))
 
         # recompute multiple columns
         params.update({'incr': 1})
         status = t.recompute_columns('i1', t.s1)
         assert status.num_rows == 100 + view_rows(20)
         assert set(status.updated_cols) == {'recompute_test.i1', 'recompute_test.i2', 'recompute_test.s1'} | view_cols
-        validate(1, 1)
+        validate(1)
 
         # add some errors
         params.update({'incr': 0, 'error_val': 10})

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import datetime
 import hashlib
 import importlib
 import inspect
@@ -35,6 +36,9 @@ class ValidationError:
     @abc.abstractmethod
     def protocol_error_msg(self) -> str:
         """The error to display if this invalid Expr was deserialized from a proxy server request."""
+
+
+UDF_MODULE_HINT = 'Define the function with `@pxt.udf` at the top level of a project module, and import it.'
 
 
 class ExprScope:
@@ -470,9 +474,9 @@ class Expr(abc.ABC):
             if not fn_call.fn.is_storable:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{context} uses `{fn_call.fn.display_name}()`, which was created with `.apply()` or defined '
-                    f'as a local function. Define it as a module-level `@pxt.udf` and use that instead.\n'
-                    'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+                    f'{context} uses `{fn_call.fn.display_name}()`, which has no module path that Pixeltable can '
+                    f'import, because it was made with `.apply()` or from a lambda. {UDF_MODULE_HINT}',
+                    guide='udfs',
                 )
 
     def check_method_refs(self, error_prefix: str = '') -> None:
@@ -788,9 +792,7 @@ class Expr(abc.ABC):
         return TypeCast(self, col_type)
 
     @deprecated(
-        reason='apply() is deprecated and will be removed in a future version. '
-        'Please define a UDF and use that instead.\n'
-        'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+        reason=f'apply() is deprecated and will be removed in a future version. {UDF_MODULE_HINT}\nSee: pxt guide udfs',
         version='0.5.17',
         category=excs.PixeltableDeprecationWarning,
     )
@@ -823,7 +825,15 @@ class Expr(abc.ABC):
             if any(not _is_valid_array_index(i) for i in index):
                 raise AttributeError(f'Invalid array indices: {index}')
             return ArraySlice(self, index)
-        raise AttributeError(f'Type {self.col_type} is not subscriptable')
+        hint = (
+            ' For a String, `slice()` returns a substring, as in `t.title.slice(0, 50)`.'
+            if self.col_type.is_string_type()
+            else ''
+        )
+        raise AttributeError(
+            f'Type {self.col_type} is not subscriptable: only Json and Array expressions take an index or a '
+            f'slice.{hint}'
+        )
 
     def __getattr__(self, name: str) -> 'exprs.Expr':
         """
@@ -853,7 +863,9 @@ class Expr(abc.ABC):
 
     def __bool__(self) -> bool:
         raise TypeError(
-            f'Pixeltable expressions cannot be used in conjunction with Python boolean operators (and/or/not)\n{self!r}'
+            'Pixeltable expressions cannot be used in conjunction with Python boolean operators (and/or/not), '
+            'chained comparisons such as `0 < t.x < 5`, or an `if` statement. Combine conditions with `&`, `|` and '
+            f'`~`, with each comparison in parentheses, as in `(t.x > 0) & (t.x < 5)`.\n{self!r}'
         )
 
     def __format__(self, format_spec: str) -> NoReturn:
@@ -917,19 +929,30 @@ class Expr(abc.ABC):
 
         if isinstance(other, Expr):
             return Comparison(op, self, other)
+        if isinstance(other, str) and self.col_type.is_uuid_type():
+            try:
+                other = UUID(other)
+            except ValueError:
+                raise excs.RequestError(
+                    excs.ErrorCode.TYPE_MISMATCH, f'Cannot compare UUID {self!s} with {other!r}: not a valid UUID'
+                ) from None
         if isinstance(other, typing.get_args(LiteralPythonTypes)):
             return Comparison(op, self, Literal(other))
-        raise TypeError(f'Other must be Expr or literal: {type(other)}')
+        raise self._unsupported_operand_error(op, other)
 
     def __neg__(self) -> 'exprs.ArithmeticExpr':
         return self._make_arithmetic_expr(ArithmeticOperator.MUL, -1)
 
-    def __add__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp:
+    def __add__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp | exprs.FunctionCall:
+        if isinstance(other, datetime.timedelta):
+            return self._add_timedelta(other)
         if self.col_type.is_string_type():
             return self._make_string_expr(StringOperator.CONCAT, other)
         return self._make_arithmetic_expr(ArithmeticOperator.ADD, other)
 
-    def __sub__(self, other: object) -> 'exprs.ArithmeticExpr':
+    def __sub__(self, other: object) -> exprs.ArithmeticExpr | exprs.FunctionCall:
+        if isinstance(other, datetime.timedelta):
+            return self._add_timedelta(-other)
         return self._make_arithmetic_expr(ArithmeticOperator.SUB, other)
 
     def __mul__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp:
@@ -965,12 +988,18 @@ class Expr(abc.ABC):
             return round_fn(self)
         return round_fn(self, ndigits)
 
-    def __radd__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp:
+    def __radd__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp | exprs.FunctionCall:
+        if isinstance(other, datetime.timedelta):
+            return self._add_timedelta(other)
         if self.col_type.is_string_type():
             return self._rmake_string_expr(StringOperator.CONCAT, other)
         return self._rmake_arithmetic_expr(ArithmeticOperator.ADD, other)
 
     def __rsub__(self, other: object) -> 'exprs.ArithmeticExpr':
+        if isinstance(other, datetime.timedelta):
+            raise excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH, f'timedelta - {self!s}: a timedelta has to be the right operand of -'
+            )
         return self._rmake_arithmetic_expr(ArithmeticOperator.SUB, other)
 
     def __rmul__(self, other: object) -> exprs.ArithmeticExpr | exprs.StringOp:
@@ -987,6 +1016,43 @@ class Expr(abc.ABC):
     def __rfloordiv__(self, other: object) -> 'exprs.ArithmeticExpr':
         return self._rmake_arithmetic_expr(ArithmeticOperator.FLOORDIV, other)
 
+    def _add_timedelta(self, td: datetime.timedelta) -> exprs.FunctionCall:
+        """Add td to a Timestamp or Date expression."""
+        from pixeltable.functions import date as date_fns, timestamp as timestamp_fns
+
+        if self.col_type.is_timestamp_type():
+            return timestamp_fns.add_seconds(self, td.total_seconds())
+        if self.col_type.is_date_type():
+            if td.seconds != 0 or td.microseconds != 0:
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    f'{self!s}: a timedelta added to or subtracted from a Date needs to be a whole number of days',
+                )
+            return date_fns.add_days(self, td.days)
+        hint = '; convert it with `astype(pxt.Timestamp)` first' if self.col_type.is_json_type() else ''
+        raise excs.RequestError(
+            excs.ErrorCode.TYPE_MISMATCH,
+            f'{self!s}: a timedelta can only be added to or subtracted from a Timestamp or Date expression, '
+            f'but this one has type `{self.col_type}`{hint}',
+        )
+
+    def _unsupported_operand_error(
+        self, op: ComparisonOperator | StringOperator | ArithmeticOperator | LogicalOperator, other: object
+    ) -> excs.RequestError:
+        if isinstance(other, datetime.timedelta):
+            if self.col_type.is_timestamp_type() or self.col_type.is_date_type():
+                hint = 'a timedelta can only be added to or subtracted from a Timestamp or Date expression'
+            else:
+                hint = '`timedelta.total_seconds()` returns its length in seconds'
+            return excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH, f'{self!s}: {op} is not defined for a timedelta; {hint}'
+            )
+        return excs.RequestError(
+            excs.ErrorCode.TYPE_MISMATCH,
+            f'{self!s}: the other operand of {op} needs to be an expression or a literal, '
+            f'but it has type `{type(other).__name__}`',
+        )
+
     def _make_string_expr(self, op: StringOperator, other: object) -> 'exprs.StringOp':
         """
         Make left-handed version of string expression.
@@ -998,7 +1064,7 @@ class Expr(abc.ABC):
             return StringOp(op, self, other)
         if isinstance(other, typing.get_args(LiteralPythonTypes)):
             return StringOp(op, self, Literal(other))
-        raise TypeError(f'Other must be Expr or literal: {type(other)}')
+        raise self._unsupported_operand_error(op, other)
 
     def _rmake_string_expr(self, op: StringOperator, other: object) -> 'exprs.StringOp':
         """
@@ -1011,7 +1077,7 @@ class Expr(abc.ABC):
         assert not isinstance(other, Expr)  # Else the left-handed form would have evaluated first
         if isinstance(other, typing.get_args(LiteralPythonTypes)):
             return StringOp(op, Literal(other), self)
-        raise TypeError(f'Other must be Expr or literal: {type(other)}')
+        raise self._unsupported_operand_error(op, other)
 
     def _make_arithmetic_expr(self, op: ArithmeticOperator, other: object) -> 'exprs.ArithmeticExpr':
         """
@@ -1025,7 +1091,7 @@ class Expr(abc.ABC):
             return ArithmeticExpr(op, self, other)
         if isinstance(other, typing.get_args(LiteralPythonTypes)):
             return ArithmeticExpr(op, self, Literal(other))
-        raise TypeError(f'Other must be Expr or literal: {type(other)}')
+        raise self._unsupported_operand_error(op, other)
 
     def _rmake_arithmetic_expr(self, op: ArithmeticOperator, other: object) -> 'exprs.ArithmeticExpr':
         """
@@ -1039,7 +1105,7 @@ class Expr(abc.ABC):
         assert not isinstance(other, Expr)  # Else the left-handed form would have evaluated first
         if isinstance(other, typing.get_args(LiteralPythonTypes)):
             return ArithmeticExpr(op, Literal(other), self)
-        raise TypeError(f'Other must be Expr or literal: {type(other)}')
+        raise self._unsupported_operand_error(op, other)
 
     def _make_compound_predicate(self, op: LogicalOperator, other: object) -> Expr:
         """
@@ -1048,11 +1114,25 @@ class Expr(abc.ABC):
         """
         from .compound_predicate import CompoundPredicate
 
+        precedence_hint = (
+            '. `&` and `|` bind more tightly than comparisons, so put each comparison in parentheses, as in '
+            "`(t.a == 'x') & (t.b > 5)`."
+        )
         if not self.col_type.is_bool_type():
-            raise TypeError(f'Expression does not return a boolean: {self.col_type}')
+            raise excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH,
+                f'{self!s}: {op} requires Bool operands, but this expression has type `{self.col_type}`'
+                f'{precedence_hint}',
+            )
         other_expr = other if isinstance(other, Expr) else Expr.from_object(other)
-        if other_expr is None or not other_expr.col_type.is_bool_type():
-            raise TypeError(f'Other needs to be an expression that returns a boolean: {other!r}')
+        if other_expr is None:
+            raise self._unsupported_operand_error(op, other)
+        if not other_expr.col_type.is_bool_type():
+            raise excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH,
+                f'{self!s}: {op} requires Bool operands, but the other operand has type `{other_expr.col_type}`'
+                f'{precedence_hint}',
+            )
         return CompoundPredicate(op, [self, other_expr])
 
     def __and__(self, other: object) -> Expr:
@@ -1116,8 +1196,9 @@ class Expr(abc.ABC):
         if fn_type is None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column type of `{fn.__name__}` cannot be inferred. '
-                f'Use `.apply({fn.__name__}, col_type=...)` to specify.',
+                f'Column type of `{fn.__name__}` cannot be inferred. `apply()` is deprecated. {UDF_MODULE_HINT} Give '
+                'it a return type hint, such as `-> str`.',
+                guide='udfs',
             )
 
         # TODO(aaron-siegel) Currently we assume that `fn` has exactly one required parameter

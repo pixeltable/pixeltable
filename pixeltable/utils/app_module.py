@@ -20,7 +20,7 @@ from pixeltable.catalog.model import diff
 from pixeltable.config import Config
 from pixeltable.env import Env
 from pixeltable.func import FunctionRegistry
-from pixeltable.func.symbols import load_error_msg
+from pixeltable.func.symbols import load_error
 from pixeltable.utils.project import in_environment
 from pixeltable_cli.types import CheckReport, RouteSpec, ServiceSpec
 
@@ -78,7 +78,7 @@ def load_app_module(file: str, *, subject: str) -> ModuleType:
             excs.ErrorCode.UNSUPPORTED_OPERATION, _prohibited_write_msg(str(path), subject, e)
         ) from e
     except Exception as e:
-        raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, load_error_msg(file, e)) from e
+        raise load_error(file, e) from e
 
 
 def _no_root_msg(path: Path, subject: str, root: Path | None) -> str:
@@ -126,6 +126,8 @@ def evict_modules(root: Path) -> None:
         if resolved.is_relative_to(root):
             registry.deregister_module(name)
             sys.modules.pop(name, None)
+    # the next import can bring code that differs from the version of the UDF servers' project
+    Env.drop_udf_endpoints()
 
 
 def _prohibited_write_msg(file: str, subject: str, exc: ProhibitedWriteError) -> str:
@@ -345,7 +347,10 @@ def get_module_services(module: ModuleType, file: str) -> tuple[fastapi.FastAPI 
     if len(routers) == 0 and len(apps) == 0:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
-            f'{file}: needs to have at least one FastAPIRouter or FastAPI application object',
+            f'{file}: needs to have at least one FastAPIRouter or FastAPI application object. Declare a router, such '
+            'as `api = FastAPIRouter()` (from `pixeltable.serving`). To create the tables of a file without routes, '
+            'run `pxt schema update` instead.',
+            guide='serving',
         )
     if len(apps) > 1:
         raise excs.RequestError(

@@ -19,8 +19,6 @@ from pixeltable import env, exceptions as excs
 from pixeltable.config import Config
 from pixeltable.utils.http import DOWNLOAD_USER_AGENT, is_retryable_error, retry_if_retryable_error
 
-CLOUD_STORAGE_DOCS_URL = 'https://docs.pixeltable.com/integrations/cloud-storage'
-
 
 @dataclasses.dataclass(frozen=True)
 class FileDestination:
@@ -427,8 +425,9 @@ def reject_local_dest_in_project(dest: str, setting: str, error_code: excs.Error
     if addr.storage_target == StorageTarget.LOCAL_STORE and addr.to_path.resolve().is_relative_to(project_root):
         raise excs.RequestError(
             error_code,
-            f'{setting} {dest!r} is inside the project directory {project_root}. Use a directory outside the project '
-            f'or an object store (see {CLOUD_STORAGE_DOCS_URL})',
+            f'{setting} {dest!r} is inside the project directory {project_root}, which `pxt db update` uploads. '
+            'Use a directory outside the project, or an object store URL such as `s3://bucket/prefix`.',
+            guide='tables',
         )
 
 
@@ -621,8 +620,10 @@ class ObjectOps:
             if soa.storage_target == StorageTarget.LOCAL_STORE:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_ARGUMENT,
-                    f'{error_col_str}: a local filesystem `destination` is not supported for a hosted table; use '
-                    'the default store or an external store such as s3:// or https://.',
+                    f'{error_col_str}: a local filesystem `destination` is not supported for a hosted table. Omit '
+                    '`destination=` to use the default destination, or pass an object store URL such as '
+                    '`s3://bucket/prefix`.',
+                    guide='tables',
                 )
         if dest is not None:
             reject_local_dest_in_project(dest, f'{error_col_str}: `destination`', excs.ErrorCode.INVALID_ARGUMENT)
