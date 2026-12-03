@@ -11,8 +11,8 @@ It writes these files under packages/typescript-sdk/src:
 - functions/<module>.ts: the functions, aggregates and iterators of each module, and functions/index.ts
 
 A wrapper takes the parameters that Python requires positionally as positional arguments, and the others in a
-trailing options object, under their camelCase names. tests/test_typescript_models.py checks that the files are
-current.
+trailing options object, under their camelCase names. `python -m tool.generate_ts_functions --check` writes nothing,
+and fails if a file is not current; tests/test_typescript_models.py runs it.
 """
 
 from __future__ import annotations
@@ -628,7 +628,12 @@ def methods_module() -> str:
     untyped: dict[str, set[str] | None] = {}
     for col_type, type_name in _TYPE_NAMES.items():
         cls, value = _CLASSES[type_name]
-        methods = {fn.name: fn for fn in registry.get_type_methods(col_type) if fn.self_path not in _NOT_METHODS}
+        # the built-ins only: a program's UDFs register their methods for the same types
+        methods = {
+            fn.name: fn
+            for fn in registry.get_type_methods(col_type)
+            if fn.self_path is not None and fn.self_path.startswith(f'{_ROOT}.') and fn.self_path not in _NOT_METHODS
+        }
         w.add()
         params = 'T, N extends boolean' if type_name == 'json' else 'N extends boolean'
         w.add(f'export abstract class {cls}Methods<{params}> extends $.Expr<{value}, N> {{')
@@ -790,6 +795,11 @@ def _generated_files() -> set[pathlib.Path]:
 
 
 def main() -> None:
+    if sys.argv[1:] == ['--check']:
+        stale = [str(path.relative_to(SDK_SRC)) for path in stale_files()]
+        if len(stale) > 0:
+            sys.exit(f'Run `python tool/generate_ts_functions.py` to update {stale}')
+        return
     files = generate()
     for path, content in files.items():
         path.parent.mkdir(exist_ok=True)

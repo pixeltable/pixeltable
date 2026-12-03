@@ -5,6 +5,9 @@ CLI reads one.
 """
 
 import json
+import pathlib
+import subprocess
+import sys
 from typing import Any
 
 import PIL.Image
@@ -145,10 +148,15 @@ class TestTypescriptModels:
 
     def test_sdk_wrappers_are_current(self) -> None:
         """The SDK's generated wrappers match the function registry."""
-        from tool import generate_ts_functions
-
-        stale = [str(path.relative_to(generate_ts_functions.SDK_SRC)) for path in generate_ts_functions.stale_files()]
-        assert stale == [], f'Run `python tool/generate_ts_functions.py` to update {stale}'
+        # in a process of its own, whose registry holds the built-in functions and nothing that a test registered
+        result = subprocess.run(
+            [sys.executable, '-m', 'tool.generate_ts_functions', '--check'],
+            cwd=pathlib.Path(__file__).parent.parent,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_media_columns(self, db_root: DatabaseRoot) -> None:
         columns = [
