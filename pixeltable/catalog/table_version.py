@@ -128,7 +128,7 @@ def _topological_sort(graph: dict[int, set[int]]) -> list[int]:
 
 
 @dataclasses.dataclass(frozen=True)
-class RowChanges:
+class ViewPropagationInput:
     """The changes of a write operation to the rows of its target table, as input for the propagation to views."""
 
     # columns that the operation assigned or recomputed in the target table
@@ -1365,7 +1365,7 @@ class TableVersion:
                 skip_existing_keys=skip_existing_keys,
             )
             result = self._finish_write(
-                result, RowChanges([], [], first_inserted_rowid), timestamp, print_stats=print_stats
+                result, ViewPropagationInput([], [], first_inserted_rowid), timestamp, print_stats=print_stats
             )
             if print_stats:
                 plan.ctx.profile.print(num_rows=result.num_rows)
@@ -1509,8 +1509,10 @@ class TableVersion:
                 if self.is_data_versioned:
                     first_inserted_rowid = self.next_row_id
                 result += self._insert_rows(insert_plan, rowids=self._rowid_gen(), return_rows=return_rows)
-            changes = RowChanges(update_plan.updated_cols, update_plan.recomputed_cols, first_inserted_rowid)
-            result = self._finish_write(result, changes, timestamp)
+            prop_input = ViewPropagationInput(
+                update_plan.updated_cols, update_plan.recomputed_cols, first_inserted_rowid
+            )
+            result = self._finish_write(result, prop_input, timestamp)
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
     def _update_rows(self, plan: 'exec.ExecNode', set_cols: list[Column], return_rows: bool) -> UpdateStatus:
@@ -1648,7 +1650,9 @@ class TableVersion:
         """Execute update_plan and propagate its changes to this table's views."""
         timestamp = time.time()
         result = self._write_update_plan(update_plan, timestamp, bump_version=bump_version, return_rows=return_rows)
-        result = self._finish_write(result, RowChanges(modified_cols, update_plan.recomputed_cols, None), timestamp)
+        result = self._finish_write(
+            result, ViewPropagationInput(modified_cols, update_plan.recomputed_cols, None), timestamp
+        )
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
     def _write_update_plan(
@@ -1670,7 +1674,7 @@ class TableVersion:
         )
 
     def _finish_write(
-        self, status: UpdateStatus, changes: RowChanges, timestamp: float, *, print_stats: bool = False
+        self, status: UpdateStatus, prop_input: ViewPropagationInput, timestamp: float, *, print_stats: bool = False
     ) -> UpdateStatus:
         """Propagate the changes of a write operation to this table's views and record the result as the new version.
 
@@ -1683,7 +1687,7 @@ class TableVersion:
         """
         if not self.is_data_versioned:
             return status
-        status += self._propagate_to_views([self.version], changes, timestamp, print_stats=print_stats)
+        status += self._propagate_to_views([self.version], prop_input, timestamp, print_stats=print_stats)
         self._finish_version(status)
         return status
 
@@ -1692,7 +1696,7 @@ class TableVersion:
         replace_plans: list[exec.ExecNode],
         insert_plans: list[exec.ExecNode],
         base_versions: list[int | None],
-        changes: RowChanges,
+        prop_input: ViewPropagationInput,
         timestamp: float,
         base_membership_change: bool,
         print_stats: bool,
@@ -1716,7 +1720,7 @@ class TableVersion:
             result += self._insert_rows(p)
         result += self._propagate_to_views(
             [None if len(replace_plans) == 0 else self.version, *base_versions],
-            changes,
+            prop_input,
             timestamp,
             base_membership_change=base_membership_change,
             print_stats=print_stats,
@@ -1767,7 +1771,7 @@ class TableVersion:
     def _propagate_to_views(
         self,
         base_versions: list[int | None],
-        changes: RowChanges,
+        prop_input: ViewPropagationInput,
         timestamp: float,
         *,
         base_membership_change: bool = False,
@@ -1785,12 +1789,12 @@ class TableVersion:
         from pixeltable.plan import Planner
 
         result = UpdateStatus()
-        changed_qids = {c.qid for c in changes.modified_cols} | {c.qid for c in changes.recomputed_cols}
-        changed_dependents = self.get_dependent_columns(changes.modified_cols)
+        changed_qids = {c.qid for c in prop_input.modified_cols} | {c.qid for c in prop_input.recomputed_cols}
+        changed_dependents = self.get_dependent_columns(prop_input.modified_cols)
 
         for view in self.mutable_views:
             view_tv = view.get()
-            recomputed_cols = [col for col in changes.recomputed_cols if col.get_tbl().id == view.id]
+            recomputed_cols = [col for col in prop_input.recomputed_cols if col.get_tbl().id == view.id]
             # any and all are equivalent since all iterator columns share the same input columns meaning
             # if one is recomputed they all are. However any is more efficient since it can short circuit.
             needs_iterator_reload = any(view_tv.is_iterator_column(col) for col in changed_dependents)
@@ -1811,7 +1815,7 @@ class TableVersion:
                     Planner.create_view_load_plan(
                         view_tv.path,
                         created_at_current_version=updated_bases,
-                        max_root_rowid=changes.first_inserted_rowid,
+                        max_root_rowid=prop_input.first_inserted_rowid,
                     )
                 )
             elif membership_change:
@@ -1828,7 +1832,7 @@ class TableVersion:
                         view_tv.path,
                         created_at_current_version=updated_bases,
                         exclude_existing_rows=True,
-                        max_root_rowid=changes.first_inserted_rowid,
+                        max_root_rowid=prop_input.first_inserted_rowid,
                     )
                 )
             elif len(recomputed_cols) > 0:
@@ -1839,12 +1843,12 @@ class TableVersion:
                 )
 
             insert_plans: list[exec.ExecNode] = []
-            if changes.first_inserted_rowid is not None:
+            if prop_input.first_inserted_rowid is not None:
                 insert_plans.append(
                     Planner.create_view_load_plan(
                         view_tv.path,
                         created_at_current_version=view_tv.path.get_bases(),
-                        min_root_rowid=changes.first_inserted_rowid,
+                        min_root_rowid=prop_input.first_inserted_rowid,
                     )
                 )
 
@@ -1858,7 +1862,7 @@ class TableVersion:
                     replace_plans,
                     insert_plans,
                     base_versions,
-                    changes,
+                    prop_input,
                     timestamp,
                     base_membership_change=membership_change,
                     print_stats=print_stats,
