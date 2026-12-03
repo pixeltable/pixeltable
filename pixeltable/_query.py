@@ -948,6 +948,15 @@ class Query(QueryBase):
         summary_string = json.dumps(d)
         return hashlib.sha256(summary_string.encode()).hexdigest()
 
+    def _require_local(self, method: str) -> None:
+        """Raise unless this Query reads a local table."""
+        if not self._from_clause.is_local:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'{method} is not supported for hosted tables yet; collect() the rows and build the result from '
+                'them instead.',
+            )
+
     def to_coco_dataset(self) -> Path:
         """Convert the Query to a COCO dataset.
         This Query must return a single json-typed output column in the following format:
@@ -973,6 +982,7 @@ class Query(QueryBase):
         """
         from pixeltable.utils.coco import write_coco_dataset
 
+        self._require_local('to_coco_dataset()')
         cache_key = self._hash_result_set()
         dest_path = Env.get().dataset_cache_dir / f'coco_{cache_key}'
         if dest_path.exists():
@@ -982,7 +992,6 @@ class Query(QueryBase):
             assert data_file_path.is_file()
             return data_file_path
         else:
-            assert self._from_clause.is_local
             with get_runtime().catalog.begin_data_read_xact(
                 tvps=self._from_clause.tvps, tbl_keys=self.referenced_tbl_keys()
             ):
@@ -1019,6 +1028,7 @@ class Query(QueryBase):
             Images are the exception: a null image raises an error and no dataset is created. Rows without an image
             can be excluded with `where()`.
         """
+        self._require_local('to_pytorch_dataset()')
         # check dependencies
         Env.get().require_package('pyarrow', [13])
         Env.get().require_package('torch')
@@ -1033,7 +1043,6 @@ class Query(QueryBase):
         if dest_path.exists():  # fast path: use cache
             assert dest_path.is_dir()
         else:
-            assert self._from_clause.is_local
             with get_runtime().catalog.begin_data_read_xact(
                 tvps=self._from_clause.tvps, tbl_keys=self.referenced_tbl_keys()
             ):
