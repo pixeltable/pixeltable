@@ -24,6 +24,7 @@ const TYPE_CLASSES: Record<TypeName, string> = {
   date: 'DateType',
   uuid: 'UUIDType',
   json: 'JsonType',
+  array: 'ArrayType',
   image: 'ImageType',
   video: 'VideoType',
   audio: 'AudioType',
@@ -51,7 +52,12 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
     return scope.columnRef(name);
   }
   const node = expr.node;
-  const operand = (value: unknown): PyDict => (value instanceof Expr ? encode(value as AnyExpr, scope) : literal(value));
+  const operand = (value: unknown): PyDict =>
+    value instanceof Expr
+      ? encode(value as AnyExpr, scope)
+      : holdsExpr(value)
+        ? inline(value as object, operand)
+        : literal(value);
   switch (node.kind) {
     case 'col':
       throw new PixeltableError('INVALID_ARGUMENT', `column '${node.def.name ?? '?'}' is not a column of this table`);
@@ -87,9 +93,6 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
         case 'neg':
           // Python's -e is e * -1
           return { _classname: 'ArithmeticExpr', operator: ARITHMETIC['mul'], components: [operand(a), literal(-1)] };
-        case 'abs':
-        case 'round':
-          return functionCall(`pixeltable.functions.math.${node.op}`, false, node.args.map(operand), {}, false);
       }
       return invalid(`operator ${node.op}`);
     }
@@ -130,6 +133,30 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
       return { _classname: 'InPredicate', value_list: node.values, components: [encode(node.on, scope)] };
     }
   }
+}
+
+/** Whether a JSON value written in the program holds an expression, which makes it an InlineList or InlineDict. */
+export function holdsExpr(value: unknown): boolean {
+  if (value instanceof Expr) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.some(holdsExpr);
+  }
+  return isPlainObject(value) && Object.values(value).some(holdsExpr);
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** A list or dict whose elements are expressions, as Python's `[t.a, 1]` and `{'k': t.a}` are. */
+function inline(value: object, operand: (v: unknown) => PyDict): PyDict {
+  if (Array.isArray(value)) {
+    return { _classname: 'InlineList', components: value.map(operand) };
+  }
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+  return { _classname: 'InlineDict', keys: entries.map(([k]) => k), components: entries.map(([, v]) => operand(v)) };
 }
 
 function not(component: PyDict): PyDict {

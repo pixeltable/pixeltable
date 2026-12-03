@@ -28,7 +28,7 @@ await TableModel.bindAll(target);
 const f = Films.table();
 const hits: { label: string; roi_pct: number | null }[] = await f
   .where(f.is_hit)
-  .select({ label: f.label, roi_pct: f.margin.mul(100).round(1) })
+  .select({ label: f.label, roi_pct: f.margin.mul(100).round({ digits: 1 }) })
   .orderBy(f.margin, { asc: false })
   .collect();
 console.log('hits:');

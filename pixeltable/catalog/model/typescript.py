@@ -79,7 +79,6 @@ _VARIADIC_OPS: dict[str, Callable[[Any, Any], Any]] = {'and': operator.and_, 'or
 _UNARY_OPS: dict[str, Callable[[Any], Any]] = {
     'neg': operator.neg,
     'not': operator.invert,
-    'abs': abs,
     'isNull': lambda e: e == None,
     'isNotNull': lambda e: e != None,
 }
@@ -342,6 +341,12 @@ def resolve(node: Any, ref: Callable[[str], exprs.Expr | None]) -> Any:
         return col
     if 'lit' in node:
         return _literal(node)
+    if 'dict' in node:
+        # a dict that holds expressions, which the DSL makes an InlineDict
+        items = node['dict']
+        if not isinstance(items, dict):
+            raise _invalid(f'malformed dict in {node!r}')
+        return {key: resolve(value, ref) for key, value in items.items()}
     if 'op' in node:
         return _operator(node['op'], [resolve(arg, ref) for arg in node.get('args', [])])
     if 'method' in node or 'prop' in node:
@@ -411,10 +416,6 @@ def _operator(op: Any, args: list[Any]) -> Any:
         if len(args) != 1:
             raise _invalid(f'{op} takes 1 operand, got {len(args)}')
         return _UNARY_OPS[op](args[0])
-    if op == 'round':
-        if len(args) not in (1, 2):
-            raise _invalid(f'round takes 1 or 2 operands, got {len(args)}')
-        return round(*args)
     raise _invalid(f'unknown operator {op!r}')
 
 

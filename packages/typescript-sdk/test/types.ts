@@ -1,5 +1,6 @@
 // Compile-time checks only: `tsc -p .` must report no errors, and each @ts-expect-error must catch one. Never run.
 
+import { openai, string } from '../src/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { Films, type Film, type NewFilm, type PosterTiles, type RecentFilms } from '../examples/films/app.tsx';
 
@@ -80,6 +81,68 @@ assertType<Equals<Checks['root'], pxt.FloatExpr<false>>>();
 assertType<Equals<Checks['as_text'], pxt.StringExpr<true>>>();
 assertType<Equals<Checks['either'], pxt.BoolExpr<false>>>();
 
+// the wrappers generated from Python's signatures: positional parameters, then an options object
+const FnModel = pxt.modelBase();
+
+export class Calls extends FnModel('calls') {
+  s = pxt.string();
+  ns = pxt.string().orNull();
+  n = pxt.int();
+  f = pxt.float().orNull();
+  img = pxt.image();
+  clip = pxt.video();
+
+  replaced = this.s.replace('a', 'b');
+  // as in Python, an argument that can be null, for a parameter that cannot be, makes the result nullable
+  replaced_by_nullable = this.s.replace(this.ns, 'b');
+  on_nullable = this.ns.upper();
+  option_nullable = this.s.center(10, { fillchar: this.ns });
+  // a result the function declares nullable
+  duration = this.clip.getDuration();
+  // a Float method applies to an Int, as in Python
+  root = this.n.sqrt();
+  rounded = this.f.round({ digits: 1 });
+  words = this.s.split({ sep: ' ' });
+  width = this.img.width;
+  label = string.format('{0}!', this.s);
+  answer = openai.chatCompletions([{ role: 'user', content: this.s }], { model: 'gpt-4o-mini' });
+  either = pxt.coalesce(this.f, 0);
+  neither = pxt.coalesce(this.f, this.f);
+
+  // @ts-expect-error: an option the function does not have
+  bad_option = this.s.contains('x', { cases: false });
+
+  // @ts-expect-error: a required argument is missing
+  missing_arg = this.s.contains();
+
+  // @ts-expect-error: an Int for a String parameter
+  wrong_type = this.s.contains(this.n);
+
+  // @ts-expect-error: a required option is missing
+  missing_model = openai.chatCompletions([], {});
+}
+
+assertType<Equals<Calls['replaced'], pxt.StringExpr<false>>>();
+assertType<Equals<Calls['replaced_by_nullable'], pxt.StringExpr<true>>>();
+assertType<Equals<Calls['on_nullable'], pxt.StringExpr<true>>>();
+assertType<Equals<Calls['option_nullable'], pxt.StringExpr<true>>>();
+assertType<Equals<Calls['duration'], pxt.FloatExpr<true>>>();
+assertType<Equals<Calls['root'], pxt.FloatExpr<false>>>();
+assertType<Equals<Calls['rounded'], pxt.FloatExpr<true>>>();
+assertType<Equals<pxt.Row<Calls>['words'], string[]>>();
+assertType<Equals<Calls['width'], pxt.IntExpr<false>>>();
+assertType<Equals<Calls['label'], pxt.StringExpr<false>>>();
+assertType<Equals<pxt.Row<Calls>['answer']['choices'][number]['message']['content'], string | null | undefined>>();
+assertType<Equals<Calls['either'], pxt.FloatExpr<false>>>();
+assertType<Equals<Calls['neither'], pxt.FloatExpr<true>>>();
+
+// an aggregate's result type follows its argument's, as Python's overloads do
+declare const calls: Calls;
+const total = pxt.sum(calls.n);
+const longest = pxt.max(calls.s);
+assertType<Equals<typeof total, pxt.IntExpr<true>>>();
+assertType<Equals<typeof longest, pxt.StringExpr<true>>>();
+
 // a view's rows hold its base's columns, its iterator's outputs and its own; none of them is inserted
 assertType<Equals<pxt.Row<RecentFilms>['roi_pct'], number | null>>();
 assertType<Equals<pxt.Row<RecentFilms>['title'], string>>();
@@ -120,4 +183,4 @@ async function byPath(): Promise<void> {
   const n: number = await t.count();
 }
 
-export { newFilm, withBudget, missingYear, computed, budget, withPoster, withBytes, badPoster, boundModel, byPath };
+export { newFilm, withBudget, missingYear, computed, budget, withPoster, withBytes, badPoster, boundModel, byPath, total, longest };

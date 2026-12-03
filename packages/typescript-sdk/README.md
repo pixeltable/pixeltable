@@ -31,6 +31,37 @@ order, with each computed value as a tree of names (`{"method": "upper", "on": {
 that tree through the Python expression DSL, so types, function signatures and error messages are Python's own, and
 then reconciles the tables as it does for a Python schema.
 
+## Functions
+
+Every function in `pixeltable.functions` has a wrapper, generated from its Python signature. A function that Python
+registers as a method or property of a column type is a method or property of that type's expressions
+(`this.title.upper()`, `this.poster.width`), and every function is in its module's namespace in
+`@pixeltable/sdk/functions` (`string.format()`, `openai.chatCompletions()`). The aggregates, such as `pxt.count()`, are
+in `@pixeltable/sdk` as well.
+
+A call takes the parameters that Python requires positionally as arguments, and the others in an options object,
+under their camelCase names:
+
+```ts
+import { openai } from '@pixeltable/sdk/functions';
+
+export class Questions extends TableModel('questions') {
+  prompt = pxt.string();
+  opening = this.prompt.slice({ stop: 80 }); // string.slice(self, start=None, stop=None, step=None)
+  answer = openai.chatCompletions([{ role: 'user', content: this.prompt }], { model: 'gpt-4o-mini' });
+}
+```
+
+Result types follow Python's. `answer` is Json, typed by the schema of the response (`openai.ChatCompletionsResult`),
+and a result can be null where the function declares it so, or where an argument that can be null goes to a parameter
+that cannot. A list or object that holds expressions, such as the messages above, is Python's `[...]` or `{...}` over
+expressions.
+
+`tool/generate_ts_functions.py` writes the wrappers into `src/generated/methods.ts` and `src/functions/`. After a
+change to a built-in function, `tests/test_typescript_models.py` fails until a run of the generator. The wrappers in
+`src/functions/*.manual.ts` are hand-written: `coalesce()`, whose result has the type of its arguments, and
+`document.documentSplitter()`, whose output columns depend on its options.
+
 ## Media, views and indexes
 
 A media column is `pxt.image()`, `video()`, `audio()` or `document()`. A view passes a `base`, a model or a filter
@@ -128,8 +159,9 @@ await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).li
 ## Development
 
 ```bash
-tsc -p .                      # type-check src/, test/types.ts and examples/
-node --test test/*.test.ts    # encoding tests
+tsc -p .                                # type-check src/, test/types.ts and examples/
+node --test test/*.test.ts              # encoding tests
+python ../../tool/generate_ts_functions.py   # regenerate the function wrappers
 ```
 
 `test/types.ts` is never run: each `@ts-expect-error` in it must catch a schema mistake at compile time.
@@ -137,6 +169,7 @@ node --test test/*.test.ts    # encoding tests
 
 ## Not in the prototype
 
-Array and binary columns; similarity searches by image or vector; out-of-band uploads of large media; wrappers
-generated from the Python function registry; `update()`; cursors; and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
+Array and binary columns; similarity searches by image or vector; out-of-band uploads of large media;
+`json.listIterator()`, whose output columns depend on its arguments; the named arguments of `string.format()`;
+`update()`; cursors; and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
 exactly.

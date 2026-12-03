@@ -28,6 +28,7 @@ export {
 } from './columns.ts';
 export {
   lit,
+  ArrayExpr,
   AudioExpr,
   BoolExpr,
   DateExpr,
@@ -44,6 +45,7 @@ export {
   UuidExpr,
   VideoExpr,
   type AnyExpr,
+  type Arg,
   type ColumnOptions,
   type Operand,
   type SimilarityQuery,
@@ -53,7 +55,7 @@ export { PixeltableError } from './errors.ts';
 export { file, MediaRef, type MediaFile, type MediaInput } from './media.ts';
 export { fn, type PxtFunction } from './functions/call.ts';
 export { btreeIndex, embeddingIndex, type EmbeddingIndexOptions, type IndexDef } from './indexes.ts';
-export { count, max, mean, min, sum } from './functions/globals.ts';
+export { coalesce, count, max, mean, min, sum } from './functions/globals.ts';
 export {
   modelBase,
   ModelBase,

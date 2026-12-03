@@ -4,6 +4,7 @@ The tests feed in the data that @pixeltable/sdk's exportModels() prints; Node ev
 CLI reads one.
 """
 
+import json
 from typing import Any
 
 import PIL.Image
@@ -85,6 +86,69 @@ class TestTypescriptModels:
         # the same export again leaves the table up to date
         again = typescript.models_from_export(_export(_FILMS_COLUMNS), module='app')
         assert again.get_model_diff(root)['films'].resolution == 'up_to_date'
+
+    def test_function_calls(self, db_root: DatabaseRoot) -> None:
+        """The calls that the SDK's generated wrappers make: options as keyword arguments, functions by their paths."""
+        columns = [
+            ['title', {'type': {'type': 'string', 'nullable': False}}],
+            ['year', {'type': {'type': 'int', 'nullable': False}}],
+            ['budget', {'type': {'type': 'float', 'nullable': True}}],
+            ['rounded', {'value': {'method': 'round', 'on': {'col': 'budget'}, 'args': [], 'kwargs': {'digits': 1}}}],
+            # a Float method applies to an Int, as in Python
+            ['year_sqrt', {'value': {'method': 'sqrt', 'on': {'col': 'year'}, 'args': [], 'kwargs': {}}}],
+            [
+                'has_a',
+                {'value': {'method': 'contains', 'on': {'col': 'title'}, 'args': ['A'], 'kwargs': {'case': False}}},
+            ],
+            ['words', {'value': {'method': 'split', 'on': {'col': 'title'}, 'args': [], 'kwargs': {'sep': ' '}}}],
+            # a dict that holds an expression, which the SDK sends for an object that holds one
+            [
+                'payload',
+                {
+                    'value': {
+                        'call': 'pixeltable.functions.json.dumps',
+                        'args': [{'dict': {'title': {'col': 'title'}, 'tags': {'lit': ['a'], 'type': 'json'}}}],
+                        'kwargs': {},
+                    }
+                },
+            ],
+            [
+                'budget_or_zero',
+                {
+                    'value': {
+                        'call': 'pixeltable.functions.globals.coalesce',
+                        'args': [{'col': 'budget'}, 0.0],
+                        'kwargs': {},
+                    }
+                },
+            ],
+        ]
+        root = db_root.make_catalog_path('')
+        typescript.models_from_export(_export(columns), module='app').update_all(root)
+
+        t = pxt.get_table(db_root.make_catalog_path('films'))
+        schema = t.get_metadata()['columns']
+        assert schema['rounded']['type_'] == 'Float | None'
+        assert schema['budget_or_zero']['type_'] == 'Float'
+        t.insert(
+            [{'title': 'Blade Runner', 'year': 1982, 'budget': 28.04}, {'title': 'Up', 'year': 2009, 'budget': None}]
+        )
+        rows = list(
+            t.select(t.rounded, t.year_sqrt, t.has_a, t.words, t.payload, t.budget_or_zero).order_by(t.year).collect()
+        )
+        assert [(r['rounded'], r['has_a'], r['words'], r['budget_or_zero']) for r in rows] == [
+            (28.0, True, ['Blade', 'Runner'], 28.04),
+            (None, False, ['Up'], 0.0),
+        ]
+        assert json.loads(rows[0]['payload']) == {'title': 'Blade Runner', 'tags': ['a']}
+        assert rows[0]['year_sqrt'] == pytest.approx(1982**0.5)
+
+    def test_sdk_wrappers_are_current(self) -> None:
+        """The SDK's generated wrappers match the function registry."""
+        from tool import generate_ts_functions
+
+        stale = [str(path.relative_to(generate_ts_functions.SDK_SRC)) for path in generate_ts_functions.stale_files()]
+        assert stale == [], f'Run `python tool/generate_ts_functions.py` to update {stale}'
 
     def test_media_columns(self, db_root: DatabaseRoot) -> None:
         columns = [

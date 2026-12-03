@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { modelSpec } from '../src/codec.ts';
-import { string } from '../src/functions/index.ts';
+import { json, string } from '../src/functions/index.ts';
 import * as pxt from '../src/index.ts';
 
 const TableModel = pxt.modelBase();
@@ -73,6 +73,23 @@ test('literals that JSON cannot carry bare are typed', () => {
   assert.deepEqual(columns[3], [
     'tagged',
     { value: { op: 'eq', args: [{ col: 'j' }, { lit: { kind: 'film' }, type: 'json' }] } },
+  ]);
+});
+
+test('an object that holds expressions is a dict node, and its other values are literals', () => {
+  class Messages extends TableModel('messages') {
+    prompt = pxt.string();
+    payload = json.dumps([{ role: 'user', content: this.prompt, meta: { lang: 'en' } }]);
+  }
+  assert.deepEqual(modelSpec(Messages).columns[1], [
+    'payload',
+    {
+      value: {
+        call: 'pixeltable.functions.json.dumps',
+        args: [[{ dict: { role: 'user', content: { col: 'prompt' }, meta: { lit: { lang: 'en' }, type: 'json' } } }]],
+        kwargs: {},
+      },
+    },
   ]);
 });
 

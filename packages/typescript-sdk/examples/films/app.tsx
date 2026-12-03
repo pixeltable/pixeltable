@@ -34,7 +34,7 @@ const films = Films.cols();
 
 // a filtered view: its rows are the films since 1990, and its class body builds on their columns
 export class RecentFilms extends TableModel('recent_films', { base: Films.where(films.year.gte(1990)) }) {
-  roi_pct = this.margin.mul(100).round(1);
+  roi_pct = this.margin.mul(100).round({ digits: 1 });
 }
 
 // an iterator view: one row per 80x80 tile of each poster

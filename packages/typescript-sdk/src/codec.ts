@@ -8,6 +8,7 @@ import { Expr, type AnyExpr, type ColumnOptions, type TypeSpec } from './expr.ts
 import type { PxtFunction } from './functions/call.ts';
 import type { IndexDef } from './indexes.ts';
 import { layout, type DefinedModel, type Layout } from './model.ts';
+import { holdsExpr, isPlainObject } from './pyexpr.ts';
 
 export const EXPORT_VERSION = 1;
 
@@ -181,6 +182,10 @@ export function encodeValue(value: unknown, ctx: Context): unknown {
   }
   if (Array.isArray(value)) {
     return value.map((v) => encodeValue(v, ctx));
+  }
+  if (isPlainObject(value) && holdsExpr(value)) {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+    return { dict: Object.fromEntries(entries.map(([k, v]) => [k, encodeValue(v, ctx)])) };
   }
   if (typeof value === 'object') {
     // an object is always wrapped, so that it cannot read as a node

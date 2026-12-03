@@ -15,6 +15,7 @@ import {
   type TypeSpec,
   type ValueOf,
 } from './expr.ts';
+import type { UntypedMethods } from './generated/methods.ts';
 import { encodeMediaInput, MediaRef, type MediaInput, type MediaSource } from './media.ts';
 import { encode, literal, type PyDict, type Scope } from './pyexpr.ts';
 import { call, decodeValue, encodeValue, type DecodeContext } from './rpc.ts';
@@ -369,20 +370,11 @@ function encodeFor(table: TableHandle, columnNames: ColumnNames, expr: AnyExpr):
  * A column of a table opened with getTable(), whose type is known only at run time. It offers every expression
  * method; one that does not apply to the column's type fails when called, as an attribute error does in Python.
  */
-export interface Column extends Expr<any, boolean> {
+export interface Column extends Expr<any, boolean>, UntypedMethods<Column> {
   and(other: unknown): BoolExpr<boolean>;
   or(other: unknown): BoolExpr<boolean>;
   not(): BoolExpr<boolean>;
   concat(other: unknown): Column;
-  upper(): Column;
-  lower(): Column;
-  capitalize(): Column;
-  strip(chars?: unknown): Column;
-  len(): Column;
-  contains(substr: unknown, options?: { case?: boolean }): BoolExpr<boolean>;
-  startswith(substr: unknown): BoolExpr<boolean>;
-  endswith(substr: unknown): BoolExpr<boolean>;
-  replace(substr: unknown, repl: unknown, options?: { n?: number }): Column;
   add(other: unknown): Column;
   sub(other: unknown): Column;
   mul(other: unknown): Column;
@@ -391,22 +383,10 @@ export interface Column extends Expr<any, boolean> {
   floorDiv(other: unknown): Column;
   pow(other: unknown): Column;
   neg(): Column;
-  abs(): Column;
-  round(digits?: number): Column;
-  floor(): Column;
-  ceil(): Column;
-  readonly year: Column;
-  readonly month: Column;
-  readonly day: Column;
-  readonly hour: Column;
-  readonly minute: Column;
-  readonly second: Column;
-  weekday(): Column;
-  strftime(format: unknown): Column;
   get(key: string): Column;
-  similarity(query: { string: string; idx?: string }): Column;
   at(index: number): Column;
   slice(start?: number, stop?: number, step?: number): Column;
+  similarity(query: { string: string; idx?: string }): Column;
 }
 
 export type Columns = { readonly [name: string]: Column };

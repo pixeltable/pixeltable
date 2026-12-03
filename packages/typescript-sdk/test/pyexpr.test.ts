@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { count } from '../src/functions/globals.ts';
-import { string } from '../src/functions/index.ts';
+import { openai, string } from '../src/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { layout } from '../src/model.ts';
 import { encode, type PyDict, type Scope } from '../src/pyexpr.ts';
@@ -119,7 +119,13 @@ test('operators', () => {
 test('functions are called by their Python path', () => {
   assert.deepEqual(encode(f.title.upper(), scope), call('pixeltable.functions.string.upper', [ref('title')], { method: true }));
   assert.deepEqual(encode(f.released.year, scope), call('pixeltable.functions.timestamp.year', [ref('released')]));
-  assert.deepEqual(encode(f.budget.round(2), scope), call('pixeltable.functions.math.round', [ref('budget'), int(2)]));
+  // an optional parameter is an option, a keyword argument in Python
+  assert.deepEqual(encode(f.budget.round({ digits: 2 }), scope), {
+    ...call('pixeltable.functions.math.round', [ref('budget')], { method: true }),
+    kwarg_idxs: { digits: 1 },
+    order_by_start_idx: 2,
+    components: [ref('budget'), int(2)],
+  });
   assert.deepEqual(
     encode(string.format('{0}!', f.title), scope),
     call('pixeltable.functions.string.format', [str('{0}!'), ref('title')]),
@@ -131,6 +137,17 @@ test('functions are called by their Python path', () => {
     order_by_start_idx: 3,
     components: [ref('title'), str('x'), { _classname: 'Literal', val: false, col_type: { _classname: 'BoolType', nullable: false } }],
   });
+});
+
+test('a list or dict that holds expressions is an InlineList or InlineDict, as in Python', () => {
+  const answer = openai.chatCompletions([{ role: 'user', content: f.title }], { model: 'm' });
+  assert.deepEqual((encode(answer, scope) as { components: unknown[] }).components, [
+    {
+      _classname: 'InlineList',
+      components: [{ _classname: 'InlineDict', keys: ['role', 'content'], components: [str('user'), ref('title')] }],
+    },
+    str('m'),
+  ]);
 });
 
 test('a json path accumulates its elements, as e["a"]["b"] does in Python', () => {

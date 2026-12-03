@@ -33,7 +33,7 @@ test('media methods call their Python functions, properties included', () => {
   const width = encode(c.poster.width, scope) as { fn: { path: string }; is_method_call: boolean };
   assert.equal(width.fn.path, 'pixeltable.functions.image.width');
   assert.equal(width.is_method_call, false);
-  const frame = encode(c.clip.extractFrame(1.5), scope) as { fn: { path: string }; kwarg_idxs: object };
+  const frame = encode(c.clip.extractFrame({ timestamp: 1.5 }), scope) as { fn: { path: string }; kwarg_idxs: object };
   assert.equal(frame.fn.path, 'pixeltable.functions.video.editing.extract_frame');
   assert.deepEqual(frame.kwarg_idxs, { timestamp: 1 });
 });
