@@ -1356,10 +1356,10 @@ class TableVersion:
             timestamp = time.time()
             if self.is_data_versioned:
                 self.bump_version(timestamp, bump_schema_version=False)
-            first_inserted_rowid = self.next_row_id if self.is_data_versioned else None
+            first_inserted_rowid, new_rowids = self._new_rowids()
             result = self._insert_rows(
                 plan,
-                rowids=self._rowid_gen(),
+                rowids=new_rowids,
                 abort_on_exc=fail_on_exception,
                 return_rows=return_rows,
                 skip_existing_keys=skip_existing_keys,
@@ -1394,21 +1394,23 @@ class TableVersion:
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(plan)))
         return plan
 
-    def _rowid_gen(self) -> Iterator[int] | None:
-        """Return a generator of new rowids for a data-versioned table, starting at next_row_id and advancing it.
+    def _new_rowids(self) -> tuple[int, Iterator[int]] | tuple[None, None]:
+        """Return the first new rowid of a data-versioned table and a generator of new rowids, starting at it and
+        advancing next_row_id.
 
-        Returns None for an operational table, whose store generates the rowids.
+        Returns (None, None) for an operational table.
         """
         if not self.is_data_versioned:
-            return None
+            return None, None
+        assert self.effective_version is None
 
         def rowids() -> Iterator[int]:
             while True:
-                rowid = self.next_row_id
-                self.next_row_id += 1
+                rowid = self._tbl_md.next_row_id
+                self._tbl_md.next_row_id += 1
                 yield rowid
 
-        return rowids()
+        return self._tbl_md.next_row_id, rowids()
 
     def _insert_rows(
         self,
@@ -1506,9 +1508,8 @@ class TableVersion:
         with get_runtime().report_progress():
             first_inserted_rowid: int | None = None
             if insert_plan is not None:
-                if self.is_data_versioned:
-                    first_inserted_rowid = self.next_row_id
-                result += self._insert_rows(insert_plan, rowids=self._rowid_gen(), return_rows=return_rows)
+                first_inserted_rowid, new_rowids = self._new_rowids()
+                result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
             prop_input = ViewPropagationInput(
                 update_plan.updated_cols, update_plan.recomputed_cols, first_inserted_rowid
             )
@@ -2217,17 +2218,6 @@ class TableVersion:
     def next_idx_id(self, idx_id: int) -> None:
         assert self.effective_version is None
         self._tbl_md.next_idx_id = idx_id
-
-    @property
-    def next_row_id(self) -> int:
-        assert self.is_data_versioned
-        return self._tbl_md.next_row_id
-
-    @next_row_id.setter
-    def next_row_id(self, row_id: int) -> None:
-        assert self.is_data_versioned
-        assert self.effective_version is None
-        self._tbl_md.next_row_id = row_id
 
     @property
     def is_snapshot(self) -> bool:
