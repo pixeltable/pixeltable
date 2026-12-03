@@ -576,7 +576,7 @@ class SqlScanNode(SqlNode):
     created_at_current_version: list[catalog.TableVersionHandle]
     # tables for which we only want to see rows deleted at the current version
     deleted_at_current_version: list[catalog.TableVersionHandle]
-    # if not None, the bounds of the root rowid: min_root_rowid is inclusive, max_root_rowid is exclusive
+    # if not None, the limits of the root rowid: min_root_rowid is inclusive, max_root_rowid is exclusive
     min_root_rowid: int | None
     max_root_rowid: int | None
 
