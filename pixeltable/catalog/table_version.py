@@ -1677,7 +1677,6 @@ class TableVersion:
         if not self.is_data_versioned:
             return self._update_rows_in_place(update_plan.root, update_plan.set_cols, return_rows=return_rows)
         assert update_plan.soft_delete_where_clause is not None
-        get_runtime().catalog.mark_modified_tv(self.handle)
         return self._replace_rows(
             [update_plan.root], update_plan.soft_delete_where_clause, base_versions=[], return_rows=return_rows
         )
@@ -1723,7 +1722,6 @@ class TableVersion:
             print_stats: if True, print the profile of each of insert_plans
         """
         assert self.is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
-        get_runtime().catalog.mark_modified_tv(self.handle)
         result = self._replace_rows(replace_plans, None, base_versions)
         for p in insert_plans:
             result += self._insert_rows(p)
