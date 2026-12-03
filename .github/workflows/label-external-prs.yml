@@ -10,7 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
-      issues: read
     steps:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -22,12 +21,6 @@ jobs:
           while read -r pr author; do
             permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
             if [[ "$permission" == admin || "$permission" == write ]]; then
-              continue
-            fi
-            removed=$(gh api --paginate "repos/$REPO/issues/$pr/timeline?per_page=100" \
-              --jq '.[] | select(.event == "unlabeled" and .label.name == "external") | .event')
-            if [[ -n "$removed" ]]; then
-              echo "#$pr: someone removed the external label; leaving it off"
               continue
             fi
             echo "#$pr: $author has '$permission' permission; adding the external label"
