@@ -25,6 +25,7 @@ import PIL.Image
 import psutil
 import pytest
 import requests
+import sqlalchemy as sql
 
 import pixeltable as pxt
 from pixeltable import exceptions as excs
@@ -1102,6 +1103,22 @@ class TestProxyDaemon:
                 assert bystander.poll() is None
         finally:
             shutil.rmtree(proxy_daemon.proxy_home(db))
+
+    def test_delete_without_home(self, init_env: None) -> None:
+        """delete() leaves a database alone when it has no proxy home, even in the shared postmaster."""
+        env = Env.get()
+        db = f'localproxy_{uuid.uuid4().hex}'
+        assert not proxy_daemon.proxy_home(db).exists()
+        engine = sql.create_engine(env._dbms.default_system_db_url(), isolation_level='AUTOCOMMIT')
+        try:
+            with engine.connect() as conn:
+                conn.execute(sql.text(f'CREATE DATABASE {db}'))
+            proxy_daemon.delete(db)
+            assert env._store_db_exists(db)
+        finally:
+            with engine.connect() as conn:
+                conn.execute(sql.text(f'DROP DATABASE IF EXISTS {db}'))
+            engine.dispose()
 
 
 class _ScriptedResponse:

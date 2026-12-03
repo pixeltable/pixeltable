@@ -100,8 +100,8 @@ docs.delete(where=docs.id == 3)
   the error.
 - An insert fails and stores nothing when a value doesn't fit its column, such as a null for a non-nullable column,
   even with `on_error='ignore'`; this applies to the values that an insert from a query selects as well.
-- `update()` recomputes the computed columns that depend on the updated columns (`cascade=False` keeps their old
-  values).
+- `update()` and `batch_update()` recompute the computed columns that depend on the updated columns, in the table and
+  in its views.
 - `batch_update()` matches rows by primary key.
 - `batch_update(if_not_exists='insert')` inserts the rows with unknown keys; `'ignore'` skips them.
 - Each row inserted by `batch_update()` needs every non-nullable input column; a missing one raises
@@ -144,8 +144,9 @@ docs.delete(where=docs.id == 3)
 - `recompute_columns('summary', errors_only=True)` recomputes the failed cells of `summary`; `errors_only=True` takes
   one column.
 - The `where=` argument of `recompute_columns()` restricts the rows.
-- `recompute_columns()` also recomputes the columns that depend on the recomputed column, unless `cascade=False`.
-- The CLI form is `pxt recompute PATH COLUMN`, with `--errors-only` and `--no-cascade`.
+- `recompute_columns()` also recomputes the columns that depend on the recomputed column, in the table and in its
+  views.
+- The CLI form is `pxt recompute PATH COLUMN`, with `--errors-only`.
 
 ## Media destinations
 
