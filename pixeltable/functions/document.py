@@ -552,6 +552,13 @@ class document_splitter(pxt.PxtIterator):
                 if end_idx == len(tokens):
                     break
                 start_idx = max(start_idx + 1, end_idx - self._overlap)  # ensure we make progress
+                # the overlap may start inside a multi-byte character; move it to the next character boundary
+                while start_idx < end_idx:
+                    try:
+                        encoding.decode(tokens[start_idx:end_idx], errors='strict')
+                        break
+                    except UnicodeDecodeError:
+                        start_idx += 1
 
     def _char_chunks(self, input: Iterable[DocumentSection]) -> Iterator[DocumentSection]:
         assert self._overlap >= 0, self._overlap
