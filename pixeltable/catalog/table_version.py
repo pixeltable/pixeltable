@@ -135,8 +135,10 @@ class RowChanges:
     modified_cols: list[Column]
     # computed columns, in the target table and its views, that depend on modified_cols
     recomputed_cols: list[Column]
-    # if not None, the target table's rows with a rowid of at least first_inserted_rowid are new; this holds because
-    # rowids increase, and the rowid of a view row starts with the rowid of its target table row
+    # For data-versioned tables, this is the value of next_row_id before the insert. rowids are incrementing, thus,
+    # among the rows created in the current version, rowids that are lower than this indicate an updated row, and
+    # the others are inserted rows.
+    # This is None for operational tables, or if the operation had no insert plan (e.g. recompute or update).
     first_inserted_rowid: int | None
 
 
