@@ -53,18 +53,16 @@ class InputValue(Expr):
                 excs.ErrorCode.UNSUPPORTED_OPERATION, f'Error in column {self.col.name}: {detail}', guide=guide
             ) from e
 
-        if src_url is not None:
-            data_row.vals[self.slot_idx] = data_row.vals[src_idx]
-            data_row.file_urls[self.slot_idx] = src_url
-            data_row.file_paths[self.slot_idx] = data_row.file_paths[src_idx]
-            data_row.has_val[self.slot_idx] = True
-        else:
-            if col_type.is_image_type() and isinstance(val, bytes):
-                path, _ = TempStore.save_media_object(
-                    val, self.col.tbl_handle.id, self.col.id, self.col.get_tbl().version, format=None
-                )
-                val = str(path)
-            data_row[self.slot_idx] = val
+        if col_type.is_image_type() and isinstance(val, bytes):
+            path, _ = TempStore.save_media_object(
+                val, self.col.tbl_handle.id, self.col.id, self.col.get_tbl().version, format=None
+            )
+            val = str(path)
+        # a URL is assigned rather than the source's value, which has the representation of the source's media type
+        data_row[self.slot_idx] = val
+        if src_url is not None and data_row.file_paths[src_idx] is not None:
+            # the source's file, which a CachePrefetchNode may have downloaded
+            data_row.set_file_path(self.slot_idx, data_row.file_paths[src_idx])
 
         path = data_row.file_paths[self.slot_idx]
         if self.validate and path is not None:

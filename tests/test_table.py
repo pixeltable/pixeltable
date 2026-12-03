@@ -2634,7 +2634,9 @@ class TestTable:
         json_dst.insert(images.select(j=images.img))
         assert isinstance(json_dst.select(json_dst.j).collect()['j'][0], PIL.Image.Image)
 
-    def test_insert_query_validates_media(self, db_root: DatabaseRoot, sample_file_server: SampleFileServer) -> None:
+    def test_insert_query_validates_media(
+        self, db_root: DatabaseRoot, sample_file_server: SampleFileServer, tmp_path: Path
+    ) -> None:
         p = db_root.make_catalog_path
         bad_image_file = next(f for f in get_image_files(include_bad_image=True) if 'bad_image' in f)
         bad_image = sample_file_server.url(bad_image_file, db_root)
@@ -2719,6 +2721,17 @@ class TestTable:
         urls.insert([{'id': 1, 'u': missing_image}, {'id': 2, 'u': good_image}])
         status = keyed.insert(urls.select(urls.id, img=urls.u), if_exists='ignore')
         assert (status.num_rows, status.row_count_stats.skipped_rows) == (1, 1)
+
+        if not db_root.is_cloud:
+            # a GIF stored as a video is loaded as an image for the computed columns of an image column
+            gif = tmp_path / 'anim.gif'
+            frames = [PIL.Image.new('RGB', (32, 24), color) for color in ('red', 'blue')]
+            frames[0].save(gif, save_all=True, append_images=frames[1:], duration=100)
+            videos = pxt.create_table(p('videos'), {'v': pxt.Video})
+            videos.insert(v=str(gif))
+            img_dst.delete()
+            img_dst.insert(videos.select(img=videos.v))
+            assert img_dst.select(img_dst.w).collect()['w'] == [32]
 
     def test_validate_image(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
