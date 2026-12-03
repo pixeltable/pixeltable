@@ -9,7 +9,7 @@ import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
 import type { Transport } from './transport.ts';
 
 /** pixeltable/service/proxy_protocol.py PROTOCOL_VERSION; the daemon refuses any other. */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 export interface RpcRequest {
   readonly class_name: string;

@@ -227,4 +227,4 @@ wrapper form, so that a change to one cannot break the build unnoticed.
 A streaming cursor, which needs a protocol change; similarity searches by audio, video or document, whose Python
 form keeps a local file path; out-of-band uploads of large media; `json.listIterator()`, whose output columns depend
 on its arguments; the named arguments of `string.format()`; and connection reuse. The client speaks /rpc protocol
-version 11 and must match the daemon's exactly.
+version 12 and must match the daemon's exactly.

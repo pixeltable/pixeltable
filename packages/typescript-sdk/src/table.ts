@@ -356,8 +356,6 @@ export class TableHandle {
       {
         value_spec: await this.encodeRow(values, parts),
         where: where === null ? null : { $pxt: 'Expr', v: where },
-        // protocol 11 requires cascade, which 12 drops; a view always follows its base
-        cascade: true,
         return_rows: options.returnRows ?? false,
       },
       parts,
@@ -371,7 +369,6 @@ export class TableHandle {
       'batch_update',
       {
         rows: await this.#encodeRows(rows, parts),
-        cascade: true,
         if_not_exists: options.ifNotExists ?? 'error',
         return_rows: options.returnRows ?? false,
       },
@@ -385,7 +382,6 @@ export class TableHandle {
       columns: [...columns],
       where: where === null ? null : { $pxt: 'Expr', v: where },
       errors_only: errorsOnly,
-      cascade: true,
     });
     return this.#status(response);
   }

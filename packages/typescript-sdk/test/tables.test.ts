@@ -130,7 +130,7 @@ test('update() sends values and expressions as value_spec, and reads the status'
     title: 'x',
   });
   assert.equal(args['where']['$pxt'], 'Expr');
-  assert.deepEqual([args['cascade'], args['return_rows']], [true, true]);
+  assert.equal(args['return_rows'], true);
   assert.deepEqual(status, {
     insertedRows: 0,
     updatedRows: 2,
@@ -181,12 +181,11 @@ test('batchUpdate(), recomputeColumns() and compute() send their Python argument
   await t.batchUpdate([{ id: 1, score: 3 }], { ifNotExists: 'insert' });
   assert.deepEqual(requests.at(-1)!.head['args'], {
     rows: [{ id: 1, score: 3 }],
-    cascade: true,
     if_not_exists: 'insert',
     return_rows: false,
   });
   await t.recomputeColumns([t.doubled], { errorsOnly: true });
-  assert.deepEqual(requests.at(-1)!.head['args'], { columns: ['doubled'], where: null, errors_only: true, cascade: true });
+  assert.deepEqual(requests.at(-1)!.head['args'], { columns: ['doubled'], where: null, errors_only: true });
   const rows = await t.compute([{ id: 1, title: 'a', score: 2 }], { outputs: ['title', 'doubled'], onError: 'ignore' });
   assert.deepEqual(requests.at(-1)!.head['args']['outputs'], ['title', 'doubled']);
   assert.deepEqual(rows, [{ title: 'a', doubled: 4 }, { title: 'b', doubled: null }]);
