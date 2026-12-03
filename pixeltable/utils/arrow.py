@@ -66,7 +66,6 @@ def to_pxt_type(arrow_type: pa.DataType, nullable: bool) -> ts.ColumnType | None
     elif isinstance(arrow_type, pa.FixedShapeTensorType):
         value_type = arrow_type.value_type
         if pa.types.is_integer(value_type) or pa.types.is_floating(value_type):
-            # keep the tensor's own dtype; the scalar pixeltable type below would turn it into int64 or float32
             np_dtype = np.dtype(value_type.to_pandas_dtype())
             return ts.ArrayType(shape=tuple(arrow_type.shape), dtype=np_dtype, nullable=nullable)
         dtype = to_pxt_type(arrow_type.value_type, nullable)
