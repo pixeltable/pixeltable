@@ -1,5 +1,6 @@
 name: label-external-prs
 
+# pull_request_target is blocked on public repos, so label on a schedule instead
 on:
   schedule:
     - cron: '17 * * * *'
@@ -15,14 +16,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+          prs=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
             --jq '.[] | select(.user.type != "Bot" and all(.labels[]; .name != "external"))
-              | "\(.number) \(.user.login)"' |
-          while read -r pr author; do
-            permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
-            if [[ "$permission" == admin || "$permission" == write ]]; then
-              continue
-            fi
-            echo "#$pr: $author has '$permission' permission; adding the external label"
-            gh api "repos/$REPO/issues/$pr/labels" -f 'labels[]=external' > /dev/null
-          done
+              | "\(.number) \(.user.login)"')
+          failed=0
+          if [[ -n "$prs" ]]; then
+            while read -r pr author; do
+              if ! permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission); then
+                echo "#$pr: permission lookup failed for $author" >&2
+                failed=1
+                continue
+              fi
+              if [[ "$permission" == admin || "$permission" == write ]]; then
+                continue
+              fi
+              if ! gh api "repos/$REPO/issues/$pr/labels" -f 'labels[]=external' > /dev/null; then
+                echo "#$pr: failed to add the external label" >&2
+                failed=1
+                continue
+              fi
+              echo "#$pr: $author has '$permission' permission; adding the external label"
+            done <<< "$prs"
+          fi
+          exit "$failed"
