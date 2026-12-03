@@ -704,7 +704,7 @@ class Planner:
         col_type = col.col_type
         # only the values of an input column went through create_literal() when they were inserted; other values, eg,
         # UDF results, can violate their declared type
-        is_conforming = (
+        is_converted = (
             isinstance(e, exprs.ColumnRef)
             and not e.col.is_computed
             and not e.col.is_iterator_col
@@ -720,7 +720,7 @@ class Planner:
             )
         )
         validate = col_type.is_media_type() and validate_media and not is_validated
-        if is_conforming and not validate:
+        if is_converted and not validate:
             return e
         if col_type.is_media_type() and e.col_type.is_string_type():
             # a string is a URL or path, as for astype(); as a media value, its file can be downloaded
