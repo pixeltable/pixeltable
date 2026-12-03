@@ -1,18 +1,18 @@
 """
 Generates the TypeScript SDK's wrappers for the functions in `pixeltable.functions`, from their signatures.
 
-Run it from the repository root after adding or changing a built-in function:
+The SDK's build runs it (`npm run generate` in packages/typescript-sdk), from the repository root:
 
-    python tool/generate_ts_functions.py
+    python -m tool.generate_ts_functions
 
-It writes these files under packages/typescript-sdk/src:
-- generated/methods.ts: for each column type, the base class of its expression class, with the methods and properties
-  that Python registers for the type
+It writes these files under packages/typescript-sdk/src/generated, which git ignores:
+- methods.ts: for each column type, the base class of its expression class, with the methods and properties that
+  Python registers for the type
 - functions/<module>.ts: the functions, aggregates and iterators of each module, and functions/index.ts
 
 A wrapper takes the parameters that Python requires positionally as positional arguments, and the others in a
-trailing options object, under their camelCase names. `python -m tool.generate_ts_functions --check` writes nothing,
-and fails if a file is not current; tests/test_typescript_models.py runs it.
+trailing options object, under their camelCase names. With `--dry-run`, it writes nothing, and fails only if a
+function has no wrapper form; tests/test_typescript_models.py runs it so.
 """
 
 from __future__ import annotations
@@ -714,8 +714,8 @@ def function_module(module: str, entries: Iterable[tuple[str, Function | Generat
     entries = sorted(entries, key=lambda e: camel(e[0]))
     has_iterator = any(isinstance(fn, GeneratingFunction) for _, fn in entries)
     if len(entries) > 0:
-        w.add("import * as $ from '../exprbase.ts';")
-        w.add(f"import {'' if has_iterator else 'type '}* as $k from '../expr.ts';")
+        w.add("import * as $ from '../../exprbase.ts';")
+        w.add(f"import {'' if has_iterator else 'type '}* as $k from '../../expr.ts';")
     names: set[str] = set()
     for name, fn in entries:
         ts_name = _identifier(name)
@@ -734,7 +734,7 @@ def function_module(module: str, entries: Iterable[tuple[str, Function | Generat
     manual = SDK_SRC / 'functions' / f'{_module_file(module)}.manual.ts'
     if manual.exists():
         w.add()
-        w.add(f"export * from './{manual.name}';")
+        w.add(f"export * from '../../functions/{manual.name}';")
     return '\n'.join(w.lines) + '\n'
 
 
@@ -775,41 +775,26 @@ def index_module(modules: Iterable[str]) -> str:
 
 def generate() -> dict[pathlib.Path, str]:
     """The generated files, by path."""
-    files = {SDK_SRC / 'generated' / 'methods.ts': methods_module()}
+    out = SDK_SRC / 'generated'
+    files = {out / 'methods.ts': methods_module()}
     modules = _module_entries()
     for module, entries in modules.items():
-        files[SDK_SRC / 'functions' / f'{_module_file(module)}.ts'] = function_module(module, entries)
-    files[SDK_SRC / 'functions' / 'index.ts'] = index_module(modules)
+        files[out / 'functions' / f'{_module_file(module)}.ts'] = function_module(module, entries)
+    files[out / 'functions' / 'index.ts'] = index_module(modules)
     return files
 
 
-def stale_files() -> list[pathlib.Path]:
-    """The generated files whose content is not what generate() returns, and those it no longer returns."""
-    files = generate()
-    stale = [
-        path for path, content in files.items() if not path.is_file() or path.read_text(encoding='utf-8') != content
-    ]
-    return stale + sorted(_generated_files() - files.keys())
-
-
-def _generated_files() -> set[pathlib.Path]:
-    candidates = [*(SDK_SRC / 'functions').glob('*.ts'), *(SDK_SRC / 'generated').glob('*.ts')]
-    return {path for path in candidates if path.read_text(encoding='utf-8').startswith(HEADER)}
-
-
 def main() -> None:
-    if sys.argv[1:] == ['--check']:
-        stale = [str(path.relative_to(SDK_SRC)) for path in stale_files()]
-        if len(stale) > 0:
-            sys.exit(f'Run `python tool/generate_ts_functions.py` to update {stale}')
-        return
     files = generate()
+    if sys.argv[1:] == ['--dry-run']:
+        return
     for path, content in files.items():
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists() or path.read_text(encoding='utf-8') != content:
             path.write_text(content, encoding='utf-8')
             print(f'wrote {path.relative_to(SDK_SRC.parent)}', file=sys.stderr)
-    for path in sorted(_generated_files() - files.keys()):
+    # a module that no longer has functions
+    for path in sorted(set((SDK_SRC / 'generated').rglob('*.ts')) - files.keys()):
         path.unlink()
         print(f'removed {path.relative_to(SDK_SRC.parent)}', file=sys.stderr)
 

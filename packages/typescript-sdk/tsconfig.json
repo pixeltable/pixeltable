@@ -14,7 +14,7 @@
     "jsx": "preserve",
     "paths": {
       "@pixeltable/sdk": ["./src/index.ts"],
-      "@pixeltable/sdk/functions": ["./src/functions/index.ts"]
+      "@pixeltable/sdk/functions": ["./src/generated/functions/index.ts"]
     }
   },
   "include": ["src", "test", "types", "examples/*/*.ts", "examples/*/*.tsx"]

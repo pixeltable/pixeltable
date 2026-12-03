@@ -1,6 +1,6 @@
 // Compile-time checks only: `tsc -p .` must report no errors, and each @ts-expect-error must catch one. Never run.
 
-import { openai, string } from '../src/functions/index.ts';
+import { openai, string } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { Films, type Film, type NewFilm, type PosterTiles, type RecentFilms } from '../examples/films/app.tsx';
 

@@ -57,10 +57,9 @@ and a result can be null where the function declares it so, or where an argument
 that cannot. A list or object that holds expressions, such as the messages above, is Python's `[...]` or `{...}` over
 expressions.
 
-`tool/generate_ts_functions.py` writes the wrappers into `src/generated/methods.ts` and `src/functions/`. After a
-change to a built-in function, `tests/test_typescript_models.py` fails until a run of the generator. The wrappers in
-`src/functions/*.manual.ts` are hand-written: `coalesce()`, whose result has the type of its arguments, and
-`document.documentSplitter()`, whose output columns depend on its options.
+The build generates the wrappers, with `tool/generate_ts_functions.py`, into `src/generated/`, which git ignores. The
+wrappers in `src/functions/*.manual.ts` are hand-written: `coalesce()`, whose result has the type of its arguments,
+and `document.documentSplitter()`, whose output columns depend on its options.
 
 ## Media, views and indexes
 
@@ -201,21 +200,27 @@ holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 ## Requirements
 
-- Node.js 22.18 or later, on `PATH` where `pxt` runs. The package runs from its `.ts` sources through Node's type
-  stripping, so it has no dependencies.
+- Node.js 22.18 or later, on `PATH` where `pxt` runs. The package has no dependencies.
 - The schema file imports `@pixeltable/sdk`, so the project needs it installed, for example with a
   `"@pixeltable/sdk": "file:..."` dependency and `npm install`.
 
 ## Development
 
+The package ships JavaScript and type declarations in `dist/`, which `npm run build` makes: it generates the function
+wrappers into `src/generated/`, which takes Python with this repository's `pixeltable` importable, then compiles
+`src/` with `tsc`. Nothing it writes is checked in.
+
 ```bash
-tsc -p .                                # type-check src/, test/types.ts and examples/
-node --test test/*.test.ts              # encoding tests
-python ../../tool/generate_ts_functions.py   # regenerate the function wrappers
+npm run build        # generate the wrappers, then compile src/ to dist/
+npm run typecheck    # type-check src/, test/types.ts and examples/
+npm test             # encoding tests, run from the sources
+npm run generate     # the wrappers alone, which typecheck and test need
 ```
 
 `test/types.ts` is never run: each `@ts-expect-error` in it must catch a schema mistake at compile time.
-`examples/films/` is a project to apply with `pxt schema update app.tsx <target>`.
+`examples/films/` is a project to apply with `pxt schema update app.tsx <target>`; its `file:` dependency on this
+package takes the built `dist/`. `tests/test_typescript_models.py` checks that every built-in function still has a
+wrapper form, so that a change to one cannot break the build unnoticed.
 
 ## Not in the prototype
 

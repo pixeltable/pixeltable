@@ -197,11 +197,11 @@ class TestTypescriptModels:
         big = typescript.resolve({'lit': {'$pxt': 'int', 'v': str(2**60 + 1)}, 'type': 'int'}, unresolved)
         assert big.val == 2**60 + 1
 
-    def test_sdk_wrappers_are_current(self) -> None:
-        """The SDK's generated wrappers match the function registry."""
+    def test_sdk_wrappers_generate(self) -> None:
+        """Every built-in function has a TypeScript wrapper, which the SDK's build generates."""
         # in a process of its own, whose registry holds the built-in functions and nothing that a test registered
         result = subprocess.run(
-            [sys.executable, '-m', 'tool.generate_ts_functions', '--check'],
+            [sys.executable, '-m', 'tool.generate_ts_functions', '--dry-run'],
             cwd=pathlib.Path(__file__).parent.parent,
             capture_output=True,
             text=True,

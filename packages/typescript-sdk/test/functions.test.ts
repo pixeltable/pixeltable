@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { document, image, openai, video } from '../src/functions/index.ts';
+import { document, image, openai, video } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { layout } from '../src/model.ts';
 

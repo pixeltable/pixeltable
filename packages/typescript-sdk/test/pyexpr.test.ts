@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { count } from '../src/functions/globals.ts';
-import { openai, string } from '../src/functions/index.ts';
+import { count } from '../src/generated/functions/globals.ts';
+import { openai, string } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { layout } from '../src/model.ts';
 import { encode, type PyDict, type Scope } from '../src/pyexpr.ts';

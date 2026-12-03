@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { modelSpec } from '../src/codec.ts';
-import { json, string } from '../src/functions/index.ts';
+import { json, string } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 
 const TableModel = pxt.modelBase();

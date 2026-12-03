@@ -63,7 +63,7 @@ export { ndarray, NDArray, type DType } from './ndarray.ts';
 export { file, MediaRef, type MediaFile, type MediaInput } from './media.ts';
 export { fn, type PxtFunction } from './functions/call.ts';
 export { btreeIndex, embeddingIndex, type EmbeddingIndexOptions, type IndexDef } from './indexes.ts';
-export { coalesce, count, max, mean, min, sum } from './functions/globals.ts';
+export { coalesce, count, max, mean, min, sum } from './generated/functions/globals.ts';
 export {
   modelBase,
   ModelBase,
