@@ -132,6 +132,8 @@ def get_office_handle(path: str, doc_format: ts.DocumentType.DocumentFormat) -> 
     else:
         assert doc_format == ts.DocumentType.DocumentFormat.XLSX
         converters = [XlsxConverter(), XlsConverter()]
+    # MarkItDown can ignore the extension and pick a converter from the file's content, so with the built-ins
+    # an invalid Office file can be "converted" as plain text. Only the converters registered below may run.
     md = MarkItDown(enable_builtins=False, enable_plugins=False)
     for converter in converters:
         md.register_converter(converter)
