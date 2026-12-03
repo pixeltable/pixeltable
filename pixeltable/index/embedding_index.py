@@ -29,12 +29,22 @@ _BIND_HINT = (
 class EmbeddingIndex(IndexBase):
     """
     Interface to the pgvector access method in Postgres.
+    - the index holds one embedding function per column type it supports (string, image, audio, video, document):
+      the function given for that type as '<type-name>_embed', where type-name is ColumnType.Type.name, or else the
+      general `embed` if its signature matches that type; see resolve_embeddings()
+    - indexed values are embedded with the function for the column's type; an array column holds its embeddings
+      directly and needs no function
+    - a query value is embedded with the function for the query's type, which can differ from the column's type,
+      such as a string query against an image column; all functions of an index must map into the same embedding
+      space, so that query and indexed embeddings are comparable
+    - a query vector is used as is and must have the same dimension as the index
     - pgvector converts the cosine metric to '1 - metric' and the inner product metric to '-metric', in order to
       satisfy the Postgres requirement that an index scan requires an ORDER BY ... ASC clause
     - similarity_clause() converts those metrics back to their original form; it is used in expressions outside
       the Order By clause
-    - order_by_clause() is used exclusively in the ORDER BY clause
-    - embedding function parameters are named '<type-name>_embed', where type-name is ColumnType.Type.name
+    - order_by_clause() is used exclusively in the ORDER BY clause; it orders by the score that similarity_clause()
+      returns, in the requested direction
+    - the index is HNSW, which is approximate: a search ordered by similarity may miss some true nearest neighbors
     """
 
     class Metric(enum.Enum):

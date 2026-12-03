@@ -229,9 +229,7 @@ class TableProxy(Table):
         bound_args['columns'] = bound_args.pop('kwargs')
         return self._dispatch('add_computed_column', bound_args)
 
-    def alter_computed_column(
-        self, *, recompute: bool = True, cascade: bool = True, **kwargs: exprs.Expr
-    ) -> UpdateStatus:
+    def alter_computed_column(self, *, recompute: bool = True, **kwargs: exprs.Expr) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_single_column_kwarg('alter_computed_column', '`col_name=expression`', kwargs)
         self._check_mutable('alter columns of')
@@ -407,11 +405,7 @@ class TableProxy(Table):
         return list(converter.rows())
 
     def update(
-        self,
-        value_spec: dict[str, Any],
-        where: 'exprs.Expr' | None = None,
-        cascade: bool = True,
-        return_rows: bool = False,
+        self, value_spec: dict[str, Any], where: 'exprs.Expr' | None = None, *, return_rows: bool = False
     ) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('update')
@@ -423,7 +417,6 @@ class TableProxy(Table):
         self,
         rows: Iterable[dict[str, Any]],
         *,
-        cascade: bool = True,
         if_not_exists: Literal['error', 'ignore', 'insert'] = 'error',
         return_rows: bool = False,
     ) -> UpdateStatus:
@@ -433,11 +426,7 @@ class TableProxy(Table):
         return self._dispatch('batch_update', bound_args)
 
     def recompute_columns(
-        self,
-        *columns: str | ColumnRef,
-        where: 'exprs.Expr' | None = None,
-        errors_only: bool = False,
-        cascade: bool = True,
+        self, *columns: str | ColumnRef, where: 'exprs.Expr' | None = None, errors_only: bool = False
     ) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('recompute columns of')
