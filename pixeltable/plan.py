@@ -593,7 +593,8 @@ class Planner:
 
         The query plan materializes the select list. On top of it, the plan evaluates the InputValues of the select list
         items that need conversion or media validation, then the computed columns and index values of tbl, which read
-        the select list items in place of the columns they feed. With skip_existing_keys, the anti-join runs in between.
+        the select list items in place of the columns they feed. With skip_existing_keys, the anti-join runs after the
+        InputValues of the primary key and before the others.
         """
         assert not tbl.is_view
         stored_cols = [col for col in tbl.cols_by_id.values() if col.is_stored]
@@ -650,6 +651,23 @@ class Planner:
         input_val_exprs = exprs.ExprSet(
             e for e in exprs.Expr.list_subexprs(col_exprs) if isinstance(e, exprs.InputValue)
         )
+        if skip_existing_keys:
+            # the files of the rows that the anti-join skips aren't downloaded, as in a row insert; a primary key can't
+            # be a media column, so only the key values are needed before it
+            pk_cols = set(tbl.primary_key_columns())
+            pk_input_vals = [e for e in input_val_exprs if e.col in pk_cols]
+            if len(pk_input_vals) > 0:
+                plan = exec.ExprEvalNode(
+                    row_builder,
+                    pk_input_vals,
+                    list(materialized),
+                    input=plan,
+                    maintain_input_order=False,
+                    abort_on_exc=True,
+                )
+                materialized.update(pk_input_vals)
+            plan = exec.AntiJoinNode(tbl.handle, row_builder, plan)
+        input_val_exprs = exprs.ExprSet(e for e in input_val_exprs if e not in materialized)
         if len(input_val_exprs) > 0:
             # the casts that _query_input_val() adds for strings, which the CachePrefetchNode needs as media values
             casts = exprs.ExprSet(v.components[0] for v in input_val_exprs if v.components[0] not in materialized)
@@ -682,8 +700,6 @@ class Planner:
                 abort_on_exc=True,
             )
             materialized.update(input_val_exprs)
-        if skip_existing_keys:
-            plan = exec.AntiJoinNode(tbl.handle, row_builder, plan)
         remaining_exprs = [e for e in exprs.ExprSet(col_exprs) if e not in materialized]
         if len(remaining_exprs) > 0:
             plan = exec.ExprEvalNode(
@@ -721,8 +737,9 @@ class Planner:
         needs_media_validation = col_type.is_media_type() and validate_media and not guaranteed_valid
         if guaranteed_conforming and not needs_media_validation:
             return e
-        if col_type.is_media_type() and e.col_type.is_string_type():
-            # a string is a URL or path, as for astype(); as a media value, its file can be downloaded
+        if col_type.is_media_type() and (e.col_type.is_string_type() or e.col_type.is_json_type()):
+            # a string, also one in a Json value, is a URL or path, as for astype(); as a media value, its file can be
+            # downloaded
             e = exprs.TypeCast(e, col_type.copy(nullable=True))
         return exprs.InputValue(e, col, needs_media_validation)
 

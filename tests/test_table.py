@@ -2700,6 +2700,26 @@ class TestTable:
             assert status.num_excs == 2
             assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [img.width]
 
+            # so is the image of a URL of another type, and the computed columns get its file URL
+            js = pxt.create_table(p('js'), {'j': pxt.Json})
+            js.insert([{'j': good_image}, {'j': bad_image}])
+            img_dst.delete()
+            img_dst.add_computed_column(u=img_dst.img.fileurl)
+            status = img_dst.insert(js.select(img=js.j), on_error='ignore')
+            assert status.num_excs == 3
+            assert list(img_dst.where(img_dst.img.errortype == None).select(img_dst.w, img_dst.u).collect()) == [
+                {'w': img.width, 'u': good_image}
+            ]
+
+        # the files of skipped rows aren't downloaded, so an unreachable one doesn't fail the insert
+        keyed = pxt.create_table(p('keyed'), {'id': pxt.Int, 'img': pxt.Image}, primary_key='id')
+        keyed.insert(id=1, img=good_image)
+        urls = pxt.create_table(p('urls'), {'id': pxt.Int, 'u': pxt.String})
+        missing_image = sample_file_server.url('tests/data/missing.jpg', db_root)
+        urls.insert([{'id': 1, 'u': missing_image}, {'id': 2, 'u': good_image}])
+        status = keyed.insert(urls.select(urls.id, img=urls.u), if_exists='ignore')
+        assert (status.num_rows, status.row_count_stats.skipped_rows) == (1, 1)
+
     def test_validate_image(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         rows = read_data_file('imagenette2-160', 'manifest_bad.csv', ['img'])
