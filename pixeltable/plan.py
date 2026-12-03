@@ -593,31 +593,32 @@ class Planner:
 
         The query plan materializes the select list. On top of it, the plan evaluates the InputValues of the select list
         items that need conversion or media validation, then the computed columns and index values of tbl, which read
-        the select list items in place of the columns they feed. With skip_existing_keys, the anti-join runs in between,
-        so that no computed column is computed for a skipped row.
+        the select list items in place of the columns they feed. With skip_existing_keys, the anti-join runs in between.
         """
         assert not tbl.is_view
         stored_cols = [col for col in tbl.cols_by_id.values() if col.is_stored]
         cls.__check_valid_columns(tbl, stored_cols, 'inserted into')
         input_vals: dict[Column, exprs.Expr] = {}
-        # the values that validating ColumnRefs of media columns validated on read evaluate to
-        validated_input_vals: dict[Column, exprs.Expr] = {}
-        # media columns whose stored file the insert references as is
-        unsaved_cols: set[Column] = set()
+        # media input values with a validated file: computed columns that read a media column validated on read do so
+        # through a validating ColumnRef, which these values replace
+        validating_input_vals: dict[Column, exprs.Expr] = {}
+        # media columns copied from a stored media column with the same destination: the new rows reference the source
+        # file instead of saving a copy
+        passthrough_media_cols: set[Column] = set()
         for e, col_name in query._effective_select_list:
             col = tbl.cols_by_name[col_name]
             input_vals[col] = cls._query_input_val(
                 e, col, validate_media=col.media_validation == catalog.MediaValidation.ON_WRITE
             )
             if col.col_type.is_media_type():
-                validated_input_vals[col] = cls._query_input_val(e, col, validate_media=True)
+                validating_input_vals[col] = cls._query_input_val(e, col, validate_media=True)
             if (
                 isinstance(e, exprs.ColumnRef)
                 and e.col.is_stored
                 and e.col_type.is_media_type()
                 and col.destination in (None, e.col.destination)
             ):
-                unsaved_cols.add(col)
+                passthrough_media_cols.add(col)
         col_refs: exprs.ExprDict[exprs.Expr] = exprs.ExprDict()
         for col in stored_cols:
             if not col.is_computed:
@@ -625,7 +626,7 @@ class Planner:
                 col_refs[exprs.ColumnRef(col.column_version_md())] = input_vals.get(col, null)
                 if col.col_type.is_media_type():
                     col_refs[exprs.ColumnRef(col.column_version_md(), perform_validation=True)] = (
-                        validated_input_vals.get(col, null)
+                        validating_input_vals.get(col, null)
                     )
         resolve_cols = set(stored_cols)
         col_exprs = [
@@ -691,7 +692,7 @@ class Planner:
         if any(col.col_type.needs_cell_materialization() for col in stored_cols):
             plan = exec.CellMaterializationNode(plan)
         plan.set_ctx(exec.ExecContext(row_builder, batch_size=cls._ROW_BATCH_SIZE, ignore_errors=ignore_errors))
-        saved_col_info = [info for info in row_builder.media_output_col_info if info.col not in unsaved_cols]
+        saved_col_info = [info for info in row_builder.media_output_col_info if info.col not in passthrough_media_cols]
         if len(saved_col_info) > 0:
             plan = exec.ObjectStoreSaveNode(saved_col_info, plan)
         return plan

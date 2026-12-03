@@ -25,6 +25,7 @@ class InputValue(Expr):
     validate: bool
 
     def __init__(self, e: Expr, col: catalog.Column, validate: bool):
+        assert not validate or col.col_type.is_media_type()
         super().__init__(col.col_type)
         self.components = [e]
         self.col = col
