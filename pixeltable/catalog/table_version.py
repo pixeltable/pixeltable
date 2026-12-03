@@ -127,7 +127,7 @@ def _topological_sort(graph: dict[int, set[int]]) -> list[int]:
     return list(result)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class ViewPropagationInput:
     """The input for the row propagation to the views. Describes how a write operation changed its target table."""
 
@@ -1365,7 +1365,10 @@ class TableVersion:
                 skip_existing_keys=skip_existing_keys,
             )
             result = self._finish_write(
-                result, ViewPropagationInput([], [], first_inserted_rowid), timestamp, print_stats=print_stats
+                result,
+                ViewPropagationInput(modified_cols=[], recomputed_cols=[], first_inserted_rowid=first_inserted_rowid),
+                timestamp,
+                print_stats=print_stats,
             )
             if print_stats:
                 plan.ctx.profile.print(num_rows=result.num_rows)
@@ -1513,7 +1516,9 @@ class TableVersion:
                 first_inserted_rowid, new_rowids = self._new_rowids()
                 result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
             prop_input = ViewPropagationInput(
-                update_plan.updated_cols, update_plan.recomputed_cols, first_inserted_rowid
+                modified_cols=update_plan.updated_cols,
+                recomputed_cols=update_plan.recomputed_cols,
+                first_inserted_rowid=first_inserted_rowid,
             )
             result = self._finish_write(result, prop_input, timestamp)
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
@@ -1656,7 +1661,11 @@ class TableVersion:
             self.bump_version(timestamp, bump_schema_version=False)
         result = self._update_rows(update_plan, return_rows=return_rows)
         result = self._finish_write(
-            result, ViewPropagationInput(modified_cols, update_plan.recomputed_cols, None), timestamp
+            result,
+            ViewPropagationInput(
+                modified_cols=modified_cols, recomputed_cols=update_plan.recomputed_cols, first_inserted_rowid=None
+            ),
+            timestamp,
         )
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
