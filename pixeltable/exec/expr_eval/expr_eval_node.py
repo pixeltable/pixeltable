@@ -400,9 +400,12 @@ class ExprEvalNode(ExecNode):
             # read vals directly: DataRow.__getitem__() decodes a stored image, and a failed decode would raise here
             input_vals = [first_row.vals[idx] for idx in dependency_idxs]
             e = exec_ctx.row_builder.unique_exprs[slot_with_exc]
-            self.error = excs.ExprEvalError(
-                e, f'expression {e!s}', first_row.get_exc(e.slot_idx), exc_tb, input_vals, 0
-            )
+            exc = first_row.get_exc(e.slot_idx)
+            if isinstance(e, exprs.InputValue) and isinstance(exc, excs.Error):
+                # the error already names the column, as in a row insert
+                self.error = exc
+            else:
+                self.error = excs.ExprEvalError(e, f'expression {e!s}', exc, exc_tb, input_vals, 0)
             self.exc_event.set()
             return
 

@@ -2615,11 +2615,11 @@ class TestTable:
         dst = pxt.create_table(p('dst'), {'j': IntFieldJson | None, 's': pxt.String | None})
 
         # a UDF result that violates its declared type is rejected, as in a row insert
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Error in column j: expected int'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column j: expected int'):
             dst.insert(src.select(j=nonconforming_json(src.s)))
         # so is the value of a computed column with that UDF
         src.add_computed_column(j=nonconforming_json(src.s))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Error in column j: expected int'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column j: expected int'):
             dst.insert(src.select(src.j))
         assert dst.count() == 0
 
@@ -2639,6 +2639,8 @@ class TestTable:
         bad_image_file = next(f for f in get_image_files(include_bad_image=True) if 'bad_image' in f)
         bad_image = sample_file_server.url(bad_image_file, db_root)
         good_image = sample_file_server.url(get_image_files()[0], db_root)
+        with PIL.Image.open(get_image_files()[0]) as img:
+            good_width = img.width
         dst = pxt.create_table(p('dst'), {'img': pxt.Image | None})
 
         # a string cast to an image is validated
@@ -2667,8 +2669,7 @@ class TestTable:
         status = lazy.insert(query, on_error='ignore')
         assert status.num_excs == 1
         assert lazy.count() == 2
-        with PIL.Image.open(get_image_files()[0]) as img:
-            assert lazy.where(lazy.w.errortype == None).select(lazy.w).collect()['w'] == [img.width]
+        assert lazy.where(lazy.w.errortype == None).select(lazy.w).collect()['w'] == [good_width]
 
         # an image of a column validated on read is validated
         dst.delete()
@@ -2691,25 +2692,24 @@ class TestTable:
         assert img_dst.count() == 0
         status = img_dst.insert(blobs.select(img=blobs.b), on_error='ignore')
         assert status.num_excs == 2
-        with PIL.Image.open(get_image_files()[0]) as img:
-            assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [img.width]
+        assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [good_width]
 
-            # the image of a string URL is downloaded for the computed columns
-            img_dst.delete()
-            status = img_dst.insert(paths.select(img=paths.path), on_error='ignore')
-            assert status.num_excs == 2
-            assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [img.width]
+        # the image of a string URL is downloaded for the computed columns
+        img_dst.delete()
+        status = img_dst.insert(paths.select(img=paths.path), on_error='ignore')
+        assert status.num_excs == 2
+        assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [good_width]
 
-            # so is the image of a URL of another type, and the computed columns get its file URL
-            js = pxt.create_table(p('js'), {'j': pxt.Json})
-            js.insert([{'j': good_image}, {'j': bad_image}])
-            img_dst.delete()
-            img_dst.add_computed_column(u=img_dst.img.fileurl)
-            status = img_dst.insert(js.select(img=js.j), on_error='ignore')
-            assert status.num_excs == 3
-            assert list(img_dst.where(img_dst.img.errortype == None).select(img_dst.w, img_dst.u).collect()) == [
-                {'w': img.width, 'u': good_image}
-            ]
+        # so is the image of a URL of another type, and the computed columns get its file URL
+        js = pxt.create_table(p('js'), {'j': pxt.Json})
+        js.insert([{'j': good_image}, {'j': bad_image}])
+        img_dst.delete()
+        img_dst.add_computed_column(u=img_dst.img.fileurl)
+        status = img_dst.insert(js.select(img=js.j), on_error='ignore')
+        assert status.num_excs == 3
+        assert list(img_dst.where(img_dst.img.errortype == None).select(img_dst.w, img_dst.u).collect()) == [
+            {'w': good_width, 'u': good_image}
+        ]
 
         # the files of skipped rows aren't downloaded, so an unreachable one doesn't fail the insert
         keyed = pxt.create_table(p('keyed'), {'id': pxt.Int, 'img': pxt.Image}, primary_key='id')
@@ -3075,7 +3075,7 @@ class TestTable:
             t = pxt.create_table(tbl_name, {col_name: col_type}, _is_data_versioned=is_data_versioned)
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected|not a valid Pixeltable JSON object'):
                 t.insert({col_name: r[value_col_name]} for r in rows)
-            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'Error in column {col_name}:'):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'^Error in column {col_name}:'):
                 t.insert(src.select(**{col_name: src[value_col_name]}))
 
         # rows not list of dicts

@@ -14,11 +14,10 @@ from .row_builder import RowBuilder
 
 class InputValue(Expr):
     """
-    The value of an expr as the input value of a column, which an insert from a query stores.
+    Converts the value of an expr to the type of a column, as a row insert does, for an insert from a query.
 
-    Converts the value as a row insert does and raises if it doesn't conform to the column type. With `validate`, it
-    also validates the media file and records an invalid one as the exception of the slot, as a validating ColumnRef
-    does.
+    Raises if the value doesn't conform to the column type. With `validate`, it also validates the media file and
+    records an invalid one as the exception of the slot, as a validating ColumnRef does.
     """
 
     col: catalog.Column
