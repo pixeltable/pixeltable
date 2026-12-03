@@ -1951,8 +1951,7 @@ class TableVersion:
             )
             result += status.to_cascade()
         if self.is_data_versioned:
-            self.set_version_update_status(result)
-            self._write_md(new_version=True, new_schema_version=False)
+            self._finish_version(result)
 
         return result
 
