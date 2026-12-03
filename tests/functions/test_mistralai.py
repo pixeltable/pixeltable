@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 import pixeltable as pxt
@@ -17,6 +20,30 @@ class TestMistralClient:
         http_clients = [config.client, config.async_client]
         reset_runtime()
         assert all(c.is_closed for c in http_clients)
+
+    def test_embeddings_uses_async_client(self, uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        # `embeddings` is an async UDF; it must not call the blocking `create()` on the event loop
+        skip_test_if_not_installed('mistralai')
+        monkeypatch.setenv('MISTRAL_API_KEY', 'test-key')
+        from pixeltable.functions.mistralai import embeddings
+
+        client = get_runtime().get_client('mistral')
+
+        def sync_create(**kwargs: Any) -> Any:
+            raise AssertionError('sync embeddings.create() called from async UDF')
+
+        async def async_create(*, inputs: list[str], model: str) -> Any:  # noqa: RUF029
+            return SimpleNamespace(data=[SimpleNamespace(embedding=[float(len(s))] * 4) for s in inputs])
+
+        monkeypatch.setattr(client.embeddings, 'create', sync_create)
+        monkeypatch.setattr(client.embeddings, 'create_async', async_create)
+
+        t = pxt.create_table('test_tbl', {'input': pxt.String})
+        t.add_computed_column(embed=embeddings(t.input, model='mistral-embed'))
+        validate_update_status(t.insert([{'input': 'a'}, {'input': 'abc'}]), 2)
+        results = t.order_by(t.input).collect()
+        assert results['embed'][0].tolist() == [1.0] * 4
+        assert results['embed'][1].tolist() == [3.0] * 4
 
 
 @pytest.mark.expensive
