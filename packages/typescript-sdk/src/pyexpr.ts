@@ -5,7 +5,10 @@
  */
 
 import { PixeltableError } from './errors.ts';
-import { Expr, type AnyExpr, type TypeName, type TypeSpec } from './expr.ts';
+import { readFileSync } from 'node:fs';
+
+import { Expr, type AnyExpr, type SimilarityQuery, type TypeName, type TypeSpec } from './expr.ts';
+import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
 
 const CALLABLE = 'pixeltable.func.callable_function.CallableFunction';
 const AGGREGATE = 'pixeltable.func.aggregate_function.AggregateFunction';
@@ -25,6 +28,7 @@ const TYPE_CLASSES: Record<TypeName, string> = {
   uuid: 'UUIDType',
   json: 'JsonType',
   array: 'ArrayType',
+  binary: 'BinaryType',
   image: 'ImageType',
   video: 'VideoType',
   audio: 'AudioType',
@@ -40,10 +44,19 @@ export interface Scope {
   columnRef(name: string): PyDict;
   /** The table, column and embedding index that a similarity search on the column uses. */
   similarity(name: string, idx: string | undefined): PyDict;
+  /** The binary parts of the request, for an image to search by. */
+  readonly parts?: Uint8Array[];
 }
 
 export function columnType(spec: TypeSpec): PyDict {
-  return { _classname: TYPE_CLASSES[spec.type], nullable: spec.nullable };
+  const dict: PyDict = { _classname: TYPE_CLASSES[spec.type], nullable: spec.nullable };
+  if (spec.type === 'array') {
+    return { ...dict, shape: spec.shape ?? null, numpy_dtype: spec.dtype ?? null };
+  }
+  if (spec.type === 'image') {
+    return { ...dict, width: spec.size?.[0] ?? null, height: spec.size?.[1] ?? null, mode: spec.mode ?? null };
+  }
+  return dict;
 }
 
 export function encode(expr: AnyExpr, scope: Scope): PyDict {
@@ -123,7 +136,7 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
       return {
         _classname: 'SimilarityExpr',
         ...scope.similarity(column, node.query.idx),
-        components: [literal(node.query.string, 'string')],
+        components: [similarityItem(node.query, scope)],
       };
     }
     case 'isIn': {
@@ -201,8 +214,56 @@ function functionCall(
   };
 }
 
-/** A literal, typed as Python types a plain value: an integral number is an Int, any other number a Float. */
+/** The literal a similarity search compares with, as Python's ColumnRef.similarity() makes it. */
+function similarityItem(query: SimilarityQuery, scope: Scope): PyDict {
+  if ('string' in query) {
+    return literal(query.string, 'string');
+  }
+  if ('vector' in query) {
+    const v = query.vector;
+    return literal(v instanceof NDArray ? v : ndarray(v as readonly number[] | Float32Array | Float64Array, Array.isArray(v) ? 'float32' : undefined));
+  }
+  const image = query.image;
+  const bytes = image instanceof Uint8Array ? image : typeof image === 'string' ? readImage(image) : image.data;
+  if (scope.parts === undefined) {
+    return invalid('similarity({ image }) outside a query');
+  }
+  scope.parts.push(bytes);
+  // an in-memory image, which the daemon opens from its bytes
+  return {
+    _classname: 'Literal',
+    val: { $pxt: 'image', format: null, v: scope.parts.length - 1 },
+    col_type: { _classname: 'ImageType', nullable: false, width: null, height: null, mode: null },
+  };
+}
+
+function readImage(path: string): Uint8Array {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path) && !path.startsWith('file://')) {
+    throw new PixeltableError('INVALID_ARGUMENT', `similarity({ image }) takes bytes or a local file, not the URL ${path}`);
+  }
+  try {
+    return readFileSync(path.startsWith('file://') ? decodeURIComponent(path.slice('file://'.length)) : path);
+  } catch {
+    throw new PixeltableError('NOT_FOUND', `cannot read image file ${path}`);
+  }
+}
+
+/**
+ * A literal, typed as Python types a plain value: an integral number is an Int, any other number a Float. An
+ * NDArray or a typed array other than a Uint8Array is an Array, and a Uint8Array is Binary.
+ */
 export function literal(value: unknown, type?: TypeName): PyDict {
+  if (value instanceof NDArray || (isTypedArray(value) && !(value instanceof Uint8Array))) {
+    const arr = value instanceof NDArray ? value : ndarray(value as Float32Array);
+    return {
+      _classname: 'Literal',
+      val: arr.toList(),
+      col_type: { _classname: 'ArrayType', nullable: false, shape: arr.shape, numpy_dtype: arr.dtype },
+    };
+  }
+  if (value instanceof Uint8Array) {
+    return { _classname: 'Literal', val: base64(value), col_type: { _classname: 'BinaryType', nullable: false } };
+  }
   const inferred: TypeName =
     type ??
     (typeof value === 'string'
@@ -218,10 +279,19 @@ export function literal(value: unknown, type?: TypeName): PyDict {
             : value instanceof Date
               ? 'timestamp'
               : 'json');
-  const val = value instanceof Date ? value.toISOString() : typeof value === 'bigint' ? Number(value) : value;
+  // a bigint travels as the exact integer
+  const val = value instanceof Date ? value.toISOString() : value;
   return { _classname: 'Literal', val, col_type: { _classname: TYPE_CLASSES[inferred], nullable: false } };
 }
 
 function invalid(what: string): never {
   throw new PixeltableError('UNSUPPORTED_OPERATION', `${what} is not supported in queries yet`);
+}
+
+export function base64(bytes: Uint8Array): string {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(text);
 }

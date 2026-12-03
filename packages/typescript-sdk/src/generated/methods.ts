@@ -8,6 +8,7 @@
 import * as $ from '../exprbase.ts';
 import type * as $k from '../expr.ts';
 import type { MediaRef } from '../media.ts';
+import type { NDArray } from '../ndarray.ts';
 
 export abstract class StringMethods<N extends boolean> extends $.Expr<string, N> {
   /** Return string with its first character capitalized and the rest lowercased. */
@@ -1171,11 +1172,14 @@ export abstract class JsonMethods<T, N extends boolean> extends $.Expr<T, N> {
   }
 }
 
-export abstract class ArrayMethods<N extends boolean> extends $.Expr<unknown, N> {
+export abstract class ArrayMethods<N extends boolean> extends $.Expr<NDArray, N> {
   /** Convert an array to a nested Python list. */
   toList(): $k.JsonExpr<unknown, N> {
     return $.method(this, 'json', 'pixeltable.functions.array.to_list');
   }
+}
+
+export abstract class BinaryMethods<N extends boolean> extends $.Expr<Uint8Array, N> {
 }
 
 export abstract class ImageMethods<N extends boolean> extends $.Expr<MediaRef, N> {

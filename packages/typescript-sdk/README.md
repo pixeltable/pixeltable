@@ -142,12 +142,62 @@ whose `fetch()` reads the bytes: from the daemon for a local proxy, through a UR
 hosted database's home bucket, or from the original URL. Media computed in a query, such as `f.poster.rotate(90)`,
 arrives with the row.
 
-`similarity({ string })` on a column with an embedding index scores each row against a string, for `orderBy()`:
+`similarity()` on a column with an embedding index scores each row against a string, an image (bytes or a local file)
+or a vector, for `orderBy()`:
 
 ```ts
 const like = f.title.similarity({ string: 'brazilian' });
 await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).limit(5).collect();
+const looksLike = f.poster.similarity({ image: 'posters/brazil.jpg' });
 ```
+
+### Writes
+
+The other writes of Python's Table take the same arguments, under camelCase names:
+
+```ts
+await f.insert(rows, { onError: 'ignore', ifExists: 'ignore', returnRows: true });
+await f.update({ budget: f.budget.mul(1.1), label: 'x' }, f.year.lt(2000)); // values, or expressions over the row
+await t.batchUpdate([{ id: 3, score: 30 }], { ifNotExists: 'insert' }); // by primary key
+await f.recomputeColumns([f.thumbnail], { where: f.year.gt(2000), errorsOnly: true });
+const computed = await f.compute([{ title: 'Heat', year: 1995 }], { outputs: ['label'] }); // nothing stored
+```
+
+Each returns an `UpdateStatus`: the rows inserted, updated, deleted and skipped, the rows it reached in views, the
+cells that failed, and the rows themselves with `returnRows`. With `onError: 'ignore'`, a row from `compute()` holds
+the errors of its failed cells under `row[pxt.cellErrors]`.
+
+### Queries
+
+Besides `where`, `select`, `groupBy`, `orderBy`, `limit`, `collect` and `count`, a query has `offset(n)`,
+`distinct()`, `sample({ n | nPerStratum | fraction, seed?, stratifyBy? })`, and `head(n)` and `tail(n)`, which return
+rows in insertion order as Python's do. `cursor({ batchSize })` reads a large result a page at a time:
+
+```ts
+for await (const film of f.cursor({ batchSize: 500 })) { ... }
+```
+
+The protocol has no streaming cursor, nor does the Python client over it, so each page is a query of its own, ordered
+by `orderBy()` and then by insertion; a write between two pages can shift the rows of the next. A grouped, sampled or
+limited query is one page.
+
+### Values
+
+| Column | Factory | A row holds | An insert also takes |
+|---|---|---|---|
+| String, Float, Bool | `pxt.string()`, `float()`, `bool()` | `string`, `number`, `boolean` | |
+| Int | `pxt.int()` | `number`, or a `bigint` past 2^53 | `bigint` |
+| Timestamp, Date, UUID | `pxt.timestamp()`, `date()`, `uuid()` | `Date`, `'YYYY-MM-DD'`, a UUID string | |
+| Json | `pxt.json()`, `pxt.json<T>()`, `pxt.json(schema)` | its value | |
+| Array | `pxt.array('float32', [null, 512])` | `pxt.NDArray` | a typed array, or nested arrays |
+| Binary | `pxt.binary()` | `Uint8Array` | |
+| Image, Video, Audio, Document | `pxt.image({ size, mode })`, `video()`, ... | `pxt.MediaRef` | a URL, a file, bytes |
+
+`pxt.json({ title: pxt.string(), tags: [pxt.string()] })` gives a column the schema that Pixeltable checks each value
+against, `pxt.Json[{'title': pxt.String, 'tags': [pxt.String]}]` in Python, and types its values by it. An array
+travels as numpy writes it, an `.npy` file; `pxt.ndarray(values, dtype?)` makes one, and an `NDArray` has its
+`dtype`, `shape`, its elements in a typed array, and `toList()`. Integers travel exactly, as JSON numbers: a row
+holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 ## Requirements
 
@@ -169,7 +219,7 @@ python ../../tool/generate_ts_functions.py   # regenerate the function wrappers
 
 ## Not in the prototype
 
-Array and binary columns; similarity searches by image or vector; out-of-band uploads of large media;
-`json.listIterator()`, whose output columns depend on its arguments; the named arguments of `string.format()`;
-`update()`; cursors; and connection reuse. The client speaks /rpc protocol version 11 and must match the daemon's
-exactly.
+A streaming cursor, which needs a protocol change; similarity searches by audio, video or document, whose Python
+form keeps a local file path; out-of-band uploads of large media; `json.listIterator()`, whose output columns depend
+on its arguments; the named arguments of `string.format()`; and connection reuse. The client speaks /rpc protocol
+version 11 and must match the daemon's exactly.

@@ -10,6 +10,9 @@ declare const console: {
   table(data: unknown): void;
 };
 
+declare function btoa(data: string): string;
+declare function atob(data: string): string;
+
 declare class TextEncoder {
   encode(input: string): Uint8Array;
 }
@@ -108,4 +111,10 @@ declare module 'node:assert/strict' {
     rejects(promise: Promise<unknown>, expected?: RegExp): Promise<void>;
   };
   export default assert;
+}
+
+// JSON.rawJSON() and the source text a reviver gets, which Node.js has from version 21
+interface JSON {
+  rawJSON(text: string): unknown;
+  parse(text: string, reviver: (this: unknown, key: string, value: unknown, context?: { source?: string }) => unknown): unknown;
 }

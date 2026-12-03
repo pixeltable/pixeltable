@@ -7,6 +7,7 @@ with the same definitions would produce, and the CLI handles it like one.
 
 from __future__ import annotations
 
+import base64
 import datetime
 import functools
 import json
@@ -17,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, cast
 
+import numpy as np
 from typing_extensions import TypeForm
 
 import pixeltable as pxt
@@ -50,10 +52,16 @@ _TYPE_FORMS: dict[str, TypeForm] = {
     'uuid': pxt.UUID,
     'binary': pxt.Binary,
     'json': pxt.Json,
+    'array': pxt.Array,
     'image': pxt.Image,
     'video': pxt.Video,
     'audio': pxt.Audio,
     'document': pxt.Document,
+}
+
+# the dtypes of ts.ARRAY_SUPPORTED_NUMPY_DTYPES, by the names the SDK gives them
+_ARRAY_DTYPES: dict[str, type] = {
+    'str' if dtype is np.str_ else np.dtype(dtype).name: dtype for dtype in ts.ARRAY_SUPPORTED_NUMPY_DTYPES
 }
 
 _BINARY_OPS: dict[str, Callable[[Any, Any], Any]] = {
@@ -313,8 +321,35 @@ def type_form(type_spec: Any) -> TypeForm:
     if not isinstance(type_spec, dict) or type_spec.get('type') not in _TYPE_FORMS:
         raise _invalid(f'unsupported column type {type_spec!r}')
     form = _TYPE_FORMS[type_spec['type']]
+    try:
+        if type_spec['type'] == 'array' and type_spec.get('dtype') is not None:
+            if type_spec['dtype'] not in _ARRAY_DTYPES:
+                raise _invalid(f'unsupported array dtype {type_spec["dtype"]!r}')
+            dtype = _ARRAY_DTYPES[type_spec['dtype']]
+            shape = type_spec.get('shape')
+            form = pxt.Array[dtype] if shape is None else pxt.Array[tuple(shape), dtype]
+        elif type_spec['type'] == 'image' and (type_spec.get('size') is not None or type_spec.get('mode') is not None):
+            params = [p for p in (_tuple(type_spec.get('size')), type_spec.get('mode')) if p is not None]
+            form = pxt.Image[tuple(params)] if len(params) > 1 else pxt.Image[params[0]]
+        elif type_spec['type'] == 'json' and type_spec.get('schema') is not None:
+            form = pxt.Json[_json_schema(type_spec['schema'])]
+    except (TypeError, ValueError) as e:
+        raise _invalid(f'unsupported column type {type_spec!r}: {e}') from e
     # a union of type forms is one too; mypy types the expression as UnionType
     return cast(TypeForm, form | None) if type_spec.get('nullable', False) else form
+
+
+def _tuple(value: Any) -> tuple | None:
+    return None if value is None else tuple(value)
+
+
+def _json_schema(spec: Any) -> Any:
+    """The `pxt.Json[...]` argument for a schema: a dict of schemas, a one-item list, or a type form."""
+    if isinstance(spec, dict) and 'fields' in spec:
+        return {key: _json_schema(value) for key, value in spec['fields'].items()}
+    if isinstance(spec, dict) and 'items' in spec:
+        return [_json_schema(spec['items'])]
+    return type_form(spec)
 
 
 def column_type(type_spec: Any) -> ts.ColumnType:
@@ -394,6 +429,8 @@ def _literal(node: dict) -> exprs.Expr:
             value = uuid.UUID(v)
         elif tag == 'int':
             value = int(v)
+        elif tag == 'bytes':
+            value = base64.b64decode(v)
         else:
             raise _invalid(f'unknown value tag {tag!r}')
     type_spec = node.get('type')

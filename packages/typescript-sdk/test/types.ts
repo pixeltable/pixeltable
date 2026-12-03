@@ -143,6 +143,46 @@ const longest = pxt.max(calls.s);
 assertType<Equals<typeof total, pxt.IntExpr<true>>>();
 assertType<Equals<typeof longest, pxt.StringExpr<true>>>();
 
+// arrays, bytes, images of a size, and Json with a schema
+const TypesModel = pxt.modelBase();
+
+export class Typed extends TypesModel('typed') {
+  id = pxt.int().primaryKey();
+  emb = pxt.array('float32', [3]).orNull();
+  blob = pxt.binary();
+  thumb = pxt.image({ size: [32, 32], mode: 'RGB' }).orNull();
+  tags = pxt.json({ name: pxt.string(), labels: [pxt.string()], score: pxt.float().orNull() });
+}
+
+assertType<Equals<pxt.Row<Typed>['emb'], pxt.NDArray | null>>();
+assertType<Equals<pxt.Row<Typed>['blob'], Uint8Array>>();
+assertType<Equals<pxt.Row<Typed>['tags'], { name: string; labels: string[]; score: number | null }>>();
+const typedRow: pxt.Insert<Typed> = {
+  id: 2n ** 60n,
+  emb: [1, 2, 3],
+  blob: new Uint8Array(1),
+  tags: { name: 'a', labels: [], score: null },
+};
+// @ts-expect-error: a Json field has the type its schema gives it
+const badTags: pxt.Insert<Typed> = { id: 1, blob: new Uint8Array(1), tags: { name: 1, labels: [], score: null } };
+
+// writes and queries on a bound model's table are typed by its class
+async function writes(): Promise<void> {
+  const t = Films.table();
+  await t.update({ budget: t.budget.mul(1.1) }, t.year.lt(2000));
+  // @ts-expect-error: a typo in a column name
+  await t.update({ budgte: 1 });
+  const labels = await t.compute([{ title: 'Heat', year: 1995 }], { outputs: ['label'] });
+  assertType<Equals<typeof labels, pxt.Computed<{ label: string }>[]>>();
+  // @ts-expect-error: compute() outputs are columns of the table
+  await t.compute([{ title: 'Heat', year: 1995 }], { outputs: ['lable'] });
+  const first = await t.head(2);
+  assertType<Equals<typeof first, Film[]>>();
+  for await (const row of t.sample({ n: 2 }).cursor()) {
+    assertType<Equals<typeof row, Film>>();
+  }
+}
+
 // a view's rows hold its base's columns, its iterator's outputs and its own; none of them is inserted
 assertType<Equals<pxt.Row<RecentFilms>['roi_pct'], number | null>>();
 assertType<Equals<pxt.Row<RecentFilms>['title'], string>>();
@@ -183,4 +223,4 @@ async function byPath(): Promise<void> {
   const n: number = await t.count();
 }
 
-export { newFilm, withBudget, missingYear, computed, budget, withPoster, withBytes, badPoster, boundModel, byPath, total, longest };
+export { newFilm, withBudget, missingYear, computed, budget, withPoster, withBytes, badPoster, boundModel, byPath, total, longest, typedRow, badTags, writes };

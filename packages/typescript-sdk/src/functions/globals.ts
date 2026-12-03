@@ -7,7 +7,7 @@ import type * as $k from '../expr.ts';
 
 /** Aggregate function that counts the number of non-null values in a column or grouping. */
 export function count(
-  val: $.Arg<'string' | 'bool' | 'int' | 'float' | 'timestamp' | 'json' | 'array' | 'image' | 'video' | 'audio' | 'document' | 'date' | 'uuid'> | null,
+  val: $.Arg<'string' | 'bool' | 'int' | 'float' | 'timestamp' | 'json' | 'array' | 'image' | 'video' | 'audio' | 'document' | 'date' | 'uuid' | 'binary'> | null,
 ): $k.IntExpr<false> {
   return $.call('int', 'pixeltable.functions.globals.count', [val], {}, true);
 }

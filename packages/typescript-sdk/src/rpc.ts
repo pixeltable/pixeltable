@@ -5,6 +5,7 @@
 
 import { PixeltableError } from './errors.ts';
 import { MediaRef, type MediaSource } from './media.ts';
+import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
 import type { Transport } from './transport.ts';
 
 /** pixeltable/service/proxy_protocol.py PROTOCOL_VERSION; the daemon refuses any other. */
@@ -34,7 +35,7 @@ export async function call(
   parts: readonly Uint8Array[] = [],
 ): Promise<RpcResponse> {
   const head = new TextEncoder().encode(
-    JSON.stringify({ protocol_version: PROTOCOL_VERSION, catalog_frozen: false, ...request }),
+    JSON.stringify({ protocol_version: PROTOCOL_VERSION, catalog_frozen: false, ...request }, exactBigInt),
   );
   const response = decodeBody(await transport.post('/rpc', encodeBody(head, parts)));
   const error = response.error;
@@ -80,29 +81,50 @@ function decodeBody(body: Uint8Array): RpcResponse {
     offset += 4 + n;
     return bytes;
   };
-  const head = JSON.parse(new TextDecoder().decode(take())) as Omit<RpcResponse, 'parts'>;
+  const head = JSON.parse(new TextDecoder().decode(take()), bigIntReviver) as Omit<RpcResponse, 'parts'>;
   const nParts = view.getUint32(offset);
   offset += 4;
   const parts = Array.from({ length: nParts }, take);
   return { ...head, parts };
 }
 
-/** A value as the protocol carries it: plain JSON, with tags for what JSON cannot represent. */
-export function encodeValue(value: unknown): unknown {
+/** A JSON.stringify() replacer that writes a bigint as the exact integer, which JSON numbers allow. */
+export function exactBigInt(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' ? JSON.rawJSON(value.toString()) : value;
+}
+
+/** A JSON.parse() reviver that reads an integer past 2^53 as a bigint, rather than as a rounded number. */
+function bigIntReviver(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(context?.source ?? '')) {
+    return BigInt(context!.source!);
+  }
+  return value;
+}
+
+/**
+ * A value as the protocol carries it: plain JSON, with tags for what JSON cannot represent. Bytes and arrays become
+ * binary parts, appended to parts; a Uint8Array is bytes, and any other typed array a one-dimensional array.
+ */
+export function encodeValue(value: unknown, parts: Uint8Array[] = []): unknown {
   if (value instanceof Date) {
     return { $pxt: 'datetime', v: value.toISOString() };
   }
   if (typeof value === 'number' && !Number.isFinite(value)) {
     return { $pxt: 'float', v: Number.isNaN(value) ? 'nan' : value > 0 ? 'inf' : '-inf' };
   }
-  if (typeof value === 'bigint') {
-    return Number(value);
+  if (value instanceof Uint8Array) {
+    parts.push(value);
+    return { $pxt: 'bytes', v: parts.length - 1 };
+  }
+  if (value instanceof NDArray || isTypedArray(value)) {
+    parts.push((value instanceof NDArray ? value : ndarray(value)).toNpy());
+    return { $pxt: 'ndarray', v: parts.length - 1 };
   }
   if (Array.isArray(value)) {
-    return value.map(encodeValue);
+    return value.map((v) => encodeValue(v, parts));
   }
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encodeValue(v)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encodeValue(v, parts)]));
   }
   return value;
 }
@@ -156,6 +178,8 @@ export function decodeValue(value: unknown, ctx: DecodeContext = { parts: [] }):
     case 'bytes':
     case 'file':
       return part();
+    case 'ndarray':
+      return NDArray.fromNpy(part());
     default:
       return tagged;
   }

@@ -15,6 +15,7 @@ import { PixeltableError } from './errors.ts';
 import { ColumnDef, Expr, type AnyExpr, type BoolExpr, type ExprKinds, type IteratorCall, type Node, type ValueOf } from './expr.ts';
 import type { IndexDef } from './indexes.ts';
 import type { MediaInput, MediaRef } from './media.ts';
+import type { NDArray } from './ndarray.ts';
 import { Table, TableHandle, withColumns } from './table.ts';
 
 const MODEL_INFO: unique symbol = Symbol.for('pixeltable.model');
@@ -272,9 +273,20 @@ type NullableKeys<M> = { [K in keyof M]: M[K] extends Expr<unknown, true> ? K : 
 /** A row of model M: every column, with null where the column is nullable. */
 export type Row<M> = { [K in ExprKeys<M>]: ValueOf<M[K]> };
 
-/** The value an insert gives a column: what a row holds, except that media is given as a MediaInput. */
+/**
+ * The value an insert gives a column: what a row holds, except that media is given as a MediaInput, an array as an
+ * NDArray, a typed array or nested arrays, and an Int as a number or, past 2^53, a bigint.
+ */
 type InsertValue<E> = E extends Expr<infer T, infer N>
-  ? (T extends MediaRef ? MediaInput : T) | (true extends N ? null : never)
+  ?
+      | (T extends MediaRef
+          ? MediaInput
+          : T extends NDArray
+            ? NDArray | Float32Array | Float64Array | Int32Array | BigInt64Array | readonly unknown[]
+            : E extends { readonly __kind: 'int' }
+              ? number | bigint
+              : T)
+      | (true extends N ? null : never)
   : never;
 
 /** A row to insert into model M: its base columns, nullable ones optional. */

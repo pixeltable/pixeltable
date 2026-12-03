@@ -1,5 +1,7 @@
 export {
+  array,
   audio,
+  binary,
   bool,
   column,
   document,
@@ -12,7 +14,9 @@ export {
   timestamp,
   uuid,
   video,
+  ArrayColumn,
   AudioColumn,
+  BinaryColumn,
   BoolColumn,
   DateColumn,
   DocumentColumn,
@@ -25,11 +29,14 @@ export {
   UuidColumn,
   VideoColumn,
   type BaseColumn,
+  type JsonSchema,
+  type JsonSchemaValue,
 } from './columns.ts';
 export {
   lit,
   ArrayExpr,
   AudioExpr,
+  BinaryExpr,
   BoolExpr,
   DateExpr,
   DocumentExpr,
@@ -52,6 +59,7 @@ export {
   type ValueOf,
 } from './expr.ts';
 export { PixeltableError } from './errors.ts';
+export { ndarray, NDArray, type DType } from './ndarray.ts';
 export { file, MediaRef, type MediaFile, type MediaInput } from './media.ts';
 export { fn, type PxtFunction } from './functions/call.ts';
 export { btreeIndex, embeddingIndex, type EmbeddingIndexOptions, type IndexDef } from './indexes.ts';
@@ -68,4 +76,18 @@ export {
   type ModelTable,
   type Row,
 } from './model.ts';
-export { getTable, Query, Table, type Column, type Columns, type UpdateStatus } from './table.ts';
+export {
+  cellErrors,
+  getTable,
+  Query,
+  Table,
+  type BatchUpdateOptions,
+  type CellError,
+  type Column,
+  type Columns,
+  type Computed,
+  type InsertOptions,
+  type SampleOptions,
+  type UpdateStatus,
+  type UpdateValues,
+} from './table.ts';

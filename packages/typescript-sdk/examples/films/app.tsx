@@ -3,8 +3,9 @@ import { image, string } from '@pixeltable/sdk/functions';
 
 export const TableModel = pxt.modelBase();
 
-// a project UDF, in udfs.py
-const titleEmbedding = pxt.fn('udfs.title_embedding');
+// project UDFs, in udfs.py
+export const titleEmbedding = pxt.fn('udfs.title_embedding');
+const posterEmbedding = pxt.fn('udfs.poster_embedding');
 
 export class Films extends TableModel('films', { comment: 'Films and their box office, defined in TypeScript' }) {
   title = pxt.string();
@@ -26,7 +27,11 @@ export class Films extends TableModel('films', { comment: 'Films and their box o
   thumbnail = this.poster.resize([64, 64]);
 
   indexes() {
-    return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.title, { embedding: titleEmbedding })];
+    return [
+      pxt.btreeIndex(this.year),
+      pxt.embeddingIndex(this.title, { embedding: titleEmbedding }),
+      pxt.embeddingIndex(this.poster, { embedding: posterEmbedding }),
+    ];
   }
 }
 

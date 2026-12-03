@@ -50,6 +50,7 @@ _TYPE_NAMES: dict[ts.ColumnType.Type, str] = {
     _T.UUID: 'uuid',
     _T.JSON: 'json',
     _T.ARRAY: 'array',
+    _T.BINARY: 'binary',
     _T.IMAGE: 'image',
     _T.VIDEO: 'video',
     _T.AUDIO: 'audio',
@@ -66,7 +67,8 @@ _CLASSES: dict[str, tuple[str, str]] = {
     'date': ('Date', 'string'),
     'uuid': ('Uuid', 'string'),
     'json': ('Json', 'T'),
-    'array': ('Array', 'unknown'),
+    'array': ('Array', 'NDArray'),
+    'binary': ('Binary', 'Uint8Array'),
     'image': ('Image', 'MediaRef'),
     'video': ('Video', 'MediaRef'),
     'audio': ('Audio', 'MediaRef'),
@@ -624,6 +626,7 @@ def methods_module() -> str:
     w.add("import * as $ from '../exprbase.ts';")
     w.add("import type * as $k from '../expr.ts';")
     w.add("import type { MediaRef } from '../media.ts';")
+    w.add("import type { NDArray } from '../ndarray.ts';")
     # name -> {result type names}, for UntypedMethods; None for a property
     untyped: dict[str, set[str] | None] = {}
     for col_type, type_name in _TYPE_NAMES.items():

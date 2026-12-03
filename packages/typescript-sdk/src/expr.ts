@@ -7,6 +7,7 @@
 import {
   AudioMethods,
   ArrayMethods,
+  BinaryMethods,
   BoolMethods,
   DateMethods,
   DocumentMethods,
@@ -198,9 +199,14 @@ export class JsonExpr<T, N extends boolean> extends JsonMethods<T, N> {
   }
 }
 
-/** An array; a row holds it in the form the daemon sends. */
+/** An array; a row holds it as an NDArray. */
 export class ArrayExpr<N extends boolean> extends ArrayMethods<N> {
   declare readonly __kind: 'array';
+}
+
+/** Bytes; a row holds them as a Uint8Array. */
+export class BinaryExpr<N extends boolean> extends BinaryMethods<N> {
+  declare readonly __kind: 'binary';
 }
 
 /** An image; a row holds it as a MediaRef. */
@@ -268,6 +274,7 @@ export interface ExprKinds<N extends boolean> {
   uuid: UuidExpr<N>;
   json: JsonExpr<unknown, N>;
   array: ArrayExpr<N>;
+  binary: BinaryExpr<N>;
   image: ImageExpr<N>;
   video: VideoExpr<N>;
   audio: AudioExpr<N>;
@@ -284,6 +291,7 @@ registerExprClasses({
   uuid: UuidExpr,
   json: JsonExpr,
   array: ArrayExpr,
+  binary: BinaryExpr,
   image: ImageExpr,
   video: VideoExpr,
   audio: AudioExpr,

@@ -9,6 +9,8 @@
  */
 
 import type { BoolExpr, ExprKinds } from './expr.ts';
+import type { MediaFile } from './media.ts';
+import type { DType, NDArray } from './ndarray.ts';
 
 export type TypeName =
   | 'string'
@@ -20,6 +22,7 @@ export type TypeName =
   | 'uuid'
   | 'json'
   | 'array'
+  | 'binary'
   | 'image'
   | 'video'
   | 'audio'
@@ -28,7 +31,21 @@ export type TypeName =
 export interface TypeSpec {
   readonly type: TypeName;
   readonly nullable: boolean;
+  /** An array's element type and shape; null in the shape is a dimension of any size. */
+  readonly dtype?: DType;
+  readonly shape?: readonly (number | null)[];
+  /** An image's width and height, and its PIL mode, such as `'RGB'`. */
+  readonly size?: readonly [number | null, number | null];
+  readonly mode?: string;
+  /** A Json value's schema. */
+  readonly schema?: JsonSchemaSpec;
 }
+
+/** A Json schema as the CLI reads it: an object of schemas, a list of one, or a column type. */
+export type JsonSchemaSpec =
+  | { readonly fields: Readonly<Record<string, JsonSchemaSpec>> }
+  | { readonly items: JsonSchemaSpec }
+  | TypeSpec;
 
 export interface ColumnOptions {
   readonly primaryKey?: boolean;
@@ -122,12 +139,18 @@ export type Node =
 
 export type AnyExpr = Expr<unknown, boolean>;
 
-/** What a similarity search compares a column's values with, through the column's embedding index. */
-export interface SimilarityQuery {
-  readonly string: string;
+/**
+ * What a similarity search compares a column's values with, through the column's embedding index: a string, an
+ * image (its bytes, a MediaFile, or a local path), or a vector of the index's dimension.
+ */
+export type SimilarityQuery = (
+  | { readonly string: string }
+  | { readonly image: Uint8Array | MediaFile | string }
+  | { readonly vector: NDArray | Float32Array | Float64Array | readonly number[] }
+) & {
   /** The embedding index to use; needed when the column has more than one. */
   readonly idx?: string;
-}
+};
 
 /** An expression of value type T, or a plain value that becomes a literal. */
 export type Operand<T> = Expr<T, boolean> | T;
@@ -153,14 +176,15 @@ export type JsonLiteral =
 /** The plain values that a parameter of each column type takes as a literal. */
 interface Literals {
   string: string;
-  int: number;
+  int: number | bigint;
   float: number;
   bool: boolean;
   timestamp: Date;
   date: string;
   uuid: string;
   json: JsonLiteral;
-  array: never;
+  array: NDArray;
+  binary: Uint8Array;
   image: never;
   video: never;
   audio: never;
@@ -178,6 +202,7 @@ interface Accepts {
   uuid: 'uuid';
   json: 'json' | 'string' | 'int' | 'float' | 'bool';
   array: 'array';
+  binary: 'binary';
   image: 'image';
   video: 'video';
   audio: 'audio';
@@ -211,27 +236,27 @@ export abstract class Expr<T, N extends boolean> {
   }
 
   eq(other: Operand<T> | null): BoolExpr<false> {
-    return newExpr('bool', op('eq', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('eq', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   ne(other: Operand<T> | null): BoolExpr<false> {
-    return newExpr('bool', op('ne', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('ne', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   lt(other: Operand<T>): BoolExpr<false> {
-    return newExpr('bool', op('lt', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('lt', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   lte(other: Operand<T>): BoolExpr<false> {
-    return newExpr('bool', op('lte', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('lte', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   gt(other: Operand<T>): BoolExpr<false> {
-    return newExpr('bool', op('gt', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('gt', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   gte(other: Operand<T>): BoolExpr<false> {
-    return newExpr('bool', op('gte', this, other)) as BoolExpr<false>;
+    return newExpr('bool', op('gte', this, typedOperand(this, other))) as BoolExpr<false>;
   }
 
   isNull(): BoolExpr<false> {
@@ -337,6 +362,12 @@ export function kwargs(
     out[name] = value;
   }
   return out;
+}
+
+/** A string compared with a date or UUID expression, as a literal of its type, which Python would read as a String. */
+function typedOperand(self: AnyExpr, other: unknown): unknown {
+  const type = typeOf(self);
+  return type === 'date' || type === 'uuid' ? typed(other, type) : other;
 }
 
 /** A string as a literal of a date or UUID parameter, which Python would otherwise read as a String. */

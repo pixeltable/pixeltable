@@ -8,7 +8,8 @@ import { Expr, type AnyExpr, type ColumnOptions, type TypeSpec } from './expr.ts
 import type { PxtFunction } from './functions/call.ts';
 import type { IndexDef } from './indexes.ts';
 import { layout, type DefinedModel, type Layout } from './model.ts';
-import { holdsExpr, isPlainObject } from './pyexpr.ts';
+import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
+import { base64, holdsExpr, isPlainObject } from './pyexpr.ts';
 
 export const EXPORT_VERSION = 1;
 
@@ -179,6 +180,13 @@ export function encodeValue(value: unknown, ctx: Context): unknown {
   }
   if (value instanceof Date) {
     return { lit: literalValue(value), type: 'timestamp' };
+  }
+  if (value instanceof Uint8Array) {
+    return { lit: { $pxt: 'bytes', v: base64(value) }, type: 'binary' };
+  }
+  if (value instanceof NDArray || isTypedArray(value)) {
+    const arr = value instanceof NDArray ? value : ndarray(value);
+    return { lit: arr.toList(), type: { type: 'array', nullable: false, dtype: arr.dtype, shape: arr.shape } };
   }
   if (Array.isArray(value)) {
     return value.map((v) => encodeValue(v, ctx));

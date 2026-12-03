@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as pxt from '@pixeltable/sdk';
 
-import { Films, PosterTiles, RecentFilms, TableModel } from './app.tsx';
+import { Films, PosterTiles, RecentFilms, TableModel, titleEmbedding } from './app.tsx';
 
 const target = process.argv[2] ?? 'pxt://local:tsdemo';
 
@@ -75,6 +75,32 @@ console.log(
   'titles like "brazilian":',
   await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).limit(2).collect(),
 );
+
+// similarity by a vector, here the embedding of the same string, which arrives as an NDArray; and by an image
+const [{ query }] = (await f.select({ query: titleEmbedding('brazilian') }).limit(1).collect()) as [{ query: pxt.NDArray }];
+const byVector = f.title.similarity({ vector: query });
+console.log(
+  `by a ${query.dtype} vector of ${query.size}:`,
+  await f.select({ title: f.title, score: byVector }).orderBy(byVector, { asc: false }).limit(1).collect(),
+);
+const byImage = f.poster.similarity({ image: fileURLToPath(new URL('ILSVRC2012_val_00000557.JPEG', images)) });
+console.log(
+  "posters like Brazil's:",
+  await f.where(f.poster.isNotNull()).select({ title: f.title, score: byImage }).orderBy(byImage, { asc: false }).limit(2).collect(),
+);
+
+// update by an expression; the filtered view follows
+const raised = await f.update({ revenue: f.revenue.mul(2) }, f.title.eq('Cube'), { returnRows: true });
+console.log('update:', raised.updatedRows, 'row; margin now', raised.rows?.[0]?.margin, `; ${raised.cascadedRows} view rows`);
+
+// the first and last rows in insertion order, a sample, and every row through a cursor
+console.log('head:', (await f.head(2)).map((r) => r.title), 'tail:', (await f.tail(1)).map((r) => r.title));
+console.log('sample:', (await f.sample({ n: 2, seed: 1 }).select({ title: f.title }).collect()).length, 'rows');
+let paged = 0;
+for await (const _ of f.cursor({ batchSize: 2 })) {
+  paged++;
+}
+console.log(`cursor: ${paged} rows in pages of 2`);
 
 // views: rows of a filtered view, and of an iterator view with one row per poster tile
 const rf = RecentFilms.table();

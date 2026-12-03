@@ -4,7 +4,9 @@
  */
 
 import {
+  ArrayExpr,
   AudioExpr,
+  BinaryExpr,
   BoolExpr,
   DocumentExpr,
   ImageExpr,
@@ -19,9 +21,13 @@ import {
   UuidExpr,
   type AnyExpr,
   type ColumnOptions,
+  type JsonSchemaSpec,
   type Node,
   type TypeName,
+  type TypeSpec,
+  type ValueOf,
 } from './expr.ts';
+import type { DType } from './ndarray.ts';
 
 /** Marks the expressions that define a base column, as opposed to a computed one. */
 export interface BaseColumn {
@@ -39,7 +45,7 @@ export function columnDef(expr: AnyExpr): ColumnDef {
   return expr.node.def;
 }
 
-function rebuilt<C extends AnyExpr>(col: C, type: { nullable?: boolean }, options: ColumnOptions = {}): C {
+function rebuilt<C extends AnyExpr>(col: C, type: Partial<TypeSpec>, options: ColumnOptions = {}): C {
   const ctor = col.constructor as new (node: Node) => C;
   return new ctor(colNode(columnDef(col).with(type, options)));
 }
@@ -168,6 +174,30 @@ export class JsonColumn<T = unknown, N extends boolean = false> extends JsonExpr
   }
 }
 
+export class ArrayColumn<N extends boolean = false> extends ArrayExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): ArrayColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as ArrayColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+}
+
+export class BinaryColumn<N extends boolean = false> extends BinaryExpr<N> implements BaseColumn {
+  declare readonly __column: true;
+
+  orNull(): BinaryColumn<true> {
+    return rebuilt(this, { nullable: true }) as unknown as BinaryColumn<true>;
+  }
+
+  comment(text: string): this {
+    return rebuilt(this, {}, { comment: text });
+  }
+}
+
 export class ImageColumn<N extends boolean = false> extends ImageExpr<N> implements BaseColumn {
   declare readonly __column: true;
 
@@ -268,12 +298,64 @@ export function uuid(): UuidColumn {
   return base<UuidColumn<false>>(UuidColumn, 'uuid');
 }
 
-export function json<T = unknown>(): JsonColumn<T> {
-  return base<JsonColumn<T, false>>(JsonColumn, 'json');
+/** A Json schema: a column type such as `pxt.int().orNull()`, an object of schemas, or a list of one, `[pxt.string()]`. */
+export type JsonSchema = AnyExpr | readonly [JsonSchema] | { readonly [key: string]: JsonSchema };
+
+/** The value a Json schema describes. */
+export type JsonSchemaValue<S> = S extends AnyExpr
+  ? ValueOf<S>
+  : S extends readonly [infer E]
+    ? JsonSchemaValue<E>[]
+    : { -readonly [K in keyof S]: JsonSchemaValue<S[K]> };
+
+/**
+ * A Json column: untyped, typed only in TypeScript (`pxt.json<Credits>()`), or with a schema that Pixeltable checks
+ * each value against, as `pxt.Json[...]` does in Python: `pxt.json({ title: pxt.string(), tags: [pxt.string()] })`.
+ */
+export function json<T = unknown>(): JsonColumn<T>;
+export function json<const S extends { readonly [key: string]: JsonSchema } | readonly [JsonSchema]>(
+  schema: S,
+): JsonColumn<JsonSchemaValue<S>>;
+export function json(schema?: JsonSchema): JsonColumn<unknown> {
+  const col = base<JsonColumn<unknown, false>>(JsonColumn, 'json');
+  return schema === undefined ? col : rebuilt(col, { schema: schemaSpec(schema) });
 }
 
-export function image(): ImageColumn {
-  return base<ImageColumn<false>>(ImageColumn, 'image');
+function schemaSpec(schema: JsonSchema): JsonSchemaSpec {
+  if (Array.isArray(schema)) {
+    return { items: schemaSpec(schema[0] as JsonSchema) };
+  }
+  if (isColumnType(schema)) {
+    return columnDef(schema as AnyExpr).type;
+  }
+  return { fields: Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, schemaSpec(v as JsonSchema)])) };
+}
+
+function isColumnType(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'node' in value && (value as AnyExpr).node.kind === 'col';
+}
+
+/**
+ * An array column, with its element type and, optionally, its shape, where null is a dimension of any size:
+ * `pxt.array('float32', [null, 512])`, Python's `pxt.Array[(None, 512), np.float32]`.
+ */
+export function array(dtype: DType, shape?: readonly (number | null)[]): ArrayColumn {
+  const col = base<ArrayColumn<false>>(ArrayColumn, 'array');
+  return rebuilt(col, shape === undefined ? { dtype } : { dtype, shape: [...shape] });
+}
+
+export function binary(): BinaryColumn {
+  return base<BinaryColumn<false>>(BinaryColumn, 'binary');
+}
+
+/** An image column, optionally of one size, where null is a dimension of any size, and one PIL mode, such as `'RGB'`. */
+export function image(options: { size?: readonly [number | null, number | null]; mode?: string } = {}): ImageColumn {
+  const col = base<ImageColumn<false>>(ImageColumn, 'image');
+  const type: Partial<TypeSpec> = {
+    ...(options.size === undefined ? {} : { size: [options.size[0], options.size[1]] as const }),
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+  };
+  return Object.keys(type).length === 0 ? col : rebuilt(col, type);
 }
 
 export function video(): VideoColumn {

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import Any
 
+import numpy as np
 import PIL.Image
 import pytest
 
@@ -145,6 +146,56 @@ class TestTypescriptModels:
         ]
         assert json.loads(rows[0]['payload']) == {'title': 'Blade Runner', 'tags': ['a']}
         assert rows[0]['year_sqrt'] == pytest.approx(1982**0.5)
+
+    def test_column_types(self, db_root: DatabaseRoot) -> None:
+        """Arrays of a dtype and shape, binary values, images of a size and mode, and Json values with a schema."""
+        string = {'type': 'string', 'nullable': False}
+        columns = [
+            ['emb', {'type': {'type': 'array', 'nullable': True, 'dtype': 'float32', 'shape': [None, 3]}}],
+            ['words', {'type': {'type': 'array', 'nullable': True, 'dtype': 'str'}}],
+            ['blob', {'type': {'type': 'binary', 'nullable': True}}],
+            ['thumb', {'type': {'type': 'image', 'nullable': True, 'size': [32, None], 'mode': 'RGB'}}],
+            [
+                'tags',
+                {
+                    'type': {
+                        'type': 'json',
+                        'nullable': False,
+                        'schema': {'fields': {'name': string, 'labels': {'items': string}}},
+                    }
+                },
+            ],
+        ]
+        root = db_root.make_catalog_path('')
+        typescript.models_from_export(_export(columns), module='app').update_all(root)
+
+        t = pxt.get_table(db_root.make_catalog_path('films'))
+        types = {name: md['type_'] for name, md in t.get_metadata()['columns'].items()}
+        assert types == {
+            'emb': 'Array[(None, 3), float32] | None',
+            'words': 'Array[str] | None',
+            'blob': 'Binary | None',
+            'thumb': "Image[(32, None), 'RGB'] | None",
+            'tags': "Json[{'name': String, 'labels': Json[(String, ...)]}]",
+        }
+        t.insert([{'emb': np.ones((2, 3), dtype=np.float32), 'blob': b'ab', 'tags': {'name': 'a', 'labels': ['x']}}])
+        assert t.select(t.blob).collect()[0]['blob'] == b'ab'
+
+    def test_literals(self, init_env: None) -> None:
+        """The literals that JSON cannot carry bare: bytes, arrays of a dtype, and integers past 2^53."""
+        unresolved = lambda _: None  # noqa: E731
+        blob = typescript.resolve({'lit': {'$pxt': 'bytes', 'v': 'YWI='}, 'type': 'binary'}, unresolved)
+        assert (blob.val, str(blob.col_type)) == (b'ab', 'Binary')
+        arr = typescript.resolve(
+            {
+                'lit': [[1, 2], [3, 4]],
+                'type': {'type': 'array', 'nullable': False, 'dtype': 'float32', 'shape': [2, 2]},
+            },
+            unresolved,
+        )
+        assert (arr.val.dtype, arr.val.tolist()) == (np.float32, [[1.0, 2.0], [3.0, 4.0]])
+        big = typescript.resolve({'lit': {'$pxt': 'int', 'v': str(2**60 + 1)}, 'type': 'int'}, unresolved)
+        assert big.val == 2**60 + 1
 
     def test_sdk_wrappers_are_current(self) -> None:
         """The SDK's generated wrappers match the function registry."""
@@ -302,6 +353,11 @@ class TestTypescriptModels:
             ({'call': 'os.system', 'args': ['true']}, 'INVALID_SCHEMA', r"'os.system' is not a Pixeltable function"),
             ({'call': 'pixeltable.functions.string.__builtins__'}, 'INVALID_SCHEMA', r'invalid function path'),
             ({'op': 'xor', 'args': [True, False]}, 'INVALID_SCHEMA', r"unknown operator 'xor'"),
+            (
+                {'lit': [1], 'type': {'type': 'array', 'nullable': False, 'dtype': 'complex64'}},
+                'INVALID_SCHEMA',
+                r"unsupported array dtype 'complex64'",
+            ),
             # the DSL's own error, prefixed with the schema file's model and column
             (
                 {'op': 'sub', 'args': [{'col': 'title'}, 1]},
