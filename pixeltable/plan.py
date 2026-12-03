@@ -702,30 +702,29 @@ class Planner:
     def _query_input_val(cls, e: exprs.Expr, col: Column, validate_media: bool) -> exprs.Expr:
         """Return e, or an InputValue of e if col needs the value converted or, with validate_media, validated."""
         col_type = col.col_type
-        # only the values of an input column went through create_literal() when they were inserted; other values, eg,
-        # UDF results, can violate their declared type
-        is_converted = (
-            isinstance(e, exprs.ColumnRef)
-            and not e.col.is_computed
-            and not e.col.is_iterator_col
-            and col_type.matches(e.col_type)
-            and (col_type.nullable or not e.col_type.nullable)
-        )
-        # media validation checks that a file is a valid image, video, etc., whatever the parameters of the type
-        is_validated = isinstance(e, exprs.ColumnRef) and (
-            e.col_type.type_enum == col_type.type_enum
-            and (
+        guaranteed_conforming = False
+        guaranteed_valid = False
+        if isinstance(e, exprs.ColumnRef):
+            # Only the values of regular user column are guaranteed to be of correct type. Other values
+            # (e.g. UDF results) can violate their declared type.
+            guaranteed_conforming = (
+                not e.col.is_computed
+                and not e.col.is_iterator_col
+                and col_type.matches(e.col_type)
+                and (col_type.nullable or not e.col_type.nullable)
+            )
+            # media validation checks that a file is a valid image, video, etc., whatever the parameters of the type
+            guaranteed_valid = e.col_type.type_enum == col_type.type_enum and (
                 e.perform_validation
                 or (not e.col.is_computed and e.col.media_validation == catalog.MediaValidation.ON_WRITE)
             )
-        )
-        validate = col_type.is_media_type() and validate_media and not is_validated
-        if is_converted and not validate:
+        needs_media_validation = col_type.is_media_type() and validate_media and not guaranteed_valid
+        if guaranteed_conforming and not needs_media_validation:
             return e
         if col_type.is_media_type() and e.col_type.is_string_type():
             # a string is a URL or path, as for astype(); as a media value, its file can be downloaded
             e = exprs.TypeCast(e, col_type.copy(nullable=True))
-        return exprs.InputValue(e, col, validate)
+        return exprs.InputValue(e, col, needs_media_validation)
 
     @classmethod
     def _build_update_columns(
