@@ -1,24 +1,35 @@
 name: label-external-prs
 
 on:
-  pull_request_target:
-    types: [opened]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
 
 jobs:
   label:
-    if: github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
+      issues: read
     steps:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission)
-          echo "$AUTHOR has '$permission' permission"
-          if [[ "$permission" != admin && "$permission" != write ]]; then
-            gh api "repos/$REPO/issues/$PR/labels" -f 'labels[]=external' > /dev/null
-          fi
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.user.type != "Bot" and all(.labels[]; .name != "external"))
+              | "\(.number) \(.user.login)"' |
+          while read -r pr author; do
+            permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
+            if [[ "$permission" == admin || "$permission" == write ]]; then
+              continue
+            fi
+            removed=$(gh api --paginate "repos/$REPO/issues/$pr/timeline?per_page=100" \
+              --jq '.[] | select(.event == "unlabeled" and .label.name == "external") | .event')
+            if [[ -n "$removed" ]]; then
+              echo "#$pr: someone removed the external label; leaving it off"
+              continue
+            fi
+            echo "#$pr: $author has '$permission' permission; adding the external label"
+            gh api "repos/$REPO/issues/$pr/labels" -f 'labels[]=external' > /dev/null
+          done
