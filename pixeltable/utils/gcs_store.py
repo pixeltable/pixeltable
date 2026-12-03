@@ -132,6 +132,25 @@ class GCSStore(ObjectStoreBase):
             self.handle_gcs_error(e, self.bucket_name, f'upload file {src_path}')
             raise
 
+    def copy_object(self, src: StorageObjectAddress, dest: FileDestination) -> str | None:
+        """Copies an object of this bucket inside the bucket. Thread safe."""
+        if src.prefix_free_uri != self.soa.prefix_free_uri:
+            return None
+        assert dest.remote_key is not None
+        try:
+            bucket = self.client().bucket(self.bucket_name)
+            src_blob = bucket.blob(src.key)
+            dest_blob = bucket.blob(dest.remote_key)
+            # GCS can split a rewrite into several calls: a call returns None or the token of the next call
+            token, _, _ = dest_blob.rewrite(src_blob)
+            while token is not None:
+                token, _, _ = dest_blob.rewrite(src_blob, token=token)
+            _logger.debug(f'Media Storage: copied {src.key} to {dest.url}')
+            return dest.url
+        except GoogleAPIError as e:
+            self.handle_gcs_error(e, self.bucket_name, f'copy object {src.key}')
+            raise
+
     def copy_object_to_local_file(self, src_path: str, dest_path: Path) -> None:
         """Copies an object to a local file. Thread safe"""
         try:
