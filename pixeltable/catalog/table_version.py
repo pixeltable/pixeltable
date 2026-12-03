@@ -129,16 +129,16 @@ def _topological_sort(graph: dict[int, set[int]]) -> list[int]:
 
 @dataclasses.dataclass(frozen=True)
 class ViewPropagationInput:
-    """The changes of a write operation to the rows of its target table, as input for the propagation to views."""
+    """The input for the row propagation to the views. Describes how a write operation changed its target table."""
 
     # columns that the operation assigned or recomputed in the target table
     modified_cols: list[Column]
-    # computed columns, in the target table and its views, that depend on modified_cols
+    # computed columns of the target table and its views that depend on modified_cols
     recomputed_cols: list[Column]
     # For data-versioned tables, this is the value of next_row_id before the insert. rowids are incrementing, thus,
     # among the rows created in the current version, rowids that are lower than this indicate an updated row, and
-    # the others are inserted rows.
-    # This is None for operational tables, or if the operation had no insert plan (e.g. recompute or update).
+    # the rest are inserted rows.
+    # This is None for operational tables, or if the operation had no insert plan.
     first_inserted_rowid: int | None
 
 
