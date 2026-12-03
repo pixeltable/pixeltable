@@ -1523,12 +1523,14 @@ class TableVersion:
             result = self._finish_write(result, prop_input, timestamp)
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
-    def _update_rows_in_place(self, plan: 'exec.ExecNode', set_cols: list[Column], return_rows: bool) -> UpdateStatus:
+    def _update_rows_in_place(self, update_plan: UpdatePlan, *, return_rows: bool) -> UpdateStatus:
         assert not self.is_data_versioned
         assert len(self.mutable_views) == 0, 'TODO: implement view propagation for operational tables [PXT-1101]'
         get_runtime().catalog.mark_modified_tv(self.handle)
-        plan.ctx.title = self.display_str()
-        cols_with_excs, row_counts, rows = self.store_tbl.update_rows(plan, set_cols, return_rows=return_rows)
+        update_plan.root.ctx.title = self.display_str()
+        cols_with_excs, row_counts, rows = self.store_tbl.update_rows(
+            update_plan.root, update_plan.set_cols, return_rows=return_rows
+        )
         return UpdateStatus(
             row_count_stats=row_counts, cols_with_excs=self._cols_with_excs_names(cols_with_excs), rows=rows
         )
@@ -1675,7 +1677,7 @@ class TableVersion:
         A data-versioned table replaces the rows at its current version. An operational table updates them in place.
         """
         if not self.is_data_versioned:
-            return self._update_rows_in_place(update_plan.root, update_plan.set_cols, return_rows=return_rows)
+            return self._update_rows_in_place(update_plan, return_rows=return_rows)
         assert update_plan.soft_delete_where_clause is not None
         return self._replace_rows(
             [update_plan.root], update_plan.soft_delete_where_clause, base_versions=[], return_rows=return_rows
