@@ -1,13 +1,16 @@
 name: Risk assessment
 
-# On every push to a non-draft PR opened by sergey-mkhitaryan (see the job's `if`), Claude compares the change with the
-# critical components register (docs/design/critical-components.md) and decides whether 1 or 2 humans must be
-# involved. The verdict goes into one PR comment that each run updates. The check is advisory: the job always passes
-# and blocks nothing.
+# Every hour, the plan job finds the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment
+# yet. For each, Claude compares the change with the critical components register (docs/design/critical-components.md)
+# and decides whether 1 or 2 humans must be involved. The verdict goes into one PR comment that each run updates, with
+# a hidden line naming the assessed commit. The check is advisory: it blocks nothing.
 #
 # Security model:
-# - pull_request_target runs this file, .claude/commands/pxt-risk.md, the register, and every script from the base
-#   branch, so a PR cannot change its own assessment. It also gives fork PRs the API key. Nothing from the PR runs.
+# - A schedule, not pull_request_target, which GitHub blocks by default on public repositories. A scheduled run uses
+#   this file, .claude/commands/pxt-risk.md, the register, and every script from the default branch, so a PR cannot
+#   change its own assessment, and a PR cannot start or suppress a run. Nothing from the PR runs.
+# - The plan job holds no secrets and a read-only token. Only the assess job gets the API key, and it runs only when the
+#   plan job found a PR to assess.
 # - The working directory holds the PR head, because pyright must analyze the code after the change. Every agent
 #   instruction file and every symlink in it is removed, and only the base branch's pxt-risk command and register are
 #   copied in. No CLAUDE.md or AGENTS.md is loaded, because they point to guides that the PR can edit. The base branch
@@ -18,27 +21,54 @@ name: Risk assessment
 #   metadata and diff. Claude cannot post: the post step publishes its final message.
 # - PR content can at most mislead the verdict or the comment text, which a human reads.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       pr:
         description: Number of the PR to assess
         required: true
 
+concurrency:
+  group: risk-assessment
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    if: github.event_name == 'schedule' || github.actor == 'sergey-mkhitaryan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      prs: ${{ steps.plan.outputs.prs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # TODO: the check runs only for sergey-mkhitaryan while we test it. Before opening it up to authors without
+          # write access, decide how to handle untrusted PR content, and set the action's allowed_non_write_users and
+          # allowed_bots to match.
+          AUTHORS: sergey-mkhitaryan
+        run: python3 .github/scripts/plan_risk_assessment.py
+
   assess:
-    name: 'risk #${{ github.event.pull_request.number || inputs.pr }}'
-    # TODO: the check runs only for sergey-mkhitaryan while we test it. pull_request_target ignores the approval gate
-    # for fork PRs, so before opening it up to other authors, decide how to handle untrusted PR authors, and set the
-    # action's allowed_non_write_users and allowed_bots to match.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.actor == 'sergey-mkhitaryan') ||
-      (github.event.pull_request.draft == false && github.event.pull_request.user.login == 'sergey-mkhitaryan')
-    # A new push replaces an assessment that is still running.
-    concurrency:
-      group: risk-assessment-${{ github.event.pull_request.number || inputs.pr }}
-      cancel-in-progress: true
+    name: 'risk #${{ matrix.pr }}'
+    needs: plan
+    if: needs.plan.outputs.prs != '' && needs.plan.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pr: ${{ fromJSON(needs.plan.outputs.prs) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -46,7 +76,7 @@ jobs:
       pull-requests: write
       issues: write
     env:
-      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+      PR_NUMBER: ${{ matrix.pr }}
       REGISTER: docs/design/critical-components.md
       ASSESS_MAX_TURNS: '80'
       ASSESS_MINUTES: '25'
@@ -54,17 +84,6 @@ jobs:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
     steps:
-      - id: gate
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          author=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json author --jq .author.login)
-          if [ "$author" != sergey-mkhitaryan ]; then
-            echo "::error::PR #$PR_NUMBER is by $author; the check runs only on PRs by sergey-mkhitaryan."
-            exit 1
-          fi
       # The post step runs from this copy of the scripts, taken from this workflow's own commit, so that it can replace
       # an old verdict even when a later setup step fails.
       - uses: actions/checkout@v6
@@ -91,8 +110,8 @@ jobs:
             echo "$err" | grep -qE 'HTTP 406|exceeded the maximum' || exit 1
             echo "diff_too_large=true" >> "$GITHUB_OUTPUT"
           fi
-      # actions/checkout refuses fork PR code in a pull_request_target run without allow-unsafe-pr-checkout. Nothing
-      # from this copy runs; the next steps strip its agent files.
+      # actions/checkout refuses fork PR code in a privileged run without allow-unsafe-pr-checkout. Nothing from this
+      # copy runs; the next steps strip its agent files.
       - uses: actions/checkout@v6
         with:
           ref: ${{ steps.pr.outputs.head }}
@@ -174,7 +193,7 @@ jobs:
             "cache read \(.value.cacheReadInputTokens)", "cache write \(.value.cacheCreationInputTokens)"]
             | join(", ")' "$EXECUTION_FILE"
       # Runs from this workflow's own commit: the working directory holds PR code. The job passes even when this fails.
-      - if: always() && !cancelled() && steps.gate.outcome != 'failure'
+      - if: always() && !cancelled()
         continue-on-error: true
         working-directory: ${{ runner.temp }}/post
         env:
