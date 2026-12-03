@@ -57,9 +57,11 @@ class ScheduledPrsTest(unittest.TestCase):
             self.assertEqual(plan.scheduled_prs('o/r', {'me'}), [])
 
     def test_cap(self) -> None:
-        pulls = ''.join(f'{n}\tme\t{SHA_A}\n' for n in range(1, 10))
-        with mock.patch.object(plan, 'gh', fake_gh(pulls, {})):
-            self.assertEqual(plan.scheduled_prs('o/r', {'me'}), [1, 2, 3, 4, 5])
+        pulls = ''.join(f'{n}\tme\t{SHA_A}\n' for n in range(1, 16))
+        gh = fake_gh(pulls, {})
+        with mock.patch.object(plan, 'gh', gh):
+            self.assertEqual(plan.scheduled_prs('o/r', {'me'}), list(range(1, 11)))
+        self.assertIn('direction=asc', gh.call_args_list[0].args[2])
 
 
 class MainTest(unittest.TestCase):

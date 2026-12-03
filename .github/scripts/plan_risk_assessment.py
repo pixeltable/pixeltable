@@ -1,7 +1,7 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
 On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment
-yet, at most MAX_PRS of them, most recently updated first. On workflow_dispatch, chooses the PR in the pr input if its
+yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch, chooses the PR in the pr input if its
 author is in AUTHORS, even when its head commit was already assessed. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH,
 GITHUB_OUTPUT, REPO and AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN.
 Writes prs, a JSON list of PR numbers, to GITHUB_OUTPUT.
@@ -14,7 +14,7 @@ import sys
 
 from post_risk_assessment import ASSESSED_SHA, COMMENT_AUTHOR
 
-MAX_PRS = 5
+MAX_PRS = 10
 
 
 def gh(*args: str) -> str:
@@ -36,7 +36,7 @@ def scheduled_prs(repo: str, authors: set[str]) -> list[int]:
     lines = gh(
         'api',
         '--paginate',
-        f'repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100',
+        f'repos/{repo}/pulls?state=open&sort=updated&direction=asc&per_page=100',
         '--jq',
         '.[] | select(.draft == false) | [.number, .user.login, .head.sha] | @tsv',
     ).splitlines()
