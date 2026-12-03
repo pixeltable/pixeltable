@@ -182,10 +182,18 @@ class TableProxy(Table):
         )
 
     def to_pytorch_dataset(self, image_format: str = 'pt') -> 'torch.utils.data.IterableDataset':
-        return self.select().to_pytorch_dataset(image_format=image_format)
+        raise self._unsupported_export('to_pytorch_dataset()')
 
     def to_coco_dataset(self) -> Path:
-        return self.select().to_coco_dataset()
+        raise self._unsupported_export('to_coco_dataset()')
+
+    @staticmethod
+    def _unsupported_export(method: str) -> excs.RequestError:
+        return excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'{method} is not supported for hosted tables yet; select() the rows you need, collect() them and build '
+            'the result from them instead.',
+        )
 
     def add_columns(
         self,
