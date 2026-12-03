@@ -629,12 +629,13 @@ class Planner:
                         validating_input_vals.get(col, null)
                     )
         resolve_cols = set(stored_cols)
-        col_exprs = [
-            col.value_expr.copy().resolve_computed_cols(resolve_cols=resolve_cols).substitute(col_refs)
-            if col.is_computed
-            else col_refs[exprs.ColumnRef(col.column_version_md())]
-            for col in stored_cols
-        ]
+        col_exprs: list[exprs.Expr] = []
+        for col in stored_cols:
+            if col.is_computed:
+                col_expr = col.value_expr.copy().resolve_computed_cols(resolve_cols=resolve_cols).substitute(col_refs)
+            else:
+                col_expr = col_refs[exprs.ColumnRef(col.column_version_md())]
+            col_exprs.append(col_expr)
 
         compiled = query._create_query_plan(extra_exprs=col_exprs)
         plan: exec.ExecNode = compiled.exec_root
