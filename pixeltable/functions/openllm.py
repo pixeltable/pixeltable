@@ -11,10 +11,14 @@ import copy
 import json
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import PIL.Image
 
 import pixeltable as pxt
+from pixeltable import exceptions as excs, exprs, type_system as ts
 from pixeltable.env import Env, register_client
+from pixeltable.func import Batch
+from pixeltable.functions.openai import invoke_tools as _invoke_tools
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.image import to_base64
 
@@ -241,7 +245,62 @@ async def responses(
     return json.loads(result.text)
 
 
-__all__ = ['chat_completions', 'responses']
+@pxt.udf(batch_size=32, resource_pool='request-rate:openllm')
+async def embeddings(
+    input: Batch[str], *, model: str, dimensions: int | None = None
+) -> Batch[pxt.Array[(None,), pxt.Float]]:
+    """Embed text using an OpenLLM model that supports the OpenAI-compatible `embeddings` endpoint.
+
+    Request throttling uses the `rate_limit` setting in the `openllm` config section (600 RPM by default).
+
+    __Requirements:__
+
+    - `pip install openai`
+
+    Args:
+        input: The text to embed.
+        model: An embedding model configured in OpenLLM, not a chat model or chat fallback alias.
+        dimensions: The output size to request from models that support this parameter. Provide it
+            when using this function with a Pixeltable embedding index, which needs a fixed size.
+
+    Returns:
+        The embedding vector for `input`.
+
+    Examples:
+        Index a text column using a configured embedding model that accepts 512 dimensions.
+        This also works with text produced by a computed column, such as image captions.
+
+        >>> embed = embeddings.using(model='your-embedding-model', dimensions=512)
+        >>> tbl.add_embedding_index('caption', embedding=embed)
+        >>> score = tbl.caption.similarity(string='an invoice with a balance due')
+        >>> tbl.select(tbl.caption).order_by(score, asc=False).limit(5).show()
+    """
+    Env.get().require_package('openai')
+    client = _openllm_client()
+    kwargs: dict[str, Any] = {}
+    if dimensions is not None:
+        kwargs['dimensions'] = dimensions
+    _omit_placeholder_auth(client, kwargs)
+    result = await client.embeddings.create(input=input, model=model, encoding_format='float', **kwargs)
+    rows = sorted(result.data, key=lambda row: row.index)
+    if [row.index for row in rows] != list(range(len(input))):
+        raise excs.ExternalServiceError(
+            excs.ErrorCode.PROVIDER_ERROR, 'Expected one embedding per input with distinct indices.', provider='openllm'
+        )
+    return [np.array(row.embedding, dtype=np.float64) for row in rows]
+
+
+@embeddings.conditional_return_type
+def _(dimensions: int | None = None) -> ts.ArrayType:
+    return ts.ArrayType((dimensions,), dtype=ts.FloatType())
+
+
+def invoke_tools(tools: pxt.func.Tools, response: exprs.Expr) -> exprs.InlineDict:
+    """Invoke Pixeltable tools requested in an OpenLLM Chat Completions or Responses result."""
+    return _invoke_tools(tools, response)
+
+
+__all__ = ['chat_completions', 'embeddings', 'invoke_tools', 'responses']
 
 
 def __dir__() -> list[str]:

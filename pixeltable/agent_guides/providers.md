@@ -33,6 +33,10 @@ package; importing the module does not.
 - `DEEPSEEK_BASE_URL`, or `base_url` in the `[deepseek]` section, does the same for `deepseek`.
 - `openllm` calls the local OpenLLM daemon at `http://127.0.0.1:8787/v1` and needs no key; `OPENLLM_BASE_URL`, or
   `base_url` in the `[openllm]` section, points it at another server.
+- `openllm.embeddings()` batches rows sent to an embedding model configured in OpenLLM. For an embedding index, pass
+  `dimensions=` with a fixed size supported by that model. A chat model or chat fallback alias is not an embedding model.
+- `openllm.invoke_tools()` runs Pixeltable tools requested in a result from `openllm.chat_completions()` or
+  `openllm.responses()`; the selected model must support tool calling.
 - A missing key fails the call, not the column definition: `` `openai` client not initialized: parameter `api_key`
   is not configured``.
 - The `pxt` daemon reads the environment when it starts; after a variable changes, the next command that reads or
