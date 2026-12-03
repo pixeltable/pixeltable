@@ -1,6 +1,5 @@
 import datetime
 import pathlib
-from collections.abc import Mapping
 from typing import Any, Literal
 
 import numpy as np
@@ -37,14 +36,7 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict[str, Any]]) -> No
     col_names = list(rows[0].keys())
     assert set(pq_table.column_names) == set(col_names)
 
-    pydict: Mapping[str, list[Any] | np.ndarray]
-    if any(
-        isinstance(pq_table.column(name).type, pa.FixedShapeTensorType) and pq_table.column(name).null_count
-        for name in col_names
-    ):
-        pydict = {name: pq_table.column(name).to_pylist() for name in col_names}
-    else:
-        pydict = to_pydict(pq_table)
+    pydict = to_pydict(pq_table)
     for col_name in col_names:
         for i, row in enumerate(rows):
             expected = row[col_name]

@@ -155,6 +155,8 @@ def import_parquet(
 ) -> pxt.Table:
     """Creates a new base table from a Parquet file or set of files. Requires pyarrow to be installed.
 
+    Reading fixed-shape tensor columns that contain null values requires PyArrow 26 or later.
+
     Args:
         table: Fully qualified name of the table to import the data into.
         parquet_path: Path to an individual Parquet file or directory of Parquet files.
