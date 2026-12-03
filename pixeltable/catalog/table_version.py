@@ -1483,7 +1483,9 @@ class TableVersion:
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
         timestamp = time.time()
-        result = self._write_update_plan(update_plan, timestamp, bump_version=True, return_rows=return_rows)
+        if self.is_data_versioned:
+            self.bump_version(timestamp, bump_schema_version=False)
+        result = self._update_rows(update_plan, return_rows=return_rows)
 
         assert update_plan.row_update_node is not None
         unmatched_rows = update_plan.row_update_node.unmatched_rows()
@@ -1516,7 +1518,7 @@ class TableVersion:
             result = self._finish_write(result, prop_input, timestamp)
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
-    def _update_rows(self, plan: 'exec.ExecNode', set_cols: list[Column], return_rows: bool) -> UpdateStatus:
+    def _update_rows_in_place(self, plan: 'exec.ExecNode', set_cols: list[Column], return_rows: bool) -> UpdateStatus:
         assert not self.is_data_versioned
         assert len(self.mutable_views) == 0, 'TODO: implement view propagation for operational tables [PXT-1101]'
         get_runtime().catalog.mark_modified_tv(self.handle)
@@ -1650,25 +1652,22 @@ class TableVersion:
     ) -> UpdateStatus:
         """Execute update_plan and propagate its changes to this table's views."""
         timestamp = time.time()
-        result = self._write_update_plan(update_plan, timestamp, bump_version=bump_version, return_rows=return_rows)
+        if bump_version and self.is_data_versioned:
+            self.bump_version(timestamp, bump_schema_version=False)
+        result = self._update_rows(update_plan, return_rows=return_rows)
         result = self._finish_write(
             result, ViewPropagationInput(modified_cols, update_plan.recomputed_cols, None), timestamp
         )
         return result + UpdateStatus(updated_cols=[c.qualified_name for c in update_plan.updated_cols])
 
-    def _write_update_plan(
-        self, update_plan: UpdatePlan, timestamp: float, *, bump_version: bool, return_rows: bool
-    ) -> UpdateStatus:
-        """Write the rows of update_plan, without propagating them to views.
+    def _update_rows(self, update_plan: UpdatePlan, *, return_rows: bool) -> UpdateStatus:
+        """Update the rows of update_plan, without propagating them to views.
 
-        A data-versioned table replaces the rows at its current version, which is first bumped if bump_version is True.
-        An operational table updates the rows in place.
+        A data-versioned table replaces the rows at its current version. An operational table updates them in place.
         """
         if not self.is_data_versioned:
-            return self._update_rows(update_plan.root, update_plan.set_cols, return_rows=return_rows)
+            return self._update_rows_in_place(update_plan.root, update_plan.set_cols, return_rows=return_rows)
         assert update_plan.soft_delete_where_clause is not None
-        if bump_version:
-            self.bump_version(timestamp, bump_schema_version=False)
         get_runtime().catalog.mark_modified_tv(self.handle)
         return self._replace_rows(
             [update_plan.root], update_plan.soft_delete_where_clause, base_versions=[], return_rows=return_rows
