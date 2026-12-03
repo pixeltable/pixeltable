@@ -4,6 +4,7 @@ import contextvars
 import dataclasses
 import functools
 import logging
+import pathlib
 import random
 import time
 import warnings
@@ -1856,7 +1857,7 @@ class Catalog(CatalogBase):
             return existing_copy, True
         copy_md = table_copy.md_for_copy(md, tbl_id, path.name)
         stored_urls: dict[str, str] = {}  # url in the rows -> url of the stored file
-        rows_files: list[str] = []
+        rows_files: list[pathlib.Path] = []
 
         # one transaction creates the metadata, the store table and the rows, so that a failure leaves nothing behind
         # and the new table needs no pending ops

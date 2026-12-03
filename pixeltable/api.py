@@ -108,7 +108,7 @@ def create_table(
     key, indexes and settings of that table.
 
     A copy and a table created from `schema_source` take their comment, custom metadata, media validation and default
-    indexes from the source table. The database of `path` must be able to load every UDF that the source table uses.
+    indexes from the source table. The database of `path` must be able to load every UDF used by the source table.
     To use your own UDFs in a hosted database, deploy them with `pxt db update` first.
 
     Args:
@@ -167,7 +167,7 @@ def create_table(
             - an error occurs while attempting to create the table, or
             - an error occurs while attempting to import data from the source, or
             - the source table references local media files that no longer exist, or
-            - the database of `path` cannot load a UDF that the source table uses.
+            - the database of `path` cannot load a UDF used by the source table.
 
     Examples:
         Create a table with an int and a string column:

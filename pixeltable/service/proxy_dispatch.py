@@ -204,8 +204,9 @@ def _prefetch_remote_parts(request: ProxyRequest) -> None:
 
 
 def _localize_remote_parts(request: ProxyRequest, args: Any) -> None:
-    """Localize the out-of-band binary parts (object store keys) of args into TempStore. args is request.args or a
-    part of it. Updates request._remote_parts with the temp paths of the localized files.
+    """Localize the out-of-band binary parts (object store keys) of args into TempStore, and record their temp paths
+    in request._remote_parts. args is request.args or a part of it, so that a request with many large files can
+    download them one part at a time and the temp disk holds the files of only one part.
 
     A part is either an object of its own or a member of an archive (see PxtArchivePartSink). Each archive is
     downloaded once, and only the members referenced by the request are extracted from it.
@@ -385,25 +386,34 @@ def _import_table(request: ProxyRequest) -> tuple[list, bool]:
     if request.schema_version != MD_SCHEMA_VERSION:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_CONFIGURATION,
-            f'Cannot create a table from metadata of version {request.schema_version} in a database with metadata '
-            f'version {MD_SCHEMA_VERSION}. Use Pixeltable {__version__}, the version that the database runs.',
+            f'Cannot copy a table into this database: the client uses metadata version {request.schema_version}, and '
+            f'the database runs Pixeltable {__version__} with metadata version {MD_SCHEMA_VERSION}. Install Pixeltable '
+            f'{__version__} on the client.',
         )
+    # The daemon downloads the files of one chunk at a time, so that the temp disk holds the media files of only one
+    # chunk. deserialize_request() needs the downloaded files, so each chunk is deserialized after its download.
     kwargs = proxy_protocol.deserialize_request(
         request, {name: arg for name, arg in request.args.items() if name != 'chunks'}
     )
+    if kwargs['md'].tbl_md.view_md is not None:
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_ARGUMENT, 'import_table(): md must be the metadata of a base table'
+        )
 
     def localize_chunks() -> Iterator[table_copy.CopyChunk]:
         for chunk_args in request.args['chunks']:
             _localize_remote_parts(request, chunk_args)
             chunk = proxy_protocol.deserialize_request(request, chunk_args)
-            # A request can also give a file as a plain path. Only uploaded files are accepted, so that a caller cannot
-            # make the daemon read an arbitrary file on the daemon machine.
+            # The SDK always uploads the rows and media files, but a hand-made request can give a plain path instead.
+            # Refuse it, so that a caller cannot make the daemon read an arbitrary file on the daemon machine.
             uploaded = request._uploaded_names.keys()
             if chunk['rows_file'] not in uploaded or not uploaded >= set(chunk['media'].values()):
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_ARGUMENT, 'import_table(): the rows and media files must be uploaded files'
                 )
-            yield table_copy.CopyChunk(chunk['rows_file'], chunk['media'])
+            yield table_copy.CopyChunk(
+                pathlib.Path(chunk['rows_file']), {url: pathlib.Path(path) for url, path in chunk['media'].items()}
+            )
 
     cat = get_runtime().catalog
     tbl, was_created = cat.import_table(**kwargs, chunks=localize_chunks())

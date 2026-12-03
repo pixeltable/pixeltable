@@ -12,12 +12,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import pathlib
 import shutil
 import time
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path as FsPath, PurePosixPath
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 import pyarrow as pa
@@ -57,6 +57,8 @@ _MAX_MEDIA_THREADS = 16
 _MAX_LISTED_FILES = 5
 
 
+# TODO: Return ColumnVersionMd instead of Column, because a Column belongs with a TableVersion. ColumnVersionMd needs
+# store_name(), cellmd_store_name() and the other Column members used by the callers.
 def _store_columns(md: TableVersionMd) -> list[Column]:
     """Return the stored columns of the current version of the table with metadata md."""
     store_cols: list[Column] = []
@@ -114,10 +116,7 @@ def md_for_copy(md: TableVersionMd, tbl_id: uuid.UUID, name: str) -> TableVersio
     """Return the metadata of a copy of the table version md. tbl_id and name are the id and the name of the copy, and
     its only version is 0. Raise an error if the table cannot be copied into this database."""
     src_md = md.tbl_md
-    if src_md.view_md is not None:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot copy {src_md.name!r}: only base tables can be copied'
-        )
+    assert src_md.view_md is None
     if src_md.pending_stmt is not None or src_md.tbl_state != schema.TableState.LIVE:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_STATE,
@@ -144,10 +143,13 @@ def md_for_copy(md: TableVersionMd, tbl_id: uuid.UUID, name: str) -> TableVersio
     }
     for col_md in tbl_md.column_md.values():
         col_md.schema_version_add = 0
-        if Env.get().is_proxy_daemon and _is_local_dir(col_md.destination):
-            # The local directory of a column on the client machine does not exist on the proxy daemon. The column uses
-            # the default destination instead.
-            col_md.destination = None
+        # a hand-made request must not make the daemon write media files into a directory of the daemon machine
+        if isinstance(col_md.destination, str):
+            ObjectOps.validate_destination(
+                col_md.destination,
+                copy_md.schema_version_md.columns[col_md.id].name,
+                allow_local=not Env.get().is_proxy_daemon,
+            )
     for idx_md in tbl_md.index_md.values():
         idx_md.schema_version_add = 0
     tbl_md.current_version = 0
@@ -164,8 +166,8 @@ def md_for_copy(md: TableVersionMd, tbl_id: uuid.UUID, name: str) -> TableVersio
 
 
 def _check_udfs(md: TableVersionMd) -> None:
-    """Raise an error if this database cannot load a UDF that an index or a computed column of the table version md
-    uses."""
+    """Raise an error if an index or a computed column of the table version md uses a UDF, and this database cannot
+    load the UDF."""
     src_name = md.tbl_md.name
     # (description, serialized index arguments or value expression)
     udf_callers: list[tuple[str, Any]] = [
@@ -194,44 +196,54 @@ def _check_udfs(md: TableVersionMd) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class CopyChunk:
-    """A part of a table copy: the store rows in the Parquet file rows_file, and the local media files that first
-    appear in these rows (media: url -> local path)."""
+    """A part of a table copy."""
 
-    rows_file: str
-    media: dict[str, str]
+    # the Parquet file with the store rows of the chunk
+    rows_file: pathlib.Path
+    # the local media files that first appear in the rows of rows_file: url -> local path
+    media: dict[str, pathlib.Path]
 
 
 @dataclasses.dataclass
 class _Chunk:
     """The store rows and media files of a table export that become one CopyChunk."""
 
-    rows_file: FsPath
+    rows_file: pathlib.Path
     num_row_bytes: int = 0
     num_media_bytes: int = 0
     # local media files that first appear in this chunk: url -> local path
-    new_media: dict[str, str] = dataclasses.field(default_factory=dict)
+    new_media: dict[str, pathlib.Path] = dataclasses.field(default_factory=dict)
 
 
-class _TableExport:
+class _TableExporter:
     """Writes the store rows of a table into chunks. A chunk also contains the local media files that first appear in
     its rows."""
 
     md: TableVersionMd
-    # the store columns that the export reads: the rowid and the columns of the current version, without v_min and v_max
+    # the store columns to export: the rowid columns and the columns of the current version, without v_min and v_max
     sa_cols: list[sql.Column]
     chunks: list[_Chunk]
-    missing_files: list[str]  # urls of local media files that don't exist
+    # urls of local media files that don't exist
+    missing_files: list[str]
 
-    _tmp_dir: FsPath
+    # the directory of the rows files
+    _tmp_dir: pathlib.Path
+    # the schema of the rows files: one field per column of sa_cols
     _arrow_schema: pa.Schema
+    # the store column names of the media columns, whose values are media urls
     _media_cols: list[str]
+    # the store column names of the cellmd columns, whose file_urls are media urls
     _cellmd_cols: list[str]
-    _exported_media: set[str]  # urls in the new_media of the finished chunks
+    # urls in the new_media of the finished chunks
+    _exported_media: set[str]
+    # the chunk of the next row, or None if the next row starts a new chunk
     _chunk: _Chunk | None
+    # the Parquet writer of the rows file of _chunk, or None before the first batch of _chunk
     _writer: pq.ParquetWriter | None
+    # the rows of _chunk that are not written to its rows file yet
     _batch: list[Mapping[str, Any]]
 
-    def __init__(self, md: TableVersionMd, store: StoreBase, tmp_dir: FsPath):
+    def __init__(self, md: TableVersionMd, store: StoreBase, tmp_dir: pathlib.Path):
         self.md = md
         cols = _store_columns(md)
         self.sa_cols = list(store.rowid_columns())
@@ -282,7 +294,7 @@ class _TableExport:
             if len(self.missing_files) < _MAX_LISTED_FILES:
                 self.missing_files.append(url)
             return
-        self._chunk.new_media[url] = str(path)
+        self._chunk.new_media[url] = path
         self._chunk.num_media_bytes += path.stat().st_size
 
     def _write_batch(self) -> None:
@@ -317,7 +329,7 @@ def _check_no_other_tbl_refs(tbl: InsertableTable, md: TableVersionMd) -> None:
     cat = get_runtime().catalog
     looked_up_ids = {tbl._id}
     for col in md.schema_version_md.columns.values():
-        # Search the stored expression for table ids. These include the ids of the tables that a @pxt.query reads.
+        # Search the stored expression for table ids. These include the ids of the tables read by a @pxt.query.
         for node in _nested_values(col.value_expr):
             if not isinstance(node, str):
                 continue
@@ -338,7 +350,7 @@ def _check_no_other_tbl_refs(tbl: InsertableTable, md: TableVersionMd) -> None:
                 )
 
 
-def _export_table(tbl: InsertableTable, tmp_dir: FsPath, is_other_db: bool, with_rows: bool) -> _TableExport:
+def _export_table(tbl: InsertableTable, tmp_dir: pathlib.Path, is_other_db: bool, with_rows: bool) -> _TableExporter:
     """Export the current version of tbl: its metadata and, if with_rows is True, its rows as chunks in tmp_dir.
     is_other_db is True if the copy goes to another database."""
     cat = get_runtime().catalog
@@ -350,17 +362,17 @@ def _export_table(tbl: InsertableTable, tmp_dir: FsPath, is_other_db: bool, with
         if is_other_db:
             _check_no_other_tbl_refs(tbl, md)
         store = tv.store_tbl
-        export = _TableExport(md, store, tmp_dir)
+        exporter = _TableExporter(md, store, tmp_dir)
         if with_rows:
-            stmt = sql.select(*export.sa_cols).order_by(*store.rowid_columns())
+            stmt = sql.select(*exporter.sa_cols)
             if tv.is_data_versioned:
                 # only the rows of the current version: a row of an earlier version has a smaller v_max
                 stmt = stmt.where(store.v_max_col == schema.Table.MAX_VERSION)
             stmt = stmt.execution_options(yield_per=_ROW_BATCH_SIZE)
             for row in conn.execute(stmt):
-                export.add_row(row._asdict())
-            export.finish()
-    return export
+                exporter.add_row(row._asdict())
+            exporter.finish()
+    return exporter
 
 
 def copy_table(
@@ -387,31 +399,41 @@ def copy_table(
             excs.ErrorCode.INVALID_ARGUMENT, f'Cannot replace {tbl._display_str()} with a copy of itself'
         )
     tmp_dir = TempStore.create_path()
-    tmp_dir.mkdir(parents=True)
     try:
-        export = _export_table(
+        tmp_dir.mkdir(parents=True)
+        exporter = _export_table(
             tbl, tmp_dir, is_other_db=dest_path.catalog_uri != tbl._path().catalog_uri, with_rows=with_rows
         )
-        if len(export.missing_files) > 0:
-            listed = '\n'.join(f'  {url}' for url in export.missing_files)
+        if len(exporter.missing_files) > 0:
+            listed = '\n'.join(f'  {url}' for url in exporter.missing_files)
             raise excs.NotFoundError(
                 excs.ErrorCode.STORAGE_NOT_FOUND,
                 f'Cannot copy {tbl._display_str()}: it references local media files that no longer exist, '
                 f'including:\n{listed}',
             )
-        chunks = [CopyChunk(str(chunk.rows_file), chunk.new_media) for chunk in export.chunks]
-        return dest_catalog.import_table(dest_path, uuid.uuid4(), export.md, chunks, if_exists)
+        if not dest_path.is_local:
+            # a local directory of this machine does not exist in the hosted database, and the copy uses the default
+            # destination there
+            for col_md in exporter.md.tbl_md.column_md.values():
+                if _is_local_dir(col_md.destination):
+                    col_md.destination = None
+        chunks = [CopyChunk(chunk.rows_file, chunk.new_media) for chunk in exporter.chunks]
+        return dest_catalog.import_table(dest_path, uuid.uuid4(), exporter.md, chunks, if_exists)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _iter_rows(rows_file: str, columns: list[str] | None = None) -> Iterable[list[dict[str, Any]]]:
+def _iter_rows(rows_file: pathlib.Path, columns: list[str] | None = None) -> Iterable[list[dict[str, Any]]]:
     for batch in pq.ParquetFile(rows_file).iter_batches(batch_size=_ROW_BATCH_SIZE, columns=columns):
         yield batch.to_pylist()
 
 
 def place_media(
-    md: TableVersionMd, src_tbl_id: uuid.UUID, rows_file: str, new_media: dict[str, str], stored_urls: Mapping[str, str]
+    md: TableVersionMd,
+    src_tbl_id: uuid.UUID,
+    rows_file: pathlib.Path,
+    new_media: dict[str, pathlib.Path],
+    stored_urls: Mapping[str, str],
 ) -> dict[str, str]:
     """Store the media files that first appear in rows_file in the media store of the copy with metadata md. These are
     the local files of new_media (url -> local path) and the objects of the source table src_tbl_id that are not keys
@@ -466,7 +488,7 @@ def place_media(
                 stores[destination] = ObjectOps.get_store(destination, False)
             store = stores[destination]
             if url in new_media:
-                src_path = FsPath(new_media[url])
+                src_path = new_media[url]
                 file_dest = store.resolve_destination(
                     uuid.UUID(tbl_md.tbl_id), col_id, tbl_md.current_version, ext=src_path.suffix
                 )
@@ -478,7 +500,7 @@ def place_media(
                     uuid.UUID(tbl_md.tbl_id),
                     col_id,
                     tbl_md.current_version,
-                    ext=PurePosixPath(urllib.parse.urlparse(url).path).suffix,
+                    ext=pathlib.PurePosixPath(urllib.parse.urlparse(url).path).suffix,
                 )
                 futures[url] = executor.submit(ObjectOps.copy_object_resolved, store, url, file_dest)
         return {url: future.result() for url, future in futures.items()}
@@ -491,7 +513,7 @@ def delete_media(md: TableVersionMd) -> None:
         ObjectOps.delete(destination, tbl_id)
 
 
-def _local_media_dirs(tv: TableVersion, cols: list[Column]) -> list[FsPath]:
+def _local_media_dirs(tv: TableVersion, cols: list[Column]) -> list[pathlib.Path]:
     """Return the resolved local directories that contain the stored media files of tv."""
     addrs = [
         ObjectPath.parse_object_storage_addr(dest or str(Env.get().media_dir), False)
@@ -504,7 +526,7 @@ def _local_media_dirs(tv: TableVersion, cols: list[Column]) -> list[FsPath]:
     ]
 
 
-def _check_stored_url(tv: TableVersion, url: str, local_media_dirs: list[FsPath]) -> str:
+def _check_stored_url(tv: TableVersion, url: str, local_media_dirs: list[pathlib.Path]) -> str:
     # A query returns the content of the local file in a cell. Without this check, a row could refer to any file on
     # this machine, such as a credential file.
     path = parse_local_file_path(url)
@@ -513,7 +535,7 @@ def _check_stored_url(tv: TableVersion, url: str, local_media_dirs: list[FsPath]
     return url
 
 
-def insert_rows(tv: TableVersion, md: TableVersionMd, rows_file: str, media_urls: dict[str, str]) -> None:
+def insert_rows(tv: TableVersion, md: TableVersionMd, rows_file: pathlib.Path, media_urls: dict[str, str]) -> None:
     """Insert the store rows in rows_file into the store table of tv as rows of the current version of tv. md is the
     metadata of tv. Replace each media url that is a key of media_urls with its value."""
     store = tv.store_tbl
@@ -537,7 +559,7 @@ def insert_rows(tv: TableVersion, md: TableVersionMd, rows_file: str, media_urls
     for rows in _iter_rows(rows_file):
         store_rows: list[list[Any]] = []
         for row in rows:
-            # a rowid that tv has not assigned yet is refused, so that a later insert does not reuse it
+            # refuse a rowid at or above tv.next_row_id, so that a later insert does not reuse it
             if tv.is_data_versioned and row['rowid'] >= tv.next_row_id:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_ARGUMENT, f'Row {row["rowid"]} is not a row of {tv.name!r}'

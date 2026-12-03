@@ -232,8 +232,8 @@ class CatalogProxy(CatalogBase):
             'md': md,
             'chunks': [
                 {
-                    'rows_file': LocalFile(chunk.rows_file),
-                    'media': {url: LocalFile(media_path) for url, media_path in chunk.media.items()},
+                    'rows_file': LocalFile(str(chunk.rows_file)),
+                    'media': {url: LocalFile(str(media_path)) for url, media_path in chunk.media.items()},
                 }
                 for chunk in chunks
             ],

@@ -1087,24 +1087,24 @@ class TestProxyDaemon:
         src = pxt.create_table('src', {'id': pxt.Int, 'img': pxt.Image})
         src.insert({'id': i, 'img': get_image_files()[0]} for i in range(2))
         assert isinstance(src, InsertableTable)
-        export = table_copy._export_table(src, export_dir, is_other_db=True, with_rows=True)
-        (chunk,) = export.chunks
+        exporter = table_copy._export_table(src, export_dir, is_other_db=True, with_rows=True)
+        (chunk,) = exporter.chunks
         copy_path = CatalogPath.parse(db_root.make_catalog_path('copy'))
         cat = get_runtime().get_catalog(copy_path)
         assert isinstance(cat, CatalogProxy)
-        return cat, copy_path, export.md, chunk
+        return cat, copy_path, exporter.md, chunk
 
     @pytest.mark.db_roots('proxy', 'cloud', reason='sends import_table() requests to a daemon')
     def test_import_table_refused(
         self, db_root: DatabaseRoot, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cat, copy_path, md, chunk = self._export_copy(db_root, tmp_path)
-        rows_file = str(chunk.rows_file)
+        rows_file = chunk.rows_file
 
         # the request gives the rows file or a media file as a plain path instead of an uploaded file
         for chunk_args in (
             {'rows_file': rows_file, 'media': {}},
-            {'rows_file': proxy_protocol.LocalFile(rows_file), 'media': chunk.new_media},
+            {'rows_file': proxy_protocol.LocalFile(str(rows_file)), 'media': chunk.new_media},
         ):
             args = {
                 'path': copy_path,
@@ -1123,7 +1123,7 @@ class TestProxyDaemon:
 
         # rows with rowids that the copy has not assigned yet
         rows = pq.read_table(rows_file)
-        shifted_rows_file = str(tmp_path / 'shifted_rows.parquet')
+        shifted_rows_file = tmp_path / 'shifted_rows.parquet'
         pq.write_table(
             rows.set_column(rows.schema.get_field_index('rowid'), 'rowid', pa.array([100, 101])), shifted_rows_file
         )
@@ -1143,9 +1143,7 @@ class TestProxyDaemon:
                 'ProxyRequest',
                 functools.partial(proxy_protocol.ProxyRequest, schema_version=MD_SCHEMA_VERSION - 1),
             )
-            with pxt_raises(
-                pxt.ErrorCode.INVALID_CONFIGURATION, match='Cannot create a table from metadata of version'
-            ):
+            with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='Cannot copy a table into this database'):
                 cat.import_table(
                     copy_path, uuid.uuid4(), md, [table_copy.CopyChunk(rows_file, chunk.new_media)], IfExistsParam.ERROR
                 )
@@ -1158,7 +1156,7 @@ class TestProxyDaemon:
         """A client repeats a request when it loses the response, even if the daemon committed the request."""
         cat, copy_path, md, chunk = self._export_copy(db_root, tmp_path)
         copy_id = uuid.uuid4()
-        copy_chunk = table_copy.CopyChunk(str(chunk.rows_file), chunk.new_media)
+        copy_chunk = table_copy.CopyChunk(chunk.rows_file, chunk.new_media)
 
         # the repeated request returns the table that the first one created, even with if_exists='error'
         for _ in range(2):
