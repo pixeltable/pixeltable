@@ -3,7 +3,9 @@ pidfile, tail the log on failed startup), the stdlib HTTP client (get/post), and
 helpers. Kept to the
 stdlib plus psutil, so importing this on every `pxt` invocation stays cheap."""
 
+import contextlib
 import http.client
+import io
 import json
 import os
 import platform
@@ -15,7 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -36,6 +38,30 @@ from pixeltable_cli.utils import (
 )
 
 _IS_WINDOWS = platform.system() == 'Windows'
+
+# Set by coding agents in the environment of the commands they run, as @vercel/detect-agent reads
+# them: variable -> agent. Left out: CURSOR_TRACE_ID and REPL_ID, which every Cursor terminal and
+# Replit shell carries, and the COPILOT_* settings, which a person's shell profile can export.
+AGENT_MARKERS = {
+    'CURSOR_AGENT': 'cursor',
+    'GEMINI_CLI': 'gemini',
+    'CODEX_SANDBOX': 'codex',
+    'CODEX_CI': 'codex',
+    'CODEX_THREAD_ID': 'codex',
+    'ANTIGRAVITY_AGENT': 'antigravity',
+    'AUGMENT_AGENT': 'augment',
+    'OPENCODE_CLIENT': 'opencode',
+    'CLAUDECODE': 'claude',
+    'CLAUDE_CODE': 'claude',
+}
+
+
+def coding_agent() -> str | None:
+    """Return the name of the coding agent whose marker is set in the environment, if any."""
+    if os.environ.get('CURSOR_EXTENSION_HOST_ROLE') == 'agent-exec':
+        return 'cursor'
+    return next((agent for marker, agent in AGENT_MARKERS.items() if os.environ.get(marker, '') != ''), None)
+
 
 # shared exit codes for all commands
 EXIT_IN_AGREEMENT = 0
@@ -261,8 +287,14 @@ def _restart_if_mismatched(health: dict[str, Any]) -> None:
     diff = _identity_diff(identity(), health)
     if _serves_another_project(health):
         diff = [*diff, 'project_root']
-    if len(diff) == 0:
-        return
+    if len(diff) > 0:
+        # Identity mismatch: the daemon was launched against a different install or env snapshot than the
+        # client now sees (eg, after pip install -U pixeltable, or after installing another package).
+        _replace_daemon(health)
+
+
+def _replace_daemon(health: dict[str, Any]) -> None:
+    """Stop the daemon that reported health and start a new one. Raises DaemonBusyError if it is serving requests."""
     in_flight = health.get('in_flight', [])
     if len(in_flight) > 0:
         raise DaemonBusyError(
@@ -270,10 +302,8 @@ def _restart_if_mismatched(health: dict[str, Any]) -> None:
             f'{describe_in_flight_requests(in_flight)}.\n'
             'Retry when the daemon is idle, or run `pxt daemon restart -f`, which stops every request in progress.'
         )
-    # Identity mismatch: the daemon was launched against a different install or env snapshot than the
-    # client now sees (eg, after pip install -U pixeltable, or after installing another package). Restart it
-    # ourselves rather than making the user do it: a non-None health response means fetch_health() already
-    # verified the responder is our daemon.
+    # Restart it ourselves rather than making the user do it: a non-None health response means fetch_health()
+    # already verified the responder is our daemon.
     reported_pid = health.get('pid')
     # Refuse to target the process if its pid doesn't look real
     if not isinstance(reported_pid, int) or isinstance(reported_pid, bool) or reported_pid <= 0:
@@ -334,6 +364,7 @@ class RequestFailedError(Exception):
     detail: str  # the reason, without the status
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
+    guide: str | None  # the topic of the agent guide that explains the error, such as 'tables'
 
     def __init__(
         self,
@@ -346,6 +377,7 @@ class RequestFailedError(Exception):
         detail: str | None = None,
         as_written: bool = False,
         retry_after: float | None = None,
+        guide: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -355,6 +387,7 @@ class RequestFailedError(Exception):
         self.detail = detail or message
         self.as_written = as_written
         self.retry_after = retry_after
+        self.guide = guide
 
     @classmethod
     def from_response(cls, e: urllib.error.HTTPError) -> 'RequestFailedError':
@@ -368,6 +401,7 @@ class RequestFailedError(Exception):
         retryable = body.get('retryable')
         error_code = body.get('error_code')
         retry_after = body.get('retry_after')
+        guide = body.get('guide')
         if not isinstance(error_code, str):
             # the daemon's HTTP layer answers an unknown route, a refused host or an oversized body with no code
             error_code = 'INTERNAL_ERROR' if e.code >= 500 else f'HTTP_{e.code}'
@@ -382,6 +416,7 @@ class RequestFailedError(Exception):
             detail=detail,
             as_written=as_written,
             retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
+            guide=guide if isinstance(guide, str) else None,
         )
 
     @property
@@ -396,7 +431,9 @@ class RequestFailedError(Exception):
 
     def report(self) -> None:
         if json_requested():
-            print_error_document(self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after)
+            print_error_document(
+                self.error_code, self.detail, retryable=self.transient, retry_after=self.retry_after, guide=self.guide
+            )
             sys.stdout.flush()
         if self.as_written:
             line = str(self)
@@ -423,12 +460,37 @@ def _request(method: str, path: str, body: dict[str, Any] | None = None, params:
 
 def _send(method: str, path: str, body: dict[str, Any] | None, params: dict[str, Any] | None) -> Any:
     try:
-        base = ensure_running()
+        return _send_once(method, path, body, params)
+    except RequestFailedError as e:
+        if e.error_code != 'STALE_CONFIG':
+            raise
+        stale_config = e.detail
+    # the daemon answers STALE_CONFIG before it runs the request, so the request runs once
+    health = fetch_health()
+    if health is not None:
+        with _daemon_failures():
+            try:
+                _replace_daemon(health)
+            except DaemonBusyError as busy:
+                raise DaemonBusyError(f'{stale_config}\n\n{busy}') from None
+    return _send_once(method, path, body, params)
+
+
+@contextlib.contextmanager
+def _daemon_failures() -> Iterator[None]:
+    """Raise a failure to start or replace the daemon as a RequestFailedError."""
+    try:
+        yield
     except DaemonBusyError as e:
         raise RequestFailedError(str(e), retryable=True, error_code='DAEMON_BUSY') from e
     except RuntimeError as e:
         # resending cannot start a daemon that just failed to
         raise RequestFailedError(str(e), retryable=False, error_code='DAEMON_UNREACHABLE') from e
+
+
+def _send_once(method: str, path: str, body: dict[str, Any] | None, params: dict[str, Any] | None) -> Any:
+    with _daemon_failures():
+        base = ensure_running()
 
     url = f'{base}{path}'
     if params is not None:
@@ -586,11 +648,14 @@ def error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> dict[str, Any]:
-    """A failure's --json fields: error_code, message, retryable, retry_after, next."""
+    """A failure's --json fields: error_code, message, retryable, retry_after, guide, next."""
     doc: dict[str, Any] = {'error_code': error_code, 'message': message, 'retryable': retryable}
     if retry_after is not None:
         doc['retry_after'] = retry_after
+    if guide is not None:
+        doc['guide'] = guide
     if next_steps is not None:
         doc['next'] = next_steps
     return doc
@@ -603,9 +668,12 @@ def print_error_document(
     retryable: bool,
     next_steps: list[dict[str, str]] | None = None,
     retry_after: float | None = None,
+    guide: str | None = None,
 ) -> None:
     """Prints a failure as the one --json document on stdout."""
-    doc = error_document(error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after)
+    doc = error_document(
+        error_code, message, retryable=retryable, next_steps=next_steps, retry_after=retry_after, guide=guide
+    )
     print(json.dumps(doc, indent=2))
 
 
@@ -697,12 +765,37 @@ def refuse_destructive(prog: str, destructive: int, *, force: bool, on_refusal: 
     sys.exit(EXIT_REFUSED)
 
 
+def fail(
+    prog: str,
+    message: str,
+    error_code: str,
+    as_json: bool,
+    *,
+    retryable: bool = False,
+    retry_after: int | None = None,
+    guide: str | None = None,
+    exit_code: int = EXIT_ERROR,
+) -> NoReturn:
+    """Report a failure of prog on stderr, and with as_json also as the --json document on stdout; then exit."""
+    if as_json:
+        print_error_document(error_code, message, retryable=retryable, retry_after=retry_after, guide=guide)
+    flush_stdout()
+    print(f'{prog}: {message}', file=sys.stderr)
+    sys.exit(exit_code)
+
+
 def flush_stdout() -> None:
     # stdout is block-buffered on a pipe; flush it before stderr emits the refusal line
     try:
         sys.stdout.flush()
     except OSError:
         pass
+
+
+def escape_unencodable_stdout() -> None:
+    # on Windows, stdout to a pipe uses the locale's code page, which lacks most characters
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors='backslashreplace')
 
 
 def print_json_schema(adapter: pydantic.TypeAdapter) -> None:

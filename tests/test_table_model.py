@@ -94,6 +94,11 @@ def embed(text: str) -> pxt.Array[(4,), pxt.Float]:
     return np.zeros(4, dtype=np.float32)
 
 
+@pxt.udf
+def reciprocal(x: float) -> float:
+    return 1 / x
+
+
 class TestTableModel:
     def test_referenced_functions(self, init_env: None) -> None:
         """Every function a declaration persists is reported, whichever declaration holds it."""
@@ -1232,6 +1237,16 @@ class TestTableModel:
         assert res['lower_code'] == ['a', 'b', 'c']
         assert all(d.resolution == 'up_to_date' for d in TableModel.get_model_diff(p('')).values())
 
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION,
+            match=r"'count' is reserved and cannot be the name of an iterator output.",
+        ):
+
+            class TripCounts(
+                TableModel, name='trip_counts', base=Trips, iterator=pxtf.json.list_iterator(count=Trips.codes)
+            ):
+                pass
+
     def test_view_model_on_iterator_view(self, db_root: DatabaseRoot) -> None:
         """A view model stacks on an iterator view model whose iterator argument is a compound expression."""
         p = db_root.make_catalog_path
@@ -1530,7 +1545,7 @@ class TestTableModel:
         class Notes(TableModel2, name='notes'):
             doc_id: pxt.Int
 
-        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not yet bound'):
+        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not bound to a table'):
             Docs.join(Notes, on=Docs.id == Notes.doc_id)  # type: ignore[arg-type]
 
     @pytest.mark.skip(reason='PXT-1710: ModelQuery called in a joined Query is never bound')
@@ -2125,7 +2140,10 @@ class TestTableModel:
 
         with pxt_raises(
             excs.ErrorCode.SCHEMA_MISMATCH,
-            match=r'One or more tables cannot be updated, because their models are inconsistent with the existing',
+            match=r'(?s)One or more tables cannot be updated, because their models are inconsistent with the existing.*'
+            r'give the changed model a new table name\. To change such a property of a column other than `primary_key`'
+            r'.*On a table with rows, the new input column must be nullable\.',
+            guide='tables',
         ):
             TableModelV2.update_all(root)
 
@@ -2475,6 +2493,50 @@ class TestTableModel:
         ):
             TableModelV3.update_all(p(''), allow_destructive=True)
 
+        # A new computed column whose expression raises on an existing row
+        ExampleTable.insert([{'id': 1, 'value': 0.0}])
+        TableModelV4 = pxt.model_base()
+
+        class ExampleTableV4(TableModelV4, name='test_table'):
+            id: pxt.Int
+            value: pxt.Float | None
+            img: pxt.Image | None
+            inverse = reciprocal(value)
+
+            __indexes__ = [EmbeddingIndex(img, embedding=dummy_embedding.using(n=768), name='idx')]
+
+        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'Re-run `update_all\(\)`', guide='tables'):
+            TableModelV4.update_all(p(''))
+        assert 'inverse' not in ExampleTable.table.columns()
+
+    def test_bind_all_missing_table(self, db_root: DatabaseRoot) -> None:
+        """bind_all() binds only existing tables; for a missing table or directory, its error gives the
+        `pxt schema update` command that creates them."""
+        p = db_root.make_catalog_path
+        TableModel = pxt.model_base()
+
+        class Notes(TableModel, name='notes'):
+            note_id: pxt.Int
+
+        pxt.create_dir(p('app'))
+        for catalog_dir, code in (
+            (p('app'), excs.ErrorCode.PATH_NOT_FOUND),
+            (p('missing'), excs.ErrorCode.DIRECTORY_NOT_FOUND),
+        ):
+            with pxt_raises(
+                code, match=rf'`pxt schema update app\.py {re.escape(catalog_dir)}` creates them', guide='tables'
+            ):
+                TableModel.bind_all(catalog_dir)
+        if db_root.id == 'local':
+            # for the CLI, the catalog root is '/'
+            with pxt_raises(excs.ErrorCode.PATH_NOT_FOUND, match=r'`pxt schema update app\.py /` creates them'):
+                TableModel.bind_all('')
+
+        TableModel.create_all(p('app'))
+        TableModel.bind_all(p('app'))
+        Notes.insert([{'note_id': 1}])
+        assert Notes.count() == 1
+
     def test_drop_col_with_dependent_view(self, db_root: DatabaseRoot) -> None:
         """update_all() cannot drop a base column a view still reads, whether through an index or an iterator."""
         skip_test_if_not_installed('spacy')
@@ -2636,11 +2698,32 @@ class TestTableModel:
             class SecondDup(TableModel, name='dup_name'):
                 id: pxt.Int | None
 
-        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r'must define `type` or `value`, but not both'):
+        neither = r"Column specification for 'bad' defines neither `type` nor `value`; pass `type=` to Column\(\)"
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=neither):
 
             class BadColSpec(TableModel, name='bad_col_spec'):
                 id: pxt.Int | None
                 bad = Column()
+
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=neither):
+
+            class BadPkColSpec(TableModel, name='bad_pk_col_spec'):
+                bad = Column(primary_key=True)
+
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=neither):
+
+            class AnnotatedPkColSpec(TableModel, name='annotated_pk_col_spec'):
+                bad: pxt.UUID = Column(primary_key=True)  # type: ignore[assignment]
+
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r"Column specification for 'both' cannot define both `type` and `value`: a computed column "
+            r'takes its type from `value`; to change it, cast the value with `.astype\(\)`$',
+        ):
+
+            class BothColSpec(TableModel, name='both_col_spec'):
+                id: pxt.Int | None
+                both = Column(type=pxt.Int, value=1)
 
         # `references columns that are not in the model's scope` is raised at `create()` time, when a computed
         # column refers to a column outside the model (here, a column belonging to a different, unbound model).
@@ -2712,6 +2795,13 @@ class TestTableModel:
                 id: pxt.Int
 
                 __indexes__ = [EmbeddingIndex(42, embedding=dummy_embedding.using(n=768))]
+
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match='not its name as a string'):
+
+            class StringIndexColumn(TableModel, name='string_index_column'):
+                body: pxt.String
+
+                __indexes__ = [EmbeddingIndex('body', embedding=dummy_embedding.using(n=768))]
 
         with pxt_raises(
             excs.ErrorCode.INVALID_SCHEMA,
@@ -2819,10 +2909,10 @@ class TestTableModel:
                 Id: pxt.Float | None
 
         # a Table method that a query cannot provide raises AttributeError while the model is unbound
-        with pytest.raises(AttributeError, match=r'is not yet bound to an actual table'):
+        with pytest.raises(AttributeError, match=r'get_metadata\(\): `ValidTableModel` is not bound to a table'):
             ValidTableModel.get_metadata()
 
-        # every method that reads or writes rows refuses on an unbound model, naming it and how to create it
+        # every method that reads or writes rows refuses on an unbound model, naming it and how to bind it
         for method, args in (
             ('collect', ()),
             ('count', ()),
@@ -2835,8 +2925,9 @@ class TestTableModel:
             ('update', ({'id': 1},)),
         ):
             with pxt_raises(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                match=rf'{method}\(\): `ValidTableModel`, which is not bound to a table, holds no rows',
+                excs.ErrorCode.NOT_BOUND,
+                match=rf'{method}\(\): `ValidTableModel` is not bound to a table',
+                guide='tables',
             ):
                 getattr(ValidTableModel, method)(*args)
 
@@ -2853,7 +2944,7 @@ class TestTableModel:
 
         # the same refusal from a declared query, rather than from the model
         declared = ValidTableModel.where(ValidTableModel.id > 0)  # type: ignore[arg-type]
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'`ValidTableModel`, which is not bound'):
+        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'collect\(\): `ValidTableModel` is not bound to a table'):
             declared.collect()
 
         # similarity() on a column the model declares no embedding index on has nothing to resolve against
@@ -2974,6 +3065,13 @@ class TestTableModel:
         probe.insert([{'cutoff': 0}, {'cutoff': 1}])
         rows = probe.order_by(probe.cutoff).select(probe.matches).collect()['matches']
         assert rows == [['alpha', 'beta'], ['beta']]
+
+        t = pxt.create_table(f'{target}/t', {'cutoff': pxt.Int})
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='A query over model `Docs` can only be used in a TableModel'
+        ):
+            t.add_computed_column(matches=titles_after(t.cutoff))
+        assert 'matches' not in t.columns()
 
     # PXT-1343: a @pxt.query UDF's table is not in the operation's lock set
     @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')
@@ -3894,12 +3992,20 @@ class TestTableModel:
         def labels_after(id: int) -> pxt.Query:
             return Notes.where(Notes.id > id).order_by(Notes.id).select(Notes.label)  # type: ignore[arg-type, operator]
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'call `bind_all\(\)`'):
+        with pxt_raises(
+            pxt.ErrorCode.NOT_BOUND,
+            match=r'eval_udf\(\) of labels_after\(\): `Notes` is not bound to a table',
+            guide='tables',
+        ):
             pxt.eval_udf(labels_after, 0)
 
+        first_two = Notes.where(Notes.id <= 2)  # type: ignore[arg-type, operator]
         TableModel.create_all(root)
         pxt.get_table(p('notes')).insert([{'id': 1, 'label': 'a'}, {'id': 2, 'label': 'b'}, {'id': 3, 'label': 'c'}])
         assert pxt.eval_udf(labels_after, 1) == ['b', 'c']
+
+        # a query built before the model was bound runs over the model's table
+        assert sorted(row['label'] for row in first_two.collect()) == ['a', 'b']
 
     def test_update_all_altered_columns_reversed_dependency(
         self, db_root: DatabaseRoot, is_data_versioned: bool

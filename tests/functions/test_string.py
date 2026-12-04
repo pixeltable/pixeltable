@@ -230,14 +230,12 @@ class TestString:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
         validate_update_status(t.insert({'s': s} for s in self.TEST_STRS), expected_rows=len(self.TEST_STRS))
 
-        # count() doesn't yet support non-SQL Where clauses
         status = t.add_computed_column(parts=t.s.rpartition('IBM'))
         assert status.num_excs == 0
-        res = t.where(t.s.contains('IBM')).select(t.s, t.parts).collect()
+        res = t.select(t.s, t.parts).collect()
+        assert len(res) == len(self.TEST_STRS)
         for row in res:
-            assert len(row['parts']) == 3
-            assert len(row['parts'][0]) == row['s'].rfind('IBM')
-            assert row['parts'][1] == 'IBM'
+            assert row['parts'] == list(row['s'].rpartition('IBM'))
 
     def test_wrap(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
@@ -256,6 +254,18 @@ class TestString:
         res = t.select(t.s, out=t.s.slice(0, 4)).collect()
         for row in res:
             assert row['out'] == row['s'][0:4]
+
+        # slice(stop=n) without a start agrees between the SQL and Python paths, for any n
+        for stop in (0, 3, 1000, -2, -1000):
+            sql_res = t.order_by(t.s).select(t.s, out=t.s.slice(stop=stop)).collect()
+            py_res = t.order_by(t.s).select(out=noop_str(t.s).slice(stop=stop)).collect()
+            expected = [s[:stop] for s in sql_res['s']]
+            assert sql_res['out'] == expected, stop
+            assert py_res['out'] == expected, stop
+        prefix = next(s for s in self.TEST_STRS if len(s) > 10)[:3]
+        hits = t.where(t.s.slice(stop=3) == prefix).order_by(t.s).select(t.s).collect()['s']
+        assert hits == [s for s in self.TEST_STRS if s[:3] == prefix]
+        assert len(hits) > 0
 
     def test_match(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})

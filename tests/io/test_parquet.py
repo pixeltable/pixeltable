@@ -1,5 +1,6 @@
 import datetime
 import pathlib
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -50,6 +51,13 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
                 assert np.array_equal(array_val, expected), f'Row {i}, column {col_name}: arrays differ'
             else:
                 assert actual == expected, f'Row {i}, column {col_name}: {actual} != {expected}'
+
+
+@pxt.udf
+def fail_on_value(i: int, bad_val: int) -> int:
+    if i == bad_val:
+        raise ValueError(f'bad value {i}')
+    return i
 
 
 class TestParquet:
@@ -156,8 +164,7 @@ class TestParquet:
         parquet_dir.mkdir()
         _ = make_test_arrow_table(parquet_dir)
 
-        # This test passes only a directory to the parquet reader. The source_format must be explicit in this case.
-        tab = pxt.io.import_parquet(p('test_parquet'), parquet_path=str(parquet_dir), source_format='parquet')
+        tab = pxt.io.import_parquet(p('test_parquet'), parquet_path=parquet_dir)
         assert p('test_parquet') in pxt.list_tables(p(''))
         assert tab is not None
         num_elts = tab.count()
@@ -181,6 +188,38 @@ class TestParquet:
                 else:
                     assert val == arrow_tup[col]
 
+    def test_array_dtype_round_trip(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('test_dtypes'),
+            {
+                'idx': pxt.Int | None,
+                'f32': pxt.Array[(2,), np.float32] | None,
+                'f64': pxt.Array[(2,), np.float64] | None,
+                'i32': pxt.Array[(2,), np.int32] | None,
+                'u8': pxt.Array[(2,), np.uint8] | None,
+            },
+        )
+        rows = [
+            {
+                'idx': i,
+                'f32': np.array([i, 0.5], dtype=np.float32),
+                'f64': np.array([i + 1e-10, 0.1], dtype=np.float64),
+                'i32': np.array([i, -i], dtype=np.int32),
+                'u8': np.array([i, 255], dtype=np.uint8),
+            }
+            for i in range(3)
+        ]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+
+        export_path = tmp_path / 'export.pq'
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        t2 = pxt.io.import_parquet(p('test_dtypes_rt'), parquet_path=export_path)
+        assert_schema_eq(t2, t)
+        for row, orig in zip(t2.order_by(t2.idx).collect(), t.order_by(t.idx).collect()):
+            for col in ('f32', 'f64', 'i32', 'u8'):
+                assert row[col].dtype == orig[col].dtype and np.array_equal(row[col], orig[col]), col
+
     def test_insert_parquet(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         skip_test_if_not_installed('pyarrow')
@@ -192,7 +231,7 @@ class TestParquet:
         # This test passes only a directory to the parquet reader. The source_format must be explicit in this case.
         tab = pxt.io.import_parquet(p('test_parquet'), parquet_path=str(parquet_dir), source_format='parquet')
         len1 = tab.count()
-        tab.insert(str(parquet_dir), source_format='parquet')
+        tab.insert(parquet_dir, source_format='parquet')
         assert tab.count() == len1 * 2
 
     def test_insert_parquet_nested(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
@@ -338,7 +377,7 @@ class TestParquet:
         assert pa.array(pq2.column('c2'), type='str').equals(pa.array(['row1', 'row2']))
 
         export_file3 = tmp_path / 'test3.pq'
-        pxt.io.export_parquet(t.where(t.c1 == 1), export_file3)
+        pxt.io.export_parquet(t.where(t.c1 == 1), str(export_file3))
         assert export_file3.exists()
         pq3 = parquet.read_table(str(export_file3))
         assert pq3.num_rows == 1
@@ -395,7 +434,7 @@ class TestParquet:
         assert tab is not None
         result_before = tab.order_by(tab.c_id).collect()
 
-        export_path = tmp_path / 'exported.parquet'
+        export_path = tmp_path / 'exported'
         pxt.io.export_parquet(tab.select(), export_path)
         assert export_path.exists()
 
@@ -431,6 +470,58 @@ class TestParquet:
         #   as DataType(timestamp(us, 'default timezone'))
         #   So the schema and value of that column differ.
         #
+
+    def test_export_parquet_if_exists(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_if_exists'), {'a': pxt.Int | None})
+        t.insert([{'a': 1}, {'a': 2}])
+        export_path = tmp_path / 'exported'
+
+        def exported_values() -> list[int]:
+            return sorted(pa_parquet.read_table(str(export_path)).column('a').to_pylist())
+
+        pxt.io.export_parquet(t, export_path, if_exists='replace')
+        assert exported_values() == [1, 2]
+
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='already exists'):
+            pxt.io.export_parquet(t, export_path)
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='already exists'):
+            pxt.io.export_parquet(t, export_path, if_exists='error')
+        assert exported_values() == [1, 2]
+
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match="`if_exists` must be one of: \\['error', 'replace'\\]"):
+            pxt.io.export_parquet(t, export_path, if_exists='append')  # type: ignore[arg-type]
+
+        unrelated = tmp_path / '.old_exported'
+        unrelated.mkdir()
+        (unrelated / 'keep.txt').write_text('keep')
+        t.insert([{'a': 3}])
+        pxt.io.export_parquet(t, export_path, if_exists='replace')
+        assert exported_values() == [1, 2, 3]
+        assert sorted(f.name for f in tmp_path.iterdir()) == ['.old_exported', 'exported']
+        assert (unrelated / 'keep.txt').read_text() == 'keep'
+
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='bad value 3'):
+            pxt.io.export_parquet(t.select(a=fail_on_value(t.a, 3)), export_path, if_exists='replace')
+        assert exported_values() == [1, 2, 3]
+
+        file_path = tmp_path / 'file.parquet'
+        file_path.write_text('not a directory')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a file, not a directory'):
+            pxt.io.export_parquet(t, file_path, if_exists='replace')
+        assert file_path.read_text() == 'not a directory'
+
+        link_path = tmp_path / 'link'
+        link_path.symlink_to(export_path, target_is_directory=True)
+        dangling_path = tmp_path / 'dangling'
+        dangling_path.symlink_to(tmp_path / 'missing', target_is_directory=True)
+        modes: tuple[Literal['error', 'replace'], ...] = ('error', 'replace')
+        for path in (link_path, dangling_path):
+            for mode in modes:
+                with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is a symbolic link'):
+                    pxt.io.export_parquet(t, path, if_exists=mode)
+        assert exported_values() == [1, 2, 3]
+        assert not (tmp_path / 'missing').exists()
 
     def test_export_parquet_image(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path

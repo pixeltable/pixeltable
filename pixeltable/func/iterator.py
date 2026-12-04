@@ -10,15 +10,19 @@ from types import MethodType
 from typing import Any, Callable, ClassVar, Generic, Iterator, Self, TypeVar, overload
 
 from pixeltable import exceptions as excs, exprs, type_system as ts
-from pixeltable.catalog.globals import _POS_COLUMN_NAME, fold_identifier, fold_mapping_keys
+from pixeltable.catalog.globals import (
+    _POS_COLUMN_NAME,
+    fold_identifier,
+    fold_mapping_keys,
+    is_reserved_column_name,
+    is_valid_identifier,
+)
 from pixeltable.exprs.expr import ValidationError
 from pixeltable.func.symbols import import_error_msg, resolve_symbol
 from pixeltable.types import FunctionKind, FunctionMetadata
 
 from .function import function_metadata
-from .signature import Signature
-
-ITERATOR_GUIDE_URL = 'https://docs.pixeltable.com/howto/cookbooks/core/custom-iterators'
+from .signature import PathArgHint, Signature
 
 # We'd like to say bound=dict, but mypy inexplicably doesn't understand that a TypedDict is a dict (!)
 T = TypeVar('T')
@@ -64,6 +68,16 @@ class PxtIterator(abc.ABC, Iterator[T], Generic[T]):
         return None
 
 
+def _check_output_name(name: str) -> None:
+    folded_name = fold_identifier(name)
+    if folded_name == _POS_COLUMN_NAME or is_reserved_column_name(folded_name):
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_CONFIGURATION, f'{name!r} is reserved and cannot be the name of an iterator output.'
+        )
+    if not is_valid_identifier(name):
+        raise excs.RequestError(excs.ErrorCode.INVALID_CONFIGURATION, f'Invalid iterator output name: {name!r}')
+
+
 def _make_outputs(output_schema: dict[str, ts.ColumnType], unstored_cols: list[str]) -> dict[str, 'IteratorOutput']:
     """Build the iterator's output map, keyed by the folded name of the view column each output becomes.
 
@@ -71,11 +85,8 @@ def _make_outputs(output_schema: dict[str, ts.ColumnType], unstored_cols: list[s
     """
     folded_name_to_col_schema = fold_mapping_keys({name: (name, col_type) for name, col_type in output_schema.items()})
     unstored_cols = [fold_identifier(name) for name in unstored_cols]
-    if _POS_COLUMN_NAME in folded_name_to_col_schema:
-        raise excs.RequestError(
-            excs.ErrorCode.INVALID_CONFIGURATION,
-            f'{_POS_COLUMN_NAME!r} is reserved and cannot be the name of an iterator output.',
-        )
+    for orig_name, _ in folded_name_to_col_schema.values():
+        _check_output_name(orig_name)
 
     # is_stored=False: it is not stored separately (it's already stored as part of the rowid).
     outputs = {_POS_COLUMN_NAME: IteratorOutput(orig_name=_POS_COLUMN_NAME, is_stored=False, col_type=ts.IntType())}
@@ -239,11 +250,7 @@ class GeneratingFunction:
         type_hints = typing.get_type_hints(output_schema_type, include_extras=True)
         self._default_output_schema = {}
         for name, type_ in type_hints.items():
-            if fold_identifier(name) == _POS_COLUMN_NAME:
-                raise excs.RequestError(
-                    excs.ErrorCode.INVALID_CONFIGURATION,
-                    f'{_POS_COLUMN_NAME!r} is reserved and cannot be the name of an iterator output.',
-                )
+            _check_output_name(name)
             col_type = ts.ColumnType.from_python_type(type_)
             if col_type is None:
                 raise excs.RequestError(
@@ -291,7 +298,14 @@ class GeneratingFunction:
             bound_args = self.py_sig.bind(*args, **kwargs).arguments
         except TypeError as exc:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Invalid iterator arguments: {exc}') from exc
-        self.signature.validate_args(bound_args, context=f'in iterator `{self.fqn}`')
+        self.signature.validate_args(
+            bound_args,
+            context=f'in iterator `{self.fqn}`',
+            path_arg_hint=PathArgHint(
+                'An iterator runs only as the `iterator=` of a view, on a media column of the base table.',
+                guide='views',
+            ),
+        )
         return bound_args
 
     def __call__(self, *args: Any, **kwargs: Any) -> 'GeneratingFunctionCall':

@@ -18,6 +18,11 @@ if TYPE_CHECKING:
     from pixeltable.io.data_sources import SqlDataSource
 
 
+def _ordering_str(ordering: OrderByClause) -> str:
+    """Return ordering as its expressions, such as 'region, amount descending'."""
+    return ', '.join(f'{item.expr!s}{" descending" if item.asc is False else ""}' for item in ordering)
+
+
 def _is_std_agg_fn_call(e: exprs.Expr) -> bool:
     return isinstance(e, exprs.FunctionCall) and e.is_std_agg_fn_call
 
@@ -183,22 +188,28 @@ class Analyzer:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
                 'Invalid non-aggregate expression in aggregate query: '
-                f'{self.select_list[is_agg_output.index(False)]!s}',
+                f'{self.select_list[is_agg_output.index(False)]!s}. Add it to group_by(), or pass it to an '
+                'aggregate function, such as `pxtf.max()`.',
             )
 
         # check that Where clause and filter doesn't contain aggregates
+        where_agg_hint = (
+            'where() filters rows before aggregation; to filter groups by an aggregate, filter the collected rows of '
+            'the group_by() query.'
+        )
         if self.sql_where_clause is not None and any(
             _is_std_agg_fn_call(e) for e in self.sql_where_clause.subexprs(expr_class=exprs.FunctionCall)
         ):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
-                f'where() cannot contain aggregate functions: {self.sql_where_clause!s}',
+                f'where() cannot contain aggregate functions: {self.sql_where_clause!s}. {where_agg_hint}',
             )
         if self.filter is not None and any(
             _is_std_agg_fn_call(e) for e in self.filter.subexprs(expr_class=exprs.FunctionCall)
         ):
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_EXPRESSION, f'where() cannot contain aggregate functions: {self.filter!s}'
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'where() cannot contain aggregate functions: {self.filter!s}. {where_agg_hint}',
             )
 
         # sort-based aggregation relies on the SQL scan returning rows in group order
@@ -306,19 +317,22 @@ class Analyzer:
         row_builder.set_slot_idxs(self.agg_fn_calls)
         row_builder.set_slot_idxs(self.agg_order_by)
 
-    def get_window_fn_orderings(self) -> list[OrderByClause]:
-        """Return the ordering required by each window function."""
-        orderings: list[OrderByClause] = []
+    def get_window_fn_orderings(self) -> list[tuple[str, OrderByClause]]:
+        """Return each window function call, as a string, with its required ordering."""
+        orderings: list[tuple[str, OrderByClause]] = []
         for fn_call in self.window_fn_calls:
             # window functions require ordering by the group_by/order_by clauses
             group_by_exprs, order_by_exprs = fn_call.get_window_sort_exprs()
             orderings.append(
-                [OrderByItem(e, None) for e in group_by_exprs] + [OrderByItem(e, True) for e in order_by_exprs]
+                (
+                    str(fn_call),
+                    [OrderByItem(e, None) for e in group_by_exprs] + [OrderByItem(e, True) for e in order_by_exprs],
+                )
             )
         return orderings
 
     def get_window_fn_ob_clause(self) -> OrderByClause | None:
-        return combine_order_by_clauses(self.get_window_fn_orderings())
+        return combine_order_by_clauses(ordering for _, ordering in self.get_window_fn_orderings())
 
     def has_agg(self) -> bool:
         """True if there is any kind of aggregation in the query"""
@@ -461,6 +475,20 @@ class Planner:
         ]
 
     @classmethod
+    def check_required_input_columns(
+        cls, path: catalog.TablePath, rows: Iterable[dict[str, Any]], outputs: Iterable[catalog.ColumnVersionMd] | None
+    ) -> None:
+        """Raise an error if a row lacks a value for one of the `required_input_columns()`."""
+        required_col_names = [md.name for md in cls.required_input_columns(path, outputs)]
+        for row in rows:
+            missing_col_names = [name for name in required_col_names if name not in row]
+            if len(missing_col_names) > 0:
+                raise excs.RequestError(
+                    excs.ErrorCode.MISSING_REQUIRED,
+                    f'Missing required column(s) ({", ".join(missing_col_names)}) in row {row}',
+                )
+
+    @classmethod
     def create_compute_plan(
         cls,
         path: catalog.TableVersionPath,
@@ -486,14 +514,7 @@ class Planner:
         base_tv = tvs[0].get()
         assert base_tv.is_insertable
 
-        required_col_names = [md.name for md in cls.required_input_columns(path, outputs)]
-        for row in rows:
-            missing_col_names = [name for name in required_col_names if name not in row]
-            if len(missing_col_names) > 0:
-                raise excs.RequestError(
-                    excs.ErrorCode.MISSING_REQUIRED,
-                    f'Missing required column(s) ({", ".join(missing_col_names)}) in row {row}',
-                )
+        cls.check_required_input_columns(path, rows, outputs)
 
         # columns to materialize, base to target; each level's columns are computed at that level's stage
         compute_qids = {md.qcolid for md in cls.columns_to_compute(path, outputs)}
@@ -670,7 +691,6 @@ class Planner:
         update_targets: dict[catalog.Column, exprs.Expr],
         recompute_targets: list[catalog.Column],
         where: exprs.Expr | None,
-        cascade: bool,
         return_rows: bool,
     ) -> UpdatePlan:
         """Creates a plan to materialize updated rows.
@@ -678,9 +698,8 @@ class Planner:
         The plan:
         - retrieves rows that are visible at the current version of the table
         - materializes all stored columns and the update targets
-        - if cascade is True, recomputes all computed columns that transitively depend on the updated columns
-          and copies the values of all other stored columns
-        - if cascade is False, copies all columns that aren't update targets from the original rows
+        - recomputes all computed columns that transitively depend on the updated columns and copies the values of
+          all other stored columns
 
         Args:
             where: restricts the update to the rows satisfying this predicate, which must be expressible in SQL
@@ -695,9 +714,7 @@ class Planner:
         # Updated cols are columns for which a new value is explicitly provided
         # Recomputed cols are columns for which we need to compute a new value (not necessarily due to upstream change)
         updated_cols = set(update_targets.keys())
-        recomputed_cols = set(recompute_targets)
-        if cascade:
-            recomputed_cols |= target.get_dependent_columns(updated_cols | recomputed_cols)
+        recomputed_cols = set(recompute_targets) | target.get_dependent_columns(updated_cols | set(recompute_targets))
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, updated_cols, recomputed_cols, return_rows
@@ -770,7 +787,10 @@ class Planner:
                         """
                     )
                     .strip()
-                    .format(validation_error=col.value_expr.validation_error.catalog_error_msg()),
+                    .format(validation_error=col.value_expr.validation_error.catalog_error_msg())
+                    + '\nMake the UDF importable again at the same module path, with a signature that matches the '
+                    'stored call, or replace the column expression with `alter_computed_column()`.',
+                    guide='udfs',
                 )
 
     @classmethod
@@ -845,7 +865,9 @@ class Planner:
             return input
 
     @classmethod
-    def _add_cell_reconstruction_node(cls, expr_list: list[exprs.Expr], input: exec.ExecNode) -> exec.ExecNode:
+    def _add_cell_reconstruction_node(
+        cls, expr_list: list[exprs.Expr], sql_col_refs: exprs.ExprSet[exprs.ColumnRef], input: exec.ExecNode
+    ) -> exec.ExecNode:
         """
         Add a CellReconstructionNode, if required by any of the exprs in expr_list.
 
@@ -855,6 +877,9 @@ class Planner:
         2) all array-typed ColumnRefs that are not used as part of a ColumnPropertyRef
         The json-typed ColumnRefs that JsonPaths are anchored on also need the node, which loads their objects that are
         stored in remote chunks.
+        Only ColumnRefs whose slots the SQL scan populates (members of sql_col_refs) are reconstructed. A ColumnRef
+        that appears only inside an expr computed in SQL, or only in an order-by or join clause, has no value in the
+        row.
         """
 
         def json_filter(e: exprs.Expr) -> bool:
@@ -876,20 +901,22 @@ class Planner:
             return isinstance(e, exprs.ColumnRef) and e.col.col_type.is_binary_type()
 
         json_candidates = list(exprs.Expr.list_subexprs(expr_list, filter=json_filter, traverse_matches=False))
-        json_refs = [e for e in json_candidates if isinstance(e, exprs.ColumnRef)]
+        json_refs = [e for e in json_candidates if isinstance(e, exprs.ColumnRef) and e in sql_col_refs]
         json_ref_ids = {e._expr_id for e in json_refs}
         json_path_anchors = [
             e.anchor
             for e in json_candidates
             if isinstance(e, exprs.JsonPath)
             and isinstance(e.anchor, exprs.ColumnRef)
+            and e.anchor in sql_col_refs
             and e.anchor._expr_id not in json_ref_ids
         ]
-        array_candidates = list(exprs.Expr.list_subexprs(expr_list, filter=array_filter, traverse_matches=False))
-        array_refs = [e for e in array_candidates if isinstance(e, exprs.ColumnRef)]
-        binary_refs = list(
-            exprs.Expr.list_subexprs(expr_list, exprs.ColumnRef, filter=binary_filter, traverse_matches=False)
+        array_candidates = exprs.Expr.list_subexprs(expr_list, filter=array_filter, traverse_matches=False)
+        array_refs = [e for e in array_candidates if isinstance(e, exprs.ColumnRef) and e in sql_col_refs]
+        binary_candidates = exprs.Expr.list_subexprs(
+            expr_list, exprs.ColumnRef, filter=binary_filter, traverse_matches=False
         )
+        binary_refs = [e for e in binary_candidates if e in sql_col_refs]
         if len(json_refs) > 0 or len(json_path_anchors) > 0 or len(array_refs) > 0 or len(binary_refs) > 0:
             return exec.CellReconstructionNode(
                 json_refs, array_refs, binary_refs, json_path_anchors, input.row_builder, input=input
@@ -903,10 +930,10 @@ class Planner:
         tbl: catalog.TableVersionPath,
         batch: list[dict[catalog.Column, exprs.Expr]],
         rowids: list[tuple[int, ...]],
-        cascade: bool,
         return_rows: bool,
     ) -> UpdatePlan:
-        """Creates a plan to materialize the rows updated by batch.
+        """Creates a plan to materialize the rows updated by batch, recomputing all computed columns that transitively
+        depend on the updated columns.
 
         Args:
             return_rows: if True, the plan produces complete rows to be returned to the user
@@ -925,7 +952,7 @@ class Planner:
 
         # retrieve all stored cols and all target exprs
         updated_cols = batch[0].keys() - target.primary_key_columns()
-        recomputed_cols = target.get_dependent_columns(updated_cols) if cascade else set()
+        recomputed_cols = target.get_dependent_columns(updated_cols)
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, updated_cols, recomputed_cols, return_rows
@@ -1030,18 +1057,14 @@ class Planner:
         target = view.tbl_version.get()
         recomputed_cols = set(recompute_targets)
 
-        eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
+        eval_cols, select_list, identity_cols = cls._build_update_columns(
             target, set(), recomputed_cols, return_rows=False
         )
-        # Identity columns are all other stored columns that aren't being recomputed
-        # and go through select_list as ColumnRefs (no separate columns= path) unlike other update plans
-        evaluated_cols: list[Column] = identity_cols + eval_cols
-        select_list: list[exprs.Expr] = [exprs.ColumnRef(c.column_version_md()) for c in identity_cols] + eval_exprs
-
         # Read the just-expired rows (v_max == current_version) to copy stored column values
         plan = cls.create_query_plan(
             FromClause(tbls=[view]),
             select_list,
+            columns=identity_cols,
             where_clause=target.predicate,
             ignore_errors=True,
             created_at_current_version=created_at_current_version,
@@ -1049,7 +1072,9 @@ class Planner:
         )
         # Register output columns with the row builder
         plan.row_builder.set_table_output(
-            target, expr_cols=[(col, select_list[i].slot_idx) for i, col in enumerate(evaluated_cols)]
+            target,
+            identity_cols=identity_cols,
+            expr_cols=[(col, select_list[i].slot_idx) for i, col in enumerate(eval_cols)],
         )
         plan = cls._add_cell_materialization_node(plan)
         plan = cls._add_save_node(plan)
@@ -1150,22 +1175,45 @@ class Planner:
             if join_clause.join_predicate is not None and analyzer.sql_elements.get(join_clause.join_predicate) is None:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Join predicate {join_clause.join_predicate!s} not expressible in SQL',
+                    f'Join predicate {join_clause.join_predicate!s} not expressible in SQL: join() evaluates its `on=` '
+                    'condition in SQL, so the condition cannot contain an expression that runs in Python, such as a '
+                    'UDF call. '
+                    'Compute the join key in a stored computed column and join on that column.',
                 )
 
     @classmethod
-    def _combine_orderings(cls, orderings: list[OrderByClause]) -> OrderByClause:
-        """Return an ordering that satisfies all orderings; raises if they conflict."""
-        combined_ordering: OrderByClause = []
-        for ordering in orderings:
+    def _combine_orderings(
+        cls, order_by_clause: OrderByClause, orderings: list[tuple[str, OrderByClause]]
+    ) -> OrderByClause:
+        """Return an ordering that satisfies order_by_clause and every ordering in the (source, ordering) pairs,
+        or raise if two of them conflict. Each source is a clause or function call, as a string.
+        """
+        combined_ordering = order_by_clause
+        for i, (source, ordering) in enumerate(orderings):
             combined = combine_order_by_clauses([combined_ordering, ordering])
-            if combined is None:
+            if combined is not None:
+                combined_ordering = combined
+                continue
+            required = _ordering_str(ordering)
+            if combine_order_by_clauses([order_by_clause, ordering]) is None:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Incompatible ordering requirements: '
-                    f'{print_order_by_clause(combined_ordering)} vs {print_order_by_clause(ordering)}',
+                    'Incompatible ordering requirements: order_by() sorts the rows by '
+                    f'{_ordering_str(order_by_clause)}, but {source} needs them sorted by {required}. Start order_by() '
+                    f'with {required}, or leave out order_by() and sort the collected rows.',
+                    guide='queries',
                 )
-            combined_ordering = combined
+            # combined_ordering merges the earlier orderings, and at least one of them conflicts with this one
+            prior_source, prior_ordering = next(
+                (s, o) for s, o in orderings[:i] if combine_order_by_clauses([o, ordering]) is None
+            )
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Incompatible ordering requirements: {prior_source} sorts the rows by '
+                f'{_ordering_str(prior_ordering)}, but {source} needs them sorted by {required}. Compute them in '
+                'separate queries.',
+                guide='queries',
+            )
         return combined_ordering
 
     @classmethod
@@ -1192,13 +1240,13 @@ class Planner:
                 f'({", ".join(str(e) for e in analyzer.group_by_clause)}) when part of an aggregate query '
                 'cannot run in SQL. As a workaround, you can sort the collected rows.',
             )
-        orderings = [analyzer.order_by_clause, *analyzer.get_window_fn_orderings(), grouping_ordering]
+        orderings = [*analyzer.get_window_fn_orderings(), ('group_by()', grouping_ordering)]
         # agg functions with an ordering requirement are implicitly ascending
         orderings.extend(
-            grouping_ordering + [OrderByItem(e, True) for e in fn_call.get_agg_order_by()]
+            (str(fn_call), grouping_ordering + [OrderByItem(e, True) for e in fn_call.get_agg_order_by()])
             for fn_call in analyzer.agg_fn_calls
         )
-        return cls._combine_orderings(orderings)
+        return cls._combine_orderings(analyzer.order_by_clause, orderings)
 
     @classmethod
     def _add_save_node(cls, input_node: exec.ExecNode) -> exec.ExecNode:
@@ -1351,7 +1399,7 @@ class Planner:
         ctx = exec.ExecContext(row_builder)
 
         # raises if the order_by() clause and the window functions require conflicting orderings
-        _ = cls._combine_orderings([analyzer.order_by_clause, *analyzer.get_window_fn_orderings()])
+        _ = cls._combine_orderings(analyzer.order_by_clause, analyzer.get_window_fn_orderings())
         cls._verify_join_clauses(analyzer)
 
         # materialized in SQL, by the SqlScanNode or SqlJoinNode:
@@ -1442,7 +1490,11 @@ class Planner:
             )
 
         plan = cls._add_prefetch_node(tbl.tbl_version.id, row_builder.unique_exprs, plan)
-        plan = cls._add_cell_reconstruction_node(analyzer.all_exprs, plan)
+        sql_node = plan.get_node(exec.SqlNode)
+        assert sql_node is not None
+        # the SqlNode's select list also has the iterator args and outputs that it adds for unstored iterator columns
+        sql_col_refs = exprs.ExprSet(e for e in sql_node.select_list if isinstance(e, exprs.ColumnRef))
+        plan = cls._add_cell_reconstruction_node(analyzer.all_exprs, sql_col_refs, plan)
 
         if analyzer.filter is not None:
             plan = exec.ExprEvalNode(row_builder, [analyzer.filter], sql_exprs, input=plan)

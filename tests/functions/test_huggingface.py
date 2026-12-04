@@ -35,7 +35,7 @@ def skip_test_if_no_sam3() -> None:
         pytest.skip(f'SAM 3 is not available in transformers {transformers.__version__}')
 
 
-@pytest.mark.skip_merge_queue  # Downloads Hugging Face models
+@pytest.mark.resource_intensive  # Downloads Hugging Face models
 @pytest.mark.xdist_group('large_model')
 @rerun_on_network_error()
 @pytest.mark.skipif(sysconfig.get_platform() == 'linux-aarch64', reason='Not supported on Linux ARM')
@@ -199,7 +199,6 @@ class TestHuggingface:
         # Test appropriate typing
         assert t.get_metadata()['columns']['featured_object']['type_'] == 'String | None'
 
-    @pytest.mark.resource_intensive
     def test_detr_for_segmentation(self, uses_db: None, sample_file_server: SampleFileServer) -> None:
         skip_test_if_no_config('token', 'hf')
         skip_test_if_not_installed('transformers')
@@ -314,7 +313,6 @@ class TestHuggingface:
                 seg=sam3_for_segmentation(t.img, input_boxes=[[1.0, 2.0, 3.0, 4.0]], input_boxes_labels=[1, 0])
             )
 
-    @pytest.mark.resource_intensive  # 24-45 minutes on a standard runner
     def test_sam3_for_video_segmentation(self, uses_db: None) -> None:
         skip_test_if_not_installed('transformers', 'torchvision')
         skip_test_if_no_sam3()
@@ -471,6 +469,17 @@ class TestHuggingface:
                 assert 'score' in item
         assert results[0]['sentiment'][0]['label_text'] == 'positive'
         assert results[1]['sentiment'][0]['label_text'] == 'negative'
+
+        t.add_computed_column(
+            sentiment_all=text_classification(
+                t.text, model_id='cardiffnlp/twitter-roberta-base-sentiment-latest', top_k=5
+            )
+        )
+        for result in t.select(t.sentiment_all).collect():
+            items = result['sentiment_all']
+            assert sorted(item['label_text'] for item in items) == ['negative', 'neutral', 'positive']
+            scores = [item['score'] for item in items]
+            assert scores == sorted(scores, reverse=True)
 
     def test_image_captioning(self, uses_db: None, sample_file_server: SampleFileServer) -> None:
         skip_test_if_no_config('token', 'hf')
@@ -639,7 +648,7 @@ class TestHuggingface:
         t.add_computed_column(
             image=text_to_image(
                 t.prompt,
-                model_id='stable-diffusion-v1-5/stable-diffusion-v1-5',
+                model_id='hf-internal-testing/tiny-sd-pipe',
                 height=256,
                 width=256,
                 seed=42,
@@ -662,11 +671,12 @@ class TestHuggingface:
         test_prompt = 'turn this into a red circle'
 
         # Test with Stable Diffusion
+        t.add_computed_column(small_img=t.img.resize((256, 192)))
         t.add_computed_column(
             modified_image=image_to_image(
-                t.img,
+                t.small_img,
                 t.prompt,
-                model_id='stable-diffusion-v1-5/stable-diffusion-v1-5',
+                model_id='hf-internal-testing/tiny-sd-pipe',
                 model_kwargs={'strength': 0.5, 'num_inference_steps': 10},
             )
         )
@@ -674,12 +684,11 @@ class TestHuggingface:
         validate_update_status(
             t.insert(img=sample_file_server.url(SAMPLE_IMAGE_FILE_PATH), prompt=test_prompt), expected_rows=1
         )
-        res = t.select(t.modified_image, width=t.img.width, height=t.img.height).collect()[0]
+        res = t.select(t.modified_image, width=t.small_img.width, height=t.small_img.height).collect()[0]
         img = res['modified_image']
         assert img.size == (res['width'], res['height'])
         assert np.asarray(img).std() > 0
 
-    @pytest.mark.resource_intensive
     def test_image_to_video(self, uses_db: None, sample_file_server: SampleFileServer) -> None:
         skip_test_if_no_config('token', 'hf')
         skip_test_if_not_installed('transformers')

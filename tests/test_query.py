@@ -356,6 +356,20 @@ class TestQuery:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
             _ = t.order_by(t.c1.upper).collect()
 
+    def test_order_by_unselected_json_and_array(self, db_root: DatabaseRoot) -> None:
+        """order_by() on a Json or Array column gives the same order whether or not the column is selected."""
+        t = pxt.create_table(
+            db_root.make_catalog_path('order_by_unselected'),
+            {'id': pxt.Int, 'j': pxt.Json, 'a': pxt.Array[(2,), pxt.Int]},
+        )
+        t.insert([{'id': i, 'j': {'k': 10 - i}, 'a': np.array([10 - i, i])} for i in range(4)])
+
+        for col in (t.j, t.a):
+            for asc in (True, False):
+                expected = [3, 2, 1, 0] if asc else [0, 1, 2, 3]
+                assert t.order_by(col, asc=asc).select(t.id, col).collect()['id'] == expected
+                assert t.order_by(col, asc=asc).select(t.id).collect()['id'] == expected
+
     def test_expr_unique_id(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
         # Multiple constants with the same string representation but different types must be unique (Expr._expr_id)
@@ -762,12 +776,15 @@ class TestQuery:
         t = small_img_tbl
         # Python-only filter forces a non-SQL plan
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=re.escape('count() cannot be used: query plan contains a non-SQL node'),
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used: count() runs in SQL')
         ):
             _ = t.where(t.img.width > 100).count()
 
         t = test_tbl
+        # grouping by a Json column runs in Python
+        for q in (t.group_by(t.c6), t.select(t.c6).distinct()):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('or distinct() over a Json column')):
+                _ = q.count()
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape('count() cannot be used with limit() or offset()')
         ):
@@ -1299,7 +1316,7 @@ class TestQuery:
 
         # check invalidation on insert
         t_size = t.count()
-        t.insert(row_id=t_size)
+        t.insert(row_id=t_size, c_image=get_image_files()[0])
         ds3 = t.to_pytorch_dataset(image_format='pt')
         assert isinstance(ds3, PixeltablePytorchDataset)
         assert ds3.path != ds1.path, 'different path should be used'
@@ -1308,6 +1325,27 @@ class TestQuery:
         ds4 = t.select(t.row_id).to_pytorch_dataset(image_format='pt')
         assert isinstance(ds4, PixeltablePytorchDataset)
         assert ds4.path != ds3.path, 'different select list, hence different path should be used'
+
+    @pytest.mark.db_roots('proxy', reason='exports that run the query locally reject a hosted table')
+    def test_hosted_exports(self, db_root: DatabaseRoot) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('images'), {'image': pxt.Image, 'annotations': pxt.Json})
+        query = t.select({'image': t.image, 'annotations': t.annotations})
+        where = t.where(t.image != None)
+        for export, name in (
+            (t.to_coco_dataset, 'to_coco_dataset()'),
+            (query.to_coco_dataset, 'to_coco_dataset()'),
+            (t.to_pytorch_dataset, 'to_pytorch_dataset()'),
+            (query.to_pytorch_dataset, 'to_pytorch_dataset()'),
+            (lambda: pxt.io.export_images_as_fo_dataset(t, t.image), 'export_images_as_fo_dataset()'),
+            (
+                lambda: pxt.io.export_images_as_fo_dataset(where, t.image),  # type: ignore[arg-type]
+                'export_images_as_fo_dataset()',
+            ),
+        ):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'{re.escape(name)} is not supported for hosted'
+            ):
+                export()
 
     @pytest.mark.db_roots('local', reason='exports a COCO dataset to the local filesystem')
     def test_to_coco(self, uses_db: None) -> None:
@@ -1368,6 +1406,31 @@ class TestQuery:
         with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED) as exc_info:
             _ = t.select(t.annotations[0]).to_coco_dataset()
         assert 'missing key "image"' in str(exc_info.value).lower()
+
+    @pytest.mark.db_roots('local', reason='exports datasets to the local filesystem')
+    def test_export_null_image(self, uses_db: None) -> None:
+        """The null-image error names the column or expression that produced the image."""
+        t = pxt.create_table('images', {'i': pxt.Int, 'image': pxt.Image | None, 'annotations': pxt.Json})
+        annotations = [{'bbox': [0, 0, 10, 10], 'category': 'cat'}]
+        t.insert(
+            [
+                {'i': 0, 'image': get_image_files()[0], 'annotations': annotations},
+                {'i': 1, 'image': None, 'annotations': annotations},
+            ]
+        )
+
+        cases = [
+            (image, re.escape(f'Cannot export a null image from {image_str!r}'))
+            for image, image_str in ((t.image, 'image'), (t.image.rotate(90), 'image.rotate(90)'))
+        ]
+        for image, match in cases:
+            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
+                t.select({'image': image, 'annotations': t.annotations}).to_coco_dataset()
+
+        skip_test_if_not_installed('torch', 'torchvision', 'pyarrow')
+        for image, match in cases:
+            with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=match):
+                t.select(image).to_pytorch_dataset()
 
     def test_distinct(self, db_root: DatabaseRoot, reload_tester: ReloadTester, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path

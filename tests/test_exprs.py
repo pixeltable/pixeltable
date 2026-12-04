@@ -10,9 +10,11 @@ import math
 import operator
 import os
 import re
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -21,7 +23,8 @@ import pytest
 
 import pixeltable as pxt
 import pixeltable.type_system as ts
-from pixeltable import catalog, exprs, functions as pxtf
+import pixeltable.utils.image as image_utils
+from pixeltable import catalog, exceptions as excs, exprs, functions as pxtf
 from pixeltable.exprs import ColumnRef, Expr, Literal
 from pixeltable.functions.globals import cast
 from pixeltable.functions.video import legacy_frame_iterator
@@ -203,21 +206,30 @@ class TestExprs:
         rows = t.select(t.c2, a=t.c4 & True, b=True & t.c4, c=t.c4 | False, d=False | t.c4).order_by(t.c2).collect()
         assert all(r['a'] == r['b'] == r['c'] == r['d'] == (r['c2'] % 2 == 1) for r in rows)
 
-        with pytest.raises(TypeError, match='needs to be an expression that returns a boolean'):
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH, match='c4: & requires Bool operands, but the other operand has type `Int`'
+        ):
             _ = t.c4 & 5
-        with pytest.raises(TypeError, match='needs to be an expression that returns a boolean'):
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH, match=r'c4: \| requires Bool operands, but the other operand has type `String`'
+        ):
             _ = t.c4 | 'x'
+        with pxt_raises(
+            pxt.ErrorCode.TYPE_MISMATCH, match='c4: & requires Bool operands, but the other operand has type `Int`'
+        ):
+            _ = t.c4 & t.c2
 
         # a non-bool column must fail at construction too, in both operand orders (t.c2 is Int)
-        with pytest.raises(TypeError, match='Expression does not return a boolean'):
+        not_bool = 'requires Bool operands, but this expression has type `Int`'
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=f'c2: & {not_bool}'):
             _ = t.c2 & True
-        with pytest.raises(TypeError, match='Expression does not return a boolean'):
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=f'c2: & {not_bool}'):
             _ = True & t.c2
-        with pytest.raises(TypeError, match='Expression does not return a boolean'):
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=rf'c2: \| {not_bool}'):
             _ = t.c2 | False
-        with pytest.raises(TypeError, match='Expression does not return a boolean'):
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=rf'c2: \| {not_bool}'):
             _ = False | t.c2
-        with pytest.raises(TypeError, match='Expression does not return a boolean'):
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=f'c2: & {not_bool}'):
             _ = t.c2 & t.c4
 
     def test_exception_handling(self, test_tbl: pxt.Table) -> None:
@@ -539,6 +551,69 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH) as exc_info:
             t.select(t.c6 + t.c2.apply(math.floor, col_type=pxt.Int)).collect()
         assert '+ requires numeric types, but left operand has type `dict`' in str(exc_info.value)
+
+    def test_unsupported_operand(self, test_tbl: pxt.Table) -> None:
+        """An operand that is neither an expression nor a literal raises TYPE_MISMATCH."""
+        t = test_tbl
+        td = datetime.timedelta(hours=1)
+        cases: list[tuple[Callable[[], Expr], str]] = [
+            (lambda: t.c2 + object(), r'c2: the other operand of \+ needs to be .* `object`'),
+            (lambda: object() - t.c2, r'c2: the other operand of - needs to be .* `object`'),
+            (lambda: t.c3 < object(), r'c3: the other operand of < needs to be .* `object`'),
+            (lambda: t.c1 + object(), r'c1: the other operand of \+ needs to be .* `object`'),
+            (lambda: object() + t.c1, r'c1: the other operand of \+ needs to be .* `object`'),
+            (
+                lambda: t.c5 * td,
+                r'c5: \* is not defined for a timedelta; a timedelta can only be added to or subtracted',
+            ),
+            (
+                lambda: t.c5 > td,
+                r'c5: > is not defined for a timedelta; a timedelta can only be added to or subtracted',
+            ),
+            (lambda: t.c3 < td, r'c3: < is not defined for a timedelta; `timedelta.total_seconds\(\)`'),
+            (lambda: td / t.c3, r'c3: / is not defined for a timedelta; `timedelta.total_seconds\(\)`'),
+            (lambda: t.c4 & object(), r'c4: the other operand of & needs to be .* `object`'),
+            (lambda: object() & t.c4, r'c4: the other operand of & needs to be .* `object`'),
+            (lambda: t.c4 | object(), r'c4: the other operand of \| needs to be .* `object`'),
+        ]
+        for make_expr, match in cases:
+            with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=match):
+                _ = make_expr()
+
+    def test_operand_hints(self, db_root: DatabaseRoot) -> None:
+        """The error for an operand of the wrong type says how to compute the intended value, where Pixeltable
+        has a way."""
+        t = pxt.create_table(
+            db_root.make_catalog_path('operands'),
+            {
+                's': pxt.String,
+                'n': pxt.Int,
+                'j': pxt.Json,
+                'ts': pxt.Timestamp,
+                'd': pxt.Date,
+                'b': pxt.Bool,
+                'img': pxt.Image,
+            },
+        )
+        cases: list[tuple[Callable[[], Expr], str, excs.GuideTopic | None]] = [
+            (lambda: t.s + t.n, r'`String` and `Int`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: 1 + t.s, r'`Int` and `String`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: t.n + t.s, r'`String`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: t.s + t.j, 'Cast the Json value to a String', 'json'),
+            (lambda: t.j + t.s, 'Cast the Json value to a String', 'json'),
+            (lambda: t.ts + 1, 'Shift a Timestamp', 'expressions'),
+            (lambda: 1 - t.ts, 'Shift a Timestamp', 'expressions'),
+            (lambda: t.d + 1, 'Shift a Date', 'expressions'),
+            (lambda: t.d - t.d, 'returns the days between two Dates', 'expressions'),
+            (lambda: t.b * 2, 'Cast a Bool to a number', 'expressions'),
+            # no hint
+            (lambda: t.s / t.n, 'left operand has type `String`$', None),
+            (lambda: t.ts * 2, 'left operand has type `Timestamp`$', None),
+            (lambda: t.img + 1, 'left operand has type `Image`$', None),
+        ]
+        for make_expr, match, guide in cases:
+            with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=match, guide=guide):
+                _ = make_expr()
 
     @pytest.mark.parametrize('backfill', [True, False], ids=['backfill', 'insert'])
     def test_int_mod(self, db_root: DatabaseRoot, backfill: bool) -> None:
@@ -1205,6 +1280,12 @@ class TestExprs:
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
 
+        # an index after a key selected on a list applies to each element of the list
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='index the list before the key', guide='json'):
+            _ = t.col.f4.f4a[-1]
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'cannot resolve \[3\] on primitive type `String`$'):
+            _ = t.col.f1[3]
+
         # an unknown method/property on such a json path raises, like any missing attribute
         with pytest.raises(AttributeError):
             _ = t.col.img.not_a_method
@@ -1270,8 +1351,12 @@ class TestExprs:
             assert row3['output'] == row_col['out3']
             assert row4['output'] == row_col['out4']
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.', guide='json'):
             t.c6.f5.map(lambda x: x and False)
+        # an error in the lambda keeps its guide
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Shift a Timestamp', guide='expressions') as exc:
+            t.c6.f5.map(lambda x: x.astype(pxt.Timestamp) + 1)
+        assert str(exc.value).count('See: pxt guide') == 1
 
         reload_tester.run_reload_test()
 
@@ -1324,7 +1409,9 @@ class TestExprs:
         assert all(r1['output'] == rc['fout1'] for r1, rc in zip(res1, res_col))
         assert all(r3['output'] == rc['fout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.', guide='json'
+        ):
             t.c6.f5.filter(lambda x: x and False)
 
         reload_tester.run_reload_test()
@@ -1383,7 +1470,7 @@ class TestExprs:
         assert all(r2['output'] == rc['sout2'] for r2, rc in zip(res2, res_col))
         assert all(r3['output'] == rc['sout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.', guide='json'):
             t.c6.f5.sort(key=lambda x: x and False)
 
         reload_tester.run_reload_test()
@@ -1858,7 +1945,7 @@ class TestExprs:
         # apply() creates a function without a fully-qualified path, which can't be used in a computed column
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c1_str' uses `str\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c1_str' uses `str\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c1_str=t.c1.apply(str))
 
@@ -1936,7 +2023,7 @@ class TestExprs:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('base'), {'c2': pxt.Int | None, 's': pxt.String | None})
         t.insert([{'c2': i, 's': str(i)} for i in range(10)])
-        match = r'was created with `\.apply\(\)` or defined as a local'
+        match = r'has no module path that Pixeltable can import'
 
         # computed column
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
@@ -2160,7 +2247,7 @@ class TestExprs:
         _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).show(100)
 
         # conflicting ordering requirements
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
@@ -2169,8 +2256,10 @@ class TestExprs:
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Incompatible ordering requirements'):
-            _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2).collect()
+        for asc, ordering in ((True, 'c2'), (False, 'c2 descending')):
+            match = f'sorts the rows by {ordering}, but .* needs them sorted by c4, c3'
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='queries'):
+                _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2, asc=asc).collect()
 
         # backfill works
         t.add_computed_column(c9=pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3))
@@ -2340,7 +2429,7 @@ class TestExprs:
         from pixeltable.functions import count, sum
 
         # check that aggregates don't show up in the wrong places
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'where\(\) cannot contain aggregate functions'):
             # aggregate in where clause
             _ = t.group_by(t.c2 % 2).where(sum(t.c2) > 0).select(sum(t.c2)).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
@@ -2355,6 +2444,8 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
             # uncalled method in group_by clause
             _ = t.group_by(t.c1.upper).select(count(t.c2)).collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="missing a required argument: 'val'"):
+            _ = count()
 
     def test_agg_row_independent_exprs(self, db_root: DatabaseRoot) -> None:
         """An expression that references no column is valid inside, beside and combined with an aggregate."""
@@ -2433,6 +2524,17 @@ class TestExprs:
             match=r"Argument 'eggs' in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression",
         ):
             udf1(eggs=bool)
+        # sum() has several signatures, count() one
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 2 in call to 'pixeltable.functions.globals.sum' is not a valid Pixeltable expression",
+        ):
+            pxtf.sum(t.c2, bool)
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 1 in call to 'pixeltable.functions.globals.count' is not a valid Pixeltable expression",
+        ):
+            pxtf.count(bool)
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):
@@ -2732,6 +2834,132 @@ class TestExprs:
         (name,) = res.schema.keys()
         assert catalog.is_valid_identifier(name)
         assert res[name] == [None, 1]
+
+    def test_image_load(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        # an image that the user opened with PIL.Image.open() is not decoded yet. Two UDF calls on pool threads read
+        # it at the same time, and both get the decoded image.
+        t = pxt.create_table(p('lazy'), {'img': pxt.Image})
+        t.add_computed_column(rot=t.img.rotate(90))
+        t.add_computed_column(small=t.img.resize((32, 32)))
+        rows = [{'img': PIL.Image.open(f)} for f in get_image_files()[:8]]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+
+    def test_image_save(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        files = get_image_files()[:2]
+        t = pxt.create_table(p('imgs'), {'img': pxt.Image})
+        t.add_computed_column(rot=t.img.rotate(90))
+        t.add_computed_column(rot_copy=t.img.rotate(90))
+        validate_update_status(t.insert({'img': f} for f in files), expected_rows=len(files))
+
+        # two columns with the same expr share one slot: the image is saved once and both columns store its url
+        res = t.select(rot_url=t.rot.fileurl, copy_url=t.rot_copy.fileurl).collect()
+        assert all(url is not None for url in res['rot_url'])
+        assert res['rot_url'] == res['copy_url']
+
+        # Eight threads save one image as jpeg and as tiff at the same time, and each save gives the bytes of a lone
+        # save. This calls to_bytes() and not a query, because a query rarely runs two saves of one image close enough
+        # together for one save to use the encoder settings of the other.
+        shared_img = PIL.Image.effect_noise((16, 16), 32).convert('RGB')
+        formats = ['jpeg', 'tiff'] * 5000
+        lone_save = {image_format: image_utils.to_bytes(shared_img, image_format) for image_format in ('jpeg', 'tiff')}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            saved = list(pool.map(lambda image_format: image_utils.to_bytes(shared_img, image_format), formats))
+        assert saved == [lone_save[image_format] for image_format in formats]
+
+    @pytest.mark.db_roots('local', reason='patches PIL in the test process and reads stored files by local path')
+    def test_image_decode(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
+        p = db_root.make_catalog_path
+        files = get_image_files()[:8]
+        open_thread_names: list[str] = []
+        pil_open = PIL.Image.open
+
+        def tracking_open(*args: Any, **kwargs: Any) -> PIL.Image.Image:
+            open_thread_names.append(threading.current_thread().name)
+            return pil_open(*args, **kwargs)
+
+        monkeypatch.setattr(PIL.Image, 'open', tracking_open)
+        t = pxt.create_table(p('imgs'), {'img': pxt.Image})
+        t.add_computed_column(rot=t.img.rotate(90))
+        t.add_computed_column(same_file=image_path_as_image(t.img.localpath))
+
+        # An insert decodes each image file once on the cpu pool. The thread of a decode is not visible through the
+        # API, so this test tracks PIL.Image.open().
+        validate_update_status(t.insert({'img': f} for f in files), expected_rows=len(files))
+        assert sum(name.startswith('pxt-cpu') for name in open_thread_names) == len(files)
+
+        # a query decodes each image once on the cpu pool, although two UDF calls read it
+        open_thread_names.clear()
+        res = t.select(out1=t.img.rotate(90), out2=t.img.rotate(180)).collect()
+        assert len(res) == len(files)
+        assert len(open_thread_names) == len(files)
+        assert all(name.startswith('pxt-cpu') for name in open_thread_names)
+
+        # a query on a column with on_read validation also decodes each image once on the cpu pool
+        t_on_read = pxt.create_table(p('on_read'), {'img': pxt.Image}, media_validation='on_read')
+        validate_update_status(t_on_read.insert({'img': f} for f in files), expected_rows=len(files))
+        open_thread_names.clear()
+        res = t_on_read.select(out=t_on_read.img.rotate(90)).collect()
+        assert len(res) == len(files)
+        assert sum(name.startswith('pxt-cpu') for name in open_thread_names) == len(files)
+
+        # a UDF that returns the path of an image file stores that file unchanged
+        res = t.select(src=t.img.localpath, stored=t.same_file.localpath).collect()
+        for src_path, stored_path in zip(res['src'], res['stored'], strict=True):
+            assert Path(src_path).read_bytes() == Path(stored_path).read_bytes()
+
+        # The unstored tile column of a view reads the base image outside the dispatch order. A query that reads the
+        # tiles and also passes the base image to a UDF gets both.
+        v = pxt.create_view(p('tiles'), t, iterator=pxtf.image.tile_iterator(t.img, tile_size=(256, 256)))
+        res = v.select(tile_width=v.tile.width, rot=v.img.rotate(90)).collect()
+        assert len(res) == v.count()
+        assert all(width == 256 for width in res['tile_width'])
+        assert all(img is not None for img in res['rot'])
+
+        # a stored image file that fails to decode gives an error for the cell of the UDF call that reads it, for a
+        # run_in_thread UDF (rotate) and for an unmarked UDF (convert)
+        t = pxt.create_table(p('corrupt'), {'img': pxt.Image})
+        validate_update_status(t.insert([{'img': PIL.Image.new('RGB', (8, 8))}]), expected_rows=1)
+        stored_path = t.select(path=t.img.localpath).collect()['path'][0]
+        Path(stored_path).write_bytes(b'not an image')
+        assert t.add_computed_column(rot=t.img.rotate(90), on_error='ignore').num_excs == 1
+        assert t.add_computed_column(gray=t.img.convert('L'), on_error='ignore').num_excs == 1
+        res = t.select(rot_err=t.rot.errortype, gray_err=t.gray.errortype).collect()
+        assert res['rot_err'] == res['gray_err'] == ['UnidentifiedImageError']
+        # without on_error='ignore', the failed decode fails the query with the error of the UDF call
+        for expr in (t.img.rotate(90), t.img.convert('L')):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='encountered exception UnidentifiedImageError'):
+                t.select(expr).collect()
+
+        # A decode holds up only the readers of its image. Each decode below waits until a UDF on another column of
+        # the same query has run. The query finishes only if that UDF does not wait for the decodes.
+        t = pxt.create_table(p('gate'), {'id': pxt.Int, 'img': pxt.Image})
+        validate_update_status(t.insert({'id': i, 'img': f} for i, f in enumerate(files)), expected_rows=len(files))
+        decode_gate.clear()
+        image_load = image_utils.load
+
+        def gated_load(path: str) -> PIL.Image.Image:
+            assert decode_gate.wait(timeout=30)
+            return image_load(path)
+
+        monkeypatch.setattr(image_utils, 'load', gated_load)
+        res = t.select(id=open_decode_gate(t.id), rot=t.img.rotate(90)).collect()
+        assert sorted(res['id']) == list(range(len(files)))
+
+
+@pxt.udf
+def image_path_as_image(path: str) -> PIL.Image.Image:
+    return path  # type: ignore[return-value]
+
+
+decode_gate = threading.Event()
+
+
+@pxt.udf
+def open_decode_gate(x: int) -> int:
+    decode_gate.set()
+    return x
 
 
 @pxt.udf

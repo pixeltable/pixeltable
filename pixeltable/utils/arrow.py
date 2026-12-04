@@ -9,6 +9,7 @@ import pyarrow as pa
 
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
+import pixeltable.utils.image as image_utils
 
 if TYPE_CHECKING:
     import pixeltable as pxt
@@ -63,6 +64,10 @@ def to_pxt_type(arrow_type: pa.DataType, nullable: bool) -> ts.ColumnType | None
         pt = PA_TO_PXT_TYPES[arrow_type]
         return pt.copy(nullable=nullable) if pt is not None else None
     elif isinstance(arrow_type, pa.FixedShapeTensorType):
+        value_type = arrow_type.value_type
+        if pa.types.is_integer(value_type) or pa.types.is_floating(value_type):
+            np_dtype = np.dtype(value_type.to_pandas_dtype())
+            return ts.ArrayType(shape=tuple(arrow_type.shape), dtype=np_dtype, nullable=nullable)
         dtype = to_pxt_type(arrow_type.value_type, nullable)
         if dtype is None:
             return None
@@ -253,7 +258,7 @@ def record_batches_from_rows(
                                 val = f.read()
                         else:
                             buf = io.BytesIO()
-                            val.save(buf, format='png')
+                            image_utils.save(val, buf, format='png')
                             val = buf.getvalue()
                     elif not isinstance(val, bytes):
                         raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'unknown image type {type(val)}')

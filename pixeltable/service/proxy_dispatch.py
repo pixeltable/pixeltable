@@ -520,19 +520,12 @@ def _compute(request: ProxyRequest, tbl: LocalTable) -> Any:
 
 def _update(request: ProxyRequest, tbl: LocalTable) -> Any:
     kwargs = _deserialize_args(request)
-    return tbl.update(
-        kwargs['value_spec'], where=kwargs['where'], cascade=kwargs['cascade'], return_rows=kwargs['return_rows']
-    )
+    return tbl.update(kwargs['value_spec'], where=kwargs['where'], return_rows=kwargs['return_rows'])
 
 
 def _batch_update(request: ProxyRequest, tbl: LocalTable) -> Any:
     kwargs = _deserialize_args(request)
-    return tbl.batch_update(
-        kwargs['rows'],
-        cascade=kwargs['cascade'],
-        if_not_exists=kwargs['if_not_exists'],
-        return_rows=kwargs['return_rows'],
-    )
+    return tbl.batch_update(kwargs['rows'], if_not_exists=kwargs['if_not_exists'], return_rows=kwargs['return_rows'])
 
 
 def _delete(request: ProxyRequest, tbl: LocalTable) -> Any:
@@ -569,7 +562,7 @@ def _add_computed_column(request: ProxyRequest, tbl: LocalTable) -> Any:
 
 def _alter_computed_column(request: ProxyRequest, tbl: LocalTable) -> Any:
     kwargs = _deserialize_args(request)
-    return tbl.alter_computed_column(recompute=kwargs['recompute'], cascade=kwargs['cascade'], **kwargs['columns'])
+    return tbl.alter_computed_column(recompute=kwargs['recompute'], **kwargs['columns'])
 
 
 def _drop_column(request: ProxyRequest, tbl: LocalTable) -> None:
@@ -620,9 +613,12 @@ def _drop_index(request: ProxyRequest, tbl: LocalTable) -> None:
 
 def _recompute_columns(request: ProxyRequest, tbl: LocalTable) -> Any:
     kwargs = _deserialize_args(request)
-    return tbl.recompute_columns(
-        *kwargs['columns'], where=kwargs['where'], errors_only=kwargs['errors_only'], cascade=kwargs['cascade']
-    )
+    return tbl.recompute_columns(*kwargs['columns'], where=kwargs['where'], errors_only=kwargs['errors_only'])
+
+
+def _check_recompute(request: ProxyRequest, tbl: LocalTable) -> Any:
+    kwargs = _deserialize_args(request)
+    return tbl._check_recompute(*kwargs['columns'], errors_only=kwargs['errors_only'])
 
 
 def _get_path(request: ProxyRequest, tbl: LocalTable) -> Any:
@@ -763,6 +759,7 @@ _TABLE_HANDLERS: dict[tuple[str, str], Callable[[ProxyRequest, 'LocalTable'], An
     ('Table', 'drop_embedding_index'): _drop_embedding_index,
     ('Table', 'drop_index'): _drop_index,
     ('Table', 'recompute_columns'): _recompute_columns,
+    ('Table', '_check_recompute'): _check_recompute,
 }
 
 # (class, method) -> output converter, for the methods whose result can carry media. handle() applies the
