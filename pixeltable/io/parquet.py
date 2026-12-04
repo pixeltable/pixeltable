@@ -82,8 +82,9 @@ def _export_parquet(
         reject_null_images: raise an error for a null image instead of exporting it.
     """
     import pyarrow as pa
+    import pyarrow.parquet as pq
 
-    from pixeltable.utils.arrow import to_record_batches
+    from pixeltable.utils.arrow import to_arrow_schema, to_record_batches
 
     if if_exists not in ('error', 'replace'):
         raise excs.RequestError(
@@ -136,13 +137,20 @@ def _export_parquet(
             if reject_null_images
             else {}
         )
-        for batch_num, record_batch in enumerate(to_record_batches(query, partition_size_bytes)):
+        num_parts = 0
+        for num_parts, record_batch in enumerate(to_record_batches(query, partition_size_bytes), start=1):
             for name, expr in image_exprs.items():
                 if record_batch.column(name).null_count > 0:
                     raise null_image_error(expr)
-            output_path = temp_path / f'part-{batch_num:05d}.parquet'
+            output_path = temp_path / f'part-{num_parts - 1:05d}.parquet'
             arrow_tbl = pa.Table.from_batches([record_batch])
-            pa.parquet.write_table(arrow_tbl, str(output_path))
+            pq.write_table(arrow_tbl, str(output_path))
+
+        if num_parts == 0:
+            # Without values to infer a JSON type, use the Parquet-compatible null type.
+            json_types = {name: pa.null() for name, col_type in schema.items() if col_type.is_json_type()}
+            arrow_schema = to_arrow_schema(schema, json_types)
+            pq.write_table(arrow_schema.empty_table(), str(temp_path / 'part-00000.parquet'))
 
 
 def import_parquet(
