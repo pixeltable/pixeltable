@@ -2412,6 +2412,12 @@ class TestExprs:
             match='window functions without order_by are not supported in computed columns',
         ):
             t.add_computed_column(m=group_min)
+        update_match = r'update\(\) values cannot contain window functions without order_by'
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=update_match):
+            t.update({'v': group_min}, where=t.id > 2)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=update_match):
+            t.where(t.id > 2).update({'v': group_min + 1})
+        assert t.order_by(t.id).select(t.v).collect()['v'] == [5, 3, 7, 9, 1]
 
         t.add_computed_column(seen=pxtf.count(t.id, group_by=t.key, order_by=t.v))
         res = t.where(t.seen > 1).select(t.id).collect()

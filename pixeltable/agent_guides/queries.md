@@ -137,7 +137,7 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or `pxtf.max()`, over arguments and `group_by=` expressions of the same
   kind. A UDF, a user-defined aggregate or a nested window function in it raises `needs to be expressible in SQL`.
   It also raises in a `group_by()` query, with `sample()`, with a UDF call or an image property such as `t.img.width`
-  in `where()`, and in a computed column.
+  in `where()`, in a computed column, and in an `update()` value.
 - `where()` cannot contain a window function: it raises `where() cannot contain window functions`. Select the window
   function and filter the collected rows, or, for a window function with `order_by=`, add it as a stored computed
   column and filter on that column.
