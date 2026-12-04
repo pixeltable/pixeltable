@@ -42,7 +42,7 @@ PXT_TO_PA_TYPES: dict[type[ts.ColumnType], pa.DataType] = {
     ts.UUIDType: pa.uuid(),
     ts.BoolType: pa.bool_(),
     ts.IntType: pa.int64(),
-    ts.FloatType: pa.float32(),
+    ts.FloatType: pa.float64(),  # postgres FLOAT is double precision
     ts.BinaryType: pa.binary(),
     ts.ImageType: pa.binary(),  # inline image
     ts.AudioType: pa.string(),  # path
