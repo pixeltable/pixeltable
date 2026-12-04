@@ -15,13 +15,14 @@ import platform
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
 import uuid
 from types import FrameType
-from typing import Any, Callable, Generator, Iterator, get_args
+from typing import Any, Callable, Generator, Iterator, NoReturn, get_args
 
 import psutil
 import pytest
@@ -81,6 +82,8 @@ def pytest_addoption(parser: argparsing.Parser) -> None:
 def pytest_configure(config: PytestConfig) -> None:
     global DO_RERUN  # noqa: PLW0603
     DO_RERUN = not config.getoption('--no-rerun')
+    if not hasattr(config, 'workerinput'):
+        config.stash[_TIMED_OUT_DIR] = tempfile.mkdtemp(prefix='pxt-timed-out-')
     if hasattr(signal, 'SIGUSR1'):
         # CI sends SIGUSR1 to the pytest controller and its xdist workers shortly before the test step's timeout, for a
         # stack dump of a hang outside any test, where faulthandler_timeout has no effect. The dump goes to a dup of
@@ -88,6 +91,29 @@ def pytest_configure(config: PytestConfig) -> None:
         fd = os.dup(2)
         signal.signal(signal.SIGUSR1, lambda signum, frame: _dump_asyncio_tasks(fd))
         faulthandler.register(signal.SIGUSR1, file=fd, all_threads=True, chain=True)
+
+
+def pytest_unconfigure(config: PytestConfig) -> None:
+    if _TIMED_OUT_DIR in config.stash:
+        shutil.rmtree(config.stash[_TIMED_OUT_DIR], ignore_errors=True)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    """Give each xdist worker the directory where _on_test_timeout() records the tests that ran past
+    faulthandler_timeout."""
+    node.workerinput[_TIMED_OUT_DIR_KEY] = node.config.stash[_TIMED_OUT_DIR]
+
+
+_TIMED_OUT_DIR = pytest.StashKey[str]()
+_TIMED_OUT_DIR_KEY = 'pxt_timed_out_dir'
+
+
+def _timed_out_marker(item: pytest.Item) -> pathlib.Path | None:
+    timed_out_dir = getattr(item.config, 'workerinput', {}).get(_TIMED_OUT_DIR_KEY)
+    if timed_out_dir is None:
+        return None
+    return pathlib.Path(timed_out_dir) / hashlib.sha256(item.nodeid.encode()).hexdigest()
 
 
 # Fixtures that download a Hugging Face model. Any test requesting one of these is implicitly a
@@ -204,6 +230,9 @@ def _requires_init_env(item: pytest.Item) -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
+    marker = _timed_out_marker(item)
+    if marker is not None and marker.exists():
+        pytest.skip('ran past faulthandler_timeout in an earlier xdist worker, which reported it as crashed')
     current_test = os.environ.get('PYTEST_CURRENT_TEST')
     _logger.info(f'Running Pixeltable test: {current_test}')
     _clear_model_caches()
@@ -251,34 +280,65 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     gone while another process holds its pipes. The SIGUSR1 dump in CI also skips Windows.
 
     A hung test can't be interrupted reliably, and it would otherwise hold its worker, and the CI step, until the
-    step's timeout. When a worker exits, xdist fails its current test as crashed and starts a replacement worker for
-    the remaining tests. Without xdist, the test keeps running, eg in a debugger.
+    step's timeout. When a worker exits, xdist fails its current test as crashed and starts a replacement worker. With
+    --dist loadgroup, xdist also puts the crashed test back on the queue, so the worker first records it, and
+    pytest_runtest_setup() skips a recorded test. Without xdist, the test keeps running, eg in a debugger.
+
+    The lock makes the test's completion and the worker's exit mutually exclusive: a timer that fires as the test
+    finishes can't end the worker during the next test.
     """
     timer: threading.Timer | None = None
     finished = threading.Event()
+    lock = threading.Lock()
     timeout = float(item.config.getini('faulthandler_timeout') or 0)
     if timeout > 0:
         fd = item.config.stash[fault_handler_stderr_fd_key]
-        timer = threading.Timer(timeout, _on_test_timeout, args=(item, fd, timeout, finished))
+        timer = threading.Timer(timeout, _on_test_timeout, args=(item, fd, timeout, finished, lock))
         timer.daemon = True
         timer.start()
     try:
         return (yield)  # noqa: B901
     finally:
-        finished.set()
+        with lock:
+            finished.set()
         if timer is not None:
             timer.cancel()
 
 
-def _on_test_timeout(item: pytest.Item, fd: int, timeout: float, finished: threading.Event) -> None:
-    _dump_child_processes(item, fd)
-    _dump_asyncio_tasks(fd)
-    worker = os.environ.get('PYTEST_XDIST_WORKER')
-    if worker is None or finished.is_set():
-        return
+def _on_test_timeout(
+    item: pytest.Item, fd: int, timeout: float, finished: threading.Event, lock: threading.Lock
+) -> None:
+    try:
+        try:
+            _dump_child_processes(item, fd)
+        except Exception as e:
+            _write_dump(fd, [f'Child process dump of pid {os.getpid()} failed: {e!r}'])
+        _dump_asyncio_tasks(fd)
+    finally:
+        marker = _timed_out_marker(item)
+        if marker is not None:
+            with lock:
+                if not finished.is_set():
+                    _end_worker(item, fd, timeout, marker)
+
+
+def _end_worker(item: pytest.Item, fd: int, timeout: float, marker: pathlib.Path) -> NoReturn:
+    """Record item as timed out, kill this worker's child processes, whose fixture cleanup won't run, and exit."""
     with contextlib.suppress(OSError):
-        os.write(fd, f'Ending xdist worker {worker}: {item.nodeid} ran for more than {timeout:.0f}s\n'.encode())
+        marker.touch()
+    worker = os.environ.get('PYTEST_XDIST_WORKER')
+    _write_dump(fd, [f'Ending xdist worker {worker}: {item.nodeid} ran for more than {timeout:.0f}s'])
+    with contextlib.suppress(Exception):
+        for child in psutil.Process().children(recursive=True):
+            with contextlib.suppress(psutil.Error):
+                if not child.name().startswith('postgres'):
+                    child.kill()
     os._exit(1)
+
+
+def _write_dump(fd: int, lines: list[str]) -> None:
+    with contextlib.suppress(OSError):
+        os.write(fd, ('\n'.join(lines) + '\n').encode(errors='backslashreplace'))
 
 
 _MAX_DUMPED_TASKS = 50
@@ -289,12 +349,13 @@ def _dump_asyncio_tasks(fd: int) -> None:
 
     Task.print_stack() shows only a suspended task's outermost coroutine; the await chain shows where the task waits,
     eg in an HTTP client's connect or read. A link without a frame, such as the async_generator_asend object of
-    ExecNode.__iter__()'s step, exposes the generator it wraps only to gc.get_referents(). Safe to call from any thread,
-    which only reads the tasks' state.
+    ExecNode.__iter__()'s step, exposes the generator it wraps only to gc.get_referents(). Safe to call from any thread:
+    it only reads the tasks' state. The scan checks each object's type rather than isinstance(), which raises
+    ReferenceError for a dead weakref.proxy.
     """
     lines = [f'Pending asyncio tasks of pid {os.getpid()}:']
     try:
-        loops = [o for o in gc.get_objects() if isinstance(o, asyncio.AbstractEventLoop) and o.is_running()]
+        loops = [o for o in gc.get_objects() if issubclass(type(o), asyncio.AbstractEventLoop) and o.is_running()]
         tasks = [task for loop in loops for task in asyncio.all_tasks(loop)]
         for task in tasks[:_MAX_DUMPED_TASKS]:
             lines.append(f'  {task!r}')
@@ -328,8 +389,7 @@ def _dump_asyncio_tasks(fd: int) -> None:
             lines.append('  none')
     except Exception as e:
         lines.append(f'  {e!r}')
-    with contextlib.suppress(OSError):
-        os.write(fd, ('\n'.join(lines) + '\n').encode())
+    _write_dump(fd, lines)
 
 
 def _dump_child_processes(item: pytest.Item, fd: int) -> None:
@@ -353,8 +413,7 @@ def _dump_child_processes(item: pytest.Item, fd: int) -> None:
             lines.append(f'  pid {child.pid}: {e!r}')
     if len(children) == 0:
         lines.append('  none')
-    with contextlib.suppress(OSError):
-        os.write(fd, ('\n'.join(lines) + '\n').encode())
+    _write_dump(fd, lines)
 
 
 def pytest_runtest_teardown(item: pytest.Item) -> None:
