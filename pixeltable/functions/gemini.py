@@ -233,12 +233,13 @@ async def generate_content(
                     img = PIL.Image.open(io.BytesIO(blob['data']))
                     img.load()
                     blob['data'] = img
+        usage = result.get('usage_metadata')
+        if usage is not None and usage.get('thoughts_token_count') is not None:
+            # Gemini counts thinking tokens apart from the candidate tokens, but they are output tokens too
+            n_out = (usage.get('candidates_token_count') or 0) + usage['thoughts_token_count']
+            usage = {**usage, 'candidates_token_count': n_out}
         telemetry_schemas.record_token_usage(
-            f'{__name__}.generate_content',
-            model,
-            result.get('usage_metadata'),
-            'prompt_token_count',
-            'candidates_token_count',
+            f'{__name__}.generate_content', model, usage, 'prompt_token_count', 'candidates_token_count'
         )
         return result
 
@@ -446,9 +447,10 @@ async def generate_video(
     if client.vertexai:
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'generate_video() currently supports only the Gemini Developer API. '
-            'Unset GOOGLE_GENAI_USE_VERTEXAI and set GEMINI_API_KEY or GOOGLE_API_KEY to use it. '
-            'If you need Vertex AI support, please open an issue at https://github.com/pixeltable/pixeltable/issues.',
+            'generate_video() supports only the Gemini Developer API, not Vertex AI. Set `GEMINI_API_KEY`, or '
+            '`api_key` in the `[gemini]` section of `$PIXELTABLE_HOME/config.toml`; either selects the Developer API '
+            'even when `GOOGLE_GENAI_USE_VERTEXAI` is set.',
+            guide='providers',
         )
 
     contents: list[dict[str, str]] = []

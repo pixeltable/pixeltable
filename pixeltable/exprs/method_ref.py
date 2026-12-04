@@ -30,7 +30,13 @@ class MethodRef(Expr):
         self.fn = FunctionRegistry.get().lookup_type_method(base_expr.col_type.type_enum, method_name)
         if self.fn is None:
             # This has to be an `AttributeError`, or tab-completion won't work properly in ipython.
-            raise AttributeError(f'Unknown method (of type {base_expr.col_type}): {method_name}')
+            type_name = base_expr.col_type.type_name()
+            hint = (
+                ''
+                if base_expr.col_type.is_invalid_type()
+                else f'. `pxt functions --on {type_name}` lists the methods and properties of {type_name}.'
+            )
+            raise AttributeError(f'Unknown method (of type {base_expr.col_type}): {method_name}{hint}')
         self.components = [base_expr]
         self._expr_id = self._create_id()
 

@@ -71,7 +71,7 @@ def service_diff(
         app_file=app_file,
         target=target,
         services=[
-            _service_diff(name, service, running.get(name), app_info, target, otel, keep_release)
+            _service_diff(name, service, running.get(name), manager.is_local, app_info, target, otel, keep_release)
             for name, service in sorted(app_info.services.items())
             if service_name is None or name == service_name
         ],
@@ -380,6 +380,7 @@ def _service_diff(
     name: str,
     service: _ServiceInfo,
     running: service_instance.ServiceInstance | None,
+    is_local: bool,
     app_info: _AppInfo,
     target: PxtPath,
     otel: bool,
@@ -408,8 +409,8 @@ def _service_diff(
             for field, value in current.changes(declared).model_dump(exclude_none=True).items():
                 ops.append(ServiceChangeOp.resources(field, getattr(current, field), value))
 
-    hosted = running is not None and not isinstance(running.record, LocalServiceInstanceRecord)
-    keeping = hosted and keep_release
+    hosted = not is_local
+    keeping = hosted and running is not None and keep_release
     target_db_fingerprint = None if keeping else app_info.target_db_fingerprint
     if target_db_fingerprint is None and app_info.db_uri != '' and not keeping:
         ops.append(ServiceChangeOp.needs_db_update(command=f'pxt db update {app_info.db_uri}'))
@@ -463,9 +464,7 @@ def _service_diff(
         resolution = 'create'
     elif any(op.destructive for op in ops):
         resolution = 'update_destructive'
-    elif len(ops) > 0 or (
-        not isinstance(running.record, LocalServiceInstanceRecord) and running.record.error is not None
-    ):
+    elif len(ops) > 0 or (hosted and running.record.error is not None):
         resolution = 'update_additive'
     else:
         resolution = 'up_to_date'
@@ -480,6 +479,7 @@ def _service_diff(
         receipt=receipt if hosted and receipt is not None and not receipt.observed else None,
         state=None if running is None else running.state,
         endpoint=None if running is None else running.endpoint,
+        is_local=is_local,
         catalog_path=target,
         kind=service.kind,
         resolution=resolution,

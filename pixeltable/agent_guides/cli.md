@@ -55,6 +55,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
   OS.
 - `pxt service update` restarts a running service when its routes, the project's files or `--otel` have changed.
 - A restarted service keeps its port.
+- `pxt service update app.py my_app ingest --port 8000` serves `ingest` on port 8000; `--port` works only when the
+  command starts one service.
 - `pxt service update` fails while the tables differ from the models; it exits 1 with a
   `next: pxt schema update ...` line.
 - `pxt service list` prints each service's endpoint, process id and routes; with `--json`, each service is an object
@@ -66,6 +68,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
   stops it.
 - `pxt service run app.py my_app` serves one service in the foreground and records nothing, so `pxt service list` and
   `pxt service stop` do not see it.
+- `pxt service run` serves on port 8000 unless given `--port`.
+- A service fails to start when another process uses its port.
 - `pxt recompute my_app/docs title_upper` recomputes stored values; `pxt guide tables` says which rows and columns it
   recomputes.
 
@@ -74,13 +78,14 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 - `pxt schema`, `pxt service` and `pxt db` exit 0 when done or when nothing is pending, and exit 1 on an error.
 - A `diff`, or an `update` or `prune` with `-n`, exits 2 when changes are pending.
 - Every command exits 3 on a refusal.
-- These commands ask for confirmation: `pxt service update` when it starts or restarts a service, including the first
-  start; `pxt schema update` with a destructive change; the `prune` subcommands, `pxt drop`, `pxt drop-dir`,
+- These commands ask for confirmation: `pxt service update` when it redeploys a running local service, for any
+  reason; `pxt schema update` with a destructive change; the `prune` subcommands, `pxt drop`, `pxt drop-dir`,
   `pxt recompute`, `pxt revert`, `pxt db update` and `pxt db delete`.
 - `-f` skips the confirmation.
-- An additive `pxt schema update` runs without asking.
+- An additive `pxt schema update` runs without asking, and so does a `pxt service update` that only starts services,
+  such as the first one, or updates hosted services, which keep serving until their new pods are ready.
 - Without a terminal, a command that would ask exits 3 and prints a `next:` line on stderr with the command to rerun:
-  `next: pxt service update app.py my_app -f  # start or restart 1 service(s)`.
+  `next: pxt service update app.py my_app -f  # start or restart 1 service(s), interrupting 1 running service(s)`.
 - `pxt schema update` refuses to drop a column or an index, and `pxt service update` refuses to change or remove a
   route, unless given `--allow-destructive`.
 - On that refusal, the command exits 3 and applies nothing, not even the additive changes; its `next:` line repeats
@@ -89,6 +94,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 - With `--json`, the output is one JSON document on stdout.
 - On a failure, the document also has `error_code`, `message` and `retryable`, and `retry_after` and `next` when they
   apply.
+- When a guide explains the error, the message ends with a line such as `See: pxt guide tables`, and the document has
+  `guide`, such as `"guide": "tables"`.
 - `next` is a list of `{"command": ..., "effect": ...}`.
 - The error message also goes to stderr.
 
@@ -96,6 +103,7 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 
 - A catalog path separates directories with `/`: `my_app/docs`. `pxt count my_app.docs` exits 2 with
   `pxt paths use '/' as the separator`.
+- A name in a catalog path starts with a letter and contains only ASCII letters, digits, `_` and `-`.
 - `pxt rows my_app/docs` prints the first 10 rows.
 - `pxt rows` leaves out unstored computed columns unless `--cols` lists them, since it would have to compute them.
 - `pxt get my_app/docs d1` looks up a row by primary key.

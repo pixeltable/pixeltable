@@ -213,7 +213,6 @@ class RecomputeBody(BaseModel):
     path: str
     columns: list[str]
     errors_only: bool = False
-    cascade: bool = True
     dry_run: bool = False  # validate the request as the real run does and report the plan, without recomputing
 
 
