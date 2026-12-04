@@ -343,6 +343,7 @@ class FunctionCall(Expr):
 
     @property
     def is_partition_window_fn_call(self) -> bool:
+        """A window function call without order_by, whose value covers its entire partition."""
         return self.is_window_fn_call and len(self.order_by) == 0
 
     def get_window_sort_exprs(self) -> tuple[list[Expr], list[Expr]]:
@@ -370,6 +371,7 @@ class FunctionCall(Expr):
         # we currently can't translate aggregate functions with ordering to SQL
         if len(self.order_by) > 0:
             return None
+        # Postgres rejects nested window function calls, and a nested aggregate would require a grouped query
         if self.is_window_fn_call and any(
             c.contains_(cls=FunctionCall, filter=lambda e: bool(e.is_agg_fn_call)) for c in self.components
         ):

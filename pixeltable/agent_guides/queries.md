@@ -134,13 +134,15 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   `pxtf.min(t.at, group_by=t.key)` is the earliest `at` of the row's key. The group contains the rows that pass
   `where()`, including rows outside `limit()`, `head()` or `tail()`.
 - A window function without `order_by=` currently supports only built-in functions that are expressible in SQL:
-  `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or `pxtf.max()`, over arguments and `group_by=` expressions of the same
-  kind. A UDF, a user-defined aggregate or a nested window function in it raises `needs to be expressible in SQL`.
-  It also raises in a `group_by()` query, with `sample()`, with a UDF call or an image property such as `t.img.width`
-  in `where()`, in a computed column, and in an `update()` value.
-- `where()` cannot contain a window function: it raises `where() cannot contain window functions`. Select the window
-  function and filter the collected rows, or, for a window function with `order_by=`, add it as a stored computed
-  column and filter on that column.
+  `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or `pxtf.max()`, but not `min()` or `max()` of a `Bool`. Its arguments
+  and `group_by=` expressions can contain columns, operators and built-in functions that are expressible in SQL. A
+  UDF call or a window function in them, or a user-defined aggregate, raises `needs to be expressible in SQL`.
+- A window function without `order_by=` also raises in a `group_by()` or aggregate query, in `distinct()`, with
+  `sample()`, with a UDF call or an image property such as `t.img.width` in `where()`, in a computed column, and in
+  an `update()` value.
+- `where()` and `join()` `on=` cannot contain a window function: they raise `where() cannot contain window functions`
+  and ``join() `on=` cannot contain window functions``. Select the window function and filter the collected rows,
+  or, for a window function with `order_by=`, add it as a stored computed column and filter on that column.
 - A query with a window function with `order_by=` returns its rows sorted by the function's `group_by=` expressions,
   then by its `order_by=` expressions in ascending order.
 - `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`

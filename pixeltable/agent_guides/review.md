@@ -86,15 +86,7 @@ to compute such a value: it runs one query per row.
 Why: a `group_by()` query computes per-group values in the database and returns one row per group. A loop recomputes
 them in Python from every row, and a `@pxt.query` called per row runs one query for each row.
 
-Instead: compute the per-group value with a `group_by()` query, then look it up by key for each row in Python.
-`join()` takes a table, not a query, so the grouped query cannot be joined back to its table:
-
-    first = signups.group_by(signups.email_key).select(signups.email_key, first_at=pxtf.min(signups.signed_up_at))
-    first_at = {r['email_key']: r['first_at'] for r in first.collect()}
-    rows = signups.select(signups.signup_id, signups.email_key, signups.signed_up_at).collect()
-    duplicates = [r['signup_id'] for r in rows if r['signed_up_at'] > first_at[r['email_key']]]
-
-For the group's value on each row, select a window aggregate without `order_by=`, which takes one query
+Instead: select a window function without `order_by=`, which gives each row the value over its group in one query
 (`pxt guide queries`):
 
     rows = signups.select(
@@ -103,6 +95,12 @@ For the group's value on each row, select a window aggregate without `order_by=`
         first_at=pxtf.min(signups.signed_up_at, group_by=signups.email_key),
     ).collect()
     duplicates = [r['signup_id'] for r in rows if r['signed_up_at'] > r['first_at']]
+
+For one row per group, use a `group_by()` query, and look up its rows by key in Python. `join()` takes a table, not a
+query, so the grouped query cannot be joined back to its table:
+
+    first = signups.group_by(signups.email_key).select(signups.email_key, first_at=pxtf.min(signups.signed_up_at))
+    first_at = {r['email_key']: r['first_at'] for r in first.collect()}
 
 A value that is fixed once the row arrives, such as an earlier near-duplicate found with `similarity()`, does not need
 a query per row on every read: make the `@pxt.query` call a column, which runs once per row, on insert.
