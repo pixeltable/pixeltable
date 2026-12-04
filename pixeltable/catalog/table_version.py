@@ -135,9 +135,9 @@ class ViewPropagationInput:
     modified_cols: list[Column]
     # computed columns of the target table and its views that depend on modified_cols
     recomputed_cols: list[Column]
-    # For data-versioned tables, this is the value of next_row_id before the insert. rowids are incrementing, thus,
-    # among the rows created in the current version, rowids that are lower than this indicate an updated row, and
-    # the rest are inserted rows.
+    # For data-versioned tables, this is the root table's next_row_id before the insert. rowids are incrementing, thus,
+    # among the rows created in the current version, root rowids that are lower than this indicate an updated row, and
+    # the rest are inserted rows. Views compare their first rowid column, which holds the root rowid, not (rowid, pos).
     # This is None for operational tables, or if the operation had no insert plan.
     first_inserted_rowid: int | None
 
@@ -1399,7 +1399,7 @@ class TableVersion:
 
     def _new_rowids(self) -> tuple[int, Iterator[int]] | tuple[None, None]:
         """Return the first new rowid of a data-versioned table and a generator of new rowids, starting at it and
-        advancing next_row_id.
+        advancing _tbl_md.next_row_id.
 
         Returns (None, None) for an operational table.
         """
@@ -1690,6 +1690,8 @@ class TableVersion:
 
         Args:
             status: the status of the writes to this table
+            prop_input: how the write changed this table, for propagation to its views
+            timestamp: the creation time of the views' new versions; the caller has already bumped this table's version
             print_stats: if True, print the profile of each plan that loads new rows into a view
 
         Returns:
