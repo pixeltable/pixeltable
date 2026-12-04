@@ -145,6 +145,46 @@ class TestLanceDb:
         pxt.io.export_lancedb(query, db_path, 'test', if_exists='append')
         assert lancedb.connect(str(db_path)).open_table('test').count_rows() == 0
 
+    def test_export_empty_json_query(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
+        skip_test_if_not_installed('lance', 'lancedb')
+        import lancedb
+        import pyarrow as pa
+
+        t = pxt.create_table(db_root.make_catalog_path('test_empty_json'), {'i': pxt.Int, 'payload': pxt.Json})
+        row = {'i': 1, 'payload': {'score': 2}}
+        t.insert([row])
+        query = t.where(t.i < 0)
+        db_path = tmp_path / 'test_lancedb'
+        missing_type = r"Cannot infer types for JSON columns \['payload'\].*`schema_overrides`"
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=missing_type):
+            pxt.io.export_lancedb(query, db_path, 'test')
+        assert not db_path.exists()
+
+        payload_type = pa.struct([('score', pa.int32())])
+        overrides = {'payload': payload_type}
+        pxt.io.export_lancedb(query, db_path, 'test', schema_overrides=overrides)
+        db = lancedb.connect(str(db_path))
+        lance_tbl = db.open_table('test')
+        assert lance_tbl.schema.field('payload').type == payload_type
+        assert lance_tbl.count_rows() == 0
+
+        pxt.io.export_lancedb(t, db_path, 'test', if_exists='append', schema_overrides=overrides)
+        version = db.open_table('test').version
+        pxt.io.export_lancedb(query.select(other=t.payload), db_path, 'test', if_exists='append')
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=missing_type):
+            pxt.io.export_lancedb(
+                query, db_path, 'test', if_exists='overwrite', schema_overrides={'payload': pa.null()}
+            )
+
+        lance_tbl = db.open_table('test')
+        assert lance_tbl.version == version
+        assert lance_tbl.to_arrow().to_pylist() == [row]
+
+        pxt.io.export_lancedb(query, db_path, 'test', if_exists='overwrite', schema_overrides=overrides)
+        lance_tbl = db.open_table('test')
+        assert lance_tbl.schema.field('payload').type == payload_type
+        assert lance_tbl.count_rows() == 0
+
     def test_export_query_udf(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
         """An export that calls a query UDF in every batch succeeds and leaves no event loop open."""
         skip_test_if_not_installed('lance', 'lancedb')

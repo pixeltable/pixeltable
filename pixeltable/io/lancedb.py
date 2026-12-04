@@ -5,8 +5,9 @@ import os
 import queue
 import shutil
 from concurrent import futures
+from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping
 
 import pixeltable as pxt
 import pixeltable.exceptions as excs
@@ -24,6 +25,8 @@ def export_lancedb(
     table_name: str,
     batch_size_bytes: int = 128 * 2**20,
     if_exists: Literal['error', 'overwrite', 'append'] = 'error',
+    *,
+    schema_overrides: Mapping[str, pa.DataType] | None = None,
 ) -> None:
     """
     Exports a Query's data to a LanceDB table.
@@ -44,12 +47,18 @@ def export_lancedb(
 
             - `'error'`: raise an error
             - `'overwrite'`: overwrite the existing table
-            - `'append'`: append to the existing table
+            - `'append'`: append to the existing table. A query that returns zero rows leaves the table unchanged.
+        schema_overrides: Mapping from query output column names to PyArrow data types. When a query returns zero
+            rows and the export creates or overwrites a table, each JSON column requires a non-null Arrow type,
+            such as `pa.struct([('score', pa.int64())])` for objects with an integer `score` field.
     """
     Env.get().require_package('lance')
     Env.get().require_package('lancedb')
 
     import lancedb
+    import pyarrow as pa
+
+    from pixeltable.utils.arrow import to_arrow_schema, to_record_batches
 
     if if_exists not in ('error', 'overwrite', 'append'):
         raise excs.RequestError(
@@ -62,6 +71,21 @@ def export_lancedb(
         query = table_or_query.select()
     else:
         query = table_or_query
+
+    overrides = dict(schema_overrides or {})
+    if overrides:
+        unknown_names = overrides.keys() - query.schema.keys()
+        if unknown_names:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f'Columns in `schema_overrides` are missing from the query output: {", ".join(sorted(unknown_names))}. '
+                'Use query output column names as the keys in `schema_overrides`.',
+            )
+        for name, arrow_type in overrides.items():
+            if not isinstance(arrow_type, pa.DataType):
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT, f'Pass a PyArrow data type for {name!r} in `schema_overrides`.'
+                )
 
     db_uri = Path(db_uri)
     db_exists = False
@@ -86,43 +110,54 @@ def export_lancedb(
             # table doesn't exist
             pass
 
-        if lance_tbl is None or if_exists == 'overwrite':
-            mode = 'overwrite' if lance_tbl is not None else 'create'
-            _write_batches(query, batch_size_bytes, lambda batches: db.create_table(table_name, batches, mode=mode))
-        else:
-            _write_batches(query, batch_size_bytes, lance_tbl.add)
+        with contextlib.closing(to_record_batches(query, batch_size_bytes, overrides)) as batches:
+            first_batch = next(batches, None)
+            if lance_tbl is not None and if_exists == 'append':
+                if first_batch is not None:
+                    _write_batches(chain([first_batch], batches), lance_tbl.add)
+                return
 
-    except Exception as e:
+            mode = 'overwrite' if lance_tbl is not None else 'create'
+            if first_batch is not None:
+                _write_batches(
+                    chain([first_batch], batches), lambda batches: db.create_table(table_name, batches, mode=mode)
+                )
+                return
+
+            schema = query.schema
+            untyped_json = [
+                name
+                for name, col_type in schema.items()
+                if col_type.is_json_type() and pa.types.is_null(overrides.get(name, pa.null()))
+            ]
+            if untyped_json:
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    f'Cannot infer types for JSON columns {untyped_json} because the query returned zero rows. '
+                    'Pass a non-null PyArrow data type for each of these columns in `schema_overrides`.',
+                )
+            db.create_table(table_name, schema=to_arrow_schema(schema, overrides), mode=mode)
+
+    except Exception:
         # cleanup
         if not db_exists:
             shutil.rmtree(db_uri)
-        raise e
+        raise
 
 
-def _write_batches(query: pxt.Query, batch_size_bytes: int, write: Callable[[Iterator[pa.RecordBatch]], Any]) -> None:
+def _write_batches(record_batches: Iterator[pa.RecordBatch], write: Callable[[Iterator[pa.RecordBatch]], Any]) -> None:
     """Compute the query's record batches and pass an iterator over them to write(), which runs on a new thread.
 
     lancedb advances the iterator on its own threads, so the query runs on the calling thread instead.
     """
-    import pyarrow as pa
-
-    from pixeltable.utils.arrow import to_arrow_schema, to_record_batches
-
     # maxsize=2: overlap computing the next batch with lancedb's processing of the current one
     batches: queue.Queue = queue.Queue(maxsize=2)
 
     def queued_batches() -> Iterator[pa.RecordBatch]:
-        empty = True
         while (batch := batches.get()) is not _END:
             if batch is None:
                 raise RuntimeError('export_lancedb() stopped')
-            empty = False
             yield batch
-        if empty:
-            # no rows: still hand lancedb the query's schema. JSON columns have no values to infer a type from,
-            # so they use the null type
-            json_types = {name: pa.null() for name, col_type in query.schema.items() if col_type.is_json_type()}
-            yield pa.RecordBatch.from_pylist([], schema=to_arrow_schema(query.schema, json_types))
 
     def drain(_: futures.Future) -> None:
         # write() no longer reads the queue; unblock put()
@@ -134,7 +169,7 @@ def _write_batches(query: pxt.Query, batch_size_bytes: int, write: Callable[[Ite
         writer = executor.submit(write, queued_batches())
         writer.add_done_callback(drain)
         try:
-            for batch in to_record_batches(query, batch_size_bytes):
+            for batch in record_batches:
                 if writer.done():
                     break
                 batches.put(batch)

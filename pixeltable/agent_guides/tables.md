@@ -127,6 +127,13 @@ docs.delete(where=docs.id == 3)
 - `status.num_rows` counts the changed rows.
 - For a compare-and-set, put the expected current value in the `where` of `update()` and check `status.num_rows`.
 
+## Exporting rows
+
+- `pxt.io.export_lancedb()` requires a concrete Arrow type in `schema_overrides=` for each Json column when a query
+  returns zero rows and the export creates or overwrites a LanceDB table. Use output column names as keys, for example
+  `schema_overrides={'payload': pa.struct([('score', pa.int64())])}` for a `payload` column with integer `score` fields.
+- `pxt.io.export_lancedb(if_exists='append')` leaves an existing LanceDB table unchanged when the query returns zero rows.
+
 ## Computed columns
 
 - An insert computes the computed columns of the new rows in the same operation.

@@ -1,7 +1,7 @@
 import datetime
 import io
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Iterator, Mapping, cast
 
 import numpy as np
 import PIL.Image
@@ -188,7 +188,7 @@ def _to_record_batch(
 
 def to_record_batches(
     query: 'pxt.Query', batch_size_bytes: int, schema_overrides: Mapping[str, pa.DataType] | None = None
-) -> Iterator[pa.RecordBatch]:
+) -> Generator[pa.RecordBatch, None, None]:
     # KNOWN RACE: schema is snapshotted here, outside any xact; query.cursor() below opens
     # its own xact internally and re-resolves the schema. For SELECT * queries, a concurrent
     # schema mutation between these two reads can produce a layout mismatch.
