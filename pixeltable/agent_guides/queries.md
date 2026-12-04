@@ -130,14 +130,18 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   collected rows instead.
 - An aggregate with `group_by=` and `order_by=` arguments is a window function, with one value per row:
   `pxtf.sum(t.amount, group_by=t.region, order_by=t.id)` is a running total per region.
-- Known issue (PXT-1801): an aggregate with `group_by=` and no `order_by=` returns a running value instead of the
-  group's value. `pxtf.min(t.at, group_by=t.key)` gives each row the minimum over that row and the rows before it, in
-  the order in which Pixeltable reads them. For the group's value, run a `group_by()` query and look up its rows by
-  key.
-- Known issue (PXT-1802): a window function in `where()` selects the wrong rows. Select the window function instead,
-  and filter the results in Python.
-- A query with a window function returns its rows sorted by the function's `group_by=` expressions, then by its
-  `order_by=` expressions in ascending order.
+- An aggregate with `group_by=` and no `order_by=` gives each row the value over its entire group:
+  `pxtf.min(t.at, group_by=t.key)` is the earliest `at` of the row's key. The group contains the rows that pass
+  `where()`, including rows outside `limit()`, `head()` or `tail()`.
+- A window function without `order_by=` runs in the database. It takes `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or
+  `pxtf.max()`, with arguments and `group_by=` expressions that run in SQL; a UDF, a user-defined aggregate or a
+  nested window function raises `needs to be expressible in SQL`. It also raises in a `group_by()` query, with
+  `sample()`, with a `where()` that runs in Python, and in a computed column.
+- `where()` cannot contain a window function: it raises `where() cannot contain window functions`. Select the window
+  function and filter the collected rows, or, for a window function with `order_by=`, add it as a stored computed
+  column and filter on that column.
+- A query with a window function with `order_by=` returns its rows sorted by the function's `group_by=` expressions,
+  then by its `order_by=` expressions in ascending order.
 - `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`
   expression may sort descending. With the running total above, `order_by(t.region)` and
   `order_by(t.region, t.id, t.amount)` work, while `order_by(t.amount)` and `order_by(t.region, t.amount)` raise
