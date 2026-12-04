@@ -68,7 +68,9 @@ over one, and optionally an `iterator`; its class body refers to the base's colu
 `this`. An `indexes()` method declares a model's indexes, the counterpart of `__indexes__`:
 
 ```ts
-const titleEmbedding = pxt.fn('udfs.title_embedding'); // a Python UDF in the project
+import { huggingface, image } from '@pixeltable/sdk/functions';
+
+const clip = huggingface.clip.using({ modelId: 'openai/clip-vit-base-patch32' });
 
 export class Films extends TableModel('films') {
   title = pxt.string();
@@ -77,7 +79,7 @@ export class Films extends TableModel('films') {
   thumbnail = this.poster.resize([64, 64]);
 
   indexes() {
-    return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.title, { embedding: titleEmbedding })];
+    return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.poster, { embedding: clip })];
   }
 }
 
@@ -95,8 +97,9 @@ export class PosterTiles extends TableModel('poster_tiles', {
 }
 ```
 
-An embedding function is a Pixeltable function by path, with `.using()` binding its arguments ahead of time, as in
-Python: `pxt.fn('pixeltable.functions.openai.embeddings').using({ model: 'text-embedding-3-small' })`.
+An embedding function is a generated function, such as `huggingface.clip`, with `.using()` binding its options ahead
+of time, as in Python. A project's own UDF is one by path: `pxt.fn('udfs.my_embedding')`. The films example indexes
+its titles and posters with CLIP, and searches them by a string, an image and a vector.
 
 ## Reading and writing rows
 

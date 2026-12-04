@@ -5,7 +5,7 @@
 
 import { columnDef } from './columns.ts';
 import { Expr, type AnyExpr, type ColumnOptions, type TypeSpec } from './expr.ts';
-import type { PxtFunction } from './functions/call.ts';
+import type { FunctionRef } from './functions/call.ts';
 import type { IndexDef } from './indexes.ts';
 import { layout, type DefinedModel, type Layout } from './model.ts';
 import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
@@ -81,7 +81,7 @@ function indexSpec(binding: Layout, idx: IndexDef): Record<string, unknown> {
   if (idx.kind === 'btree') {
     return { kind: 'btree', column };
   }
-  const fnSpec = (f: PxtFunction | undefined) =>
+  const fnSpec = (f: FunctionRef | undefined) =>
     f === undefined ? undefined : { fn: f.path, kwargs: Object.fromEntries(Object.entries(f.bound)) };
   return defined({
     kind: 'embedding',

@@ -1,11 +1,12 @@
 import * as pxt from '@pixeltable/sdk';
-import { image, string } from '@pixeltable/sdk/functions';
+import { huggingface, image, string } from '@pixeltable/sdk/functions';
 
 export const TableModel = pxt.modelBase();
 
-// project UDFs, in udfs.py
-export const titleEmbedding = pxt.fn('udfs.title_embedding');
-const posterEmbedding = pxt.fn('udfs.poster_embedding');
+// CLIP embeds text and images in one space, so it indexes both titles and posters, and either index takes a string,
+// an image or a vector to search by; the daemon runs the model
+export const CLIP_MODEL = 'openai/clip-vit-base-patch32';
+const clip = huggingface.clip.using({ modelId: CLIP_MODEL });
 
 export class Films extends TableModel('films', { comment: 'Films and their box office, defined in TypeScript' }) {
   title = pxt.string();
@@ -29,8 +30,8 @@ export class Films extends TableModel('films', { comment: 'Films and their box o
   indexes() {
     return [
       pxt.btreeIndex(this.year),
-      pxt.embeddingIndex(this.title, { embedding: titleEmbedding }),
-      pxt.embeddingIndex(this.poster, { embedding: posterEmbedding }),
+      pxt.embeddingIndex(this.title, { embedding: clip }),
+      pxt.embeddingIndex(this.poster, { embedding: clip }),
     ];
   }
 }

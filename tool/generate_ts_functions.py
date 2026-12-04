@@ -591,6 +591,25 @@ def _write_callable(
     w.add(f'{indent}}}')
 
 
+def _write_using(w: _Writer, fn: Function, ts_name: str, sigs: Sequence[_Sig]) -> None:
+    """
+    The function's Python path, and `using()`, which binds options ahead of a call, as Python's `.using()` does: for an
+    embedding index, which takes a function, `huggingface.clip.using({ modelId: '...' })`.
+    """
+    assert fn.self_path is not None
+    options = list({p.ts_name: p for s in sigs for p in s.options}.values())
+    w.add(f'{ts_name}.path = {fn.self_path!r};')
+    w.add(f'{ts_name}.bound = {{}} as Readonly<Record<string, unknown>>;')
+    members = [f'{p.ts_name}?: {p.ts_type(strict=False)}' for p in options]
+    if any(s.var_keyword for s in sigs):
+        members.append('readonly [option: string]: unknown')
+    if len(members) == 0:
+        return
+    _, kwargs = _impl_args(sigs, ts_name)
+    w.signature('', f'{ts_name}.using = ', [('options', members)], ': $PxtFunction =>')
+    w.add(f'  $fn({fn.self_path!r}, {kwargs});')
+
+
 def _check_same_calls(path: str, sigs: Sequence[_Sig]) -> None:
     """The overloads share one implementation, so they must take the same positional arguments."""
     first = sigs[0]
@@ -716,6 +735,8 @@ def function_module(module: str, entries: Iterable[tuple[str, Function | Generat
     if len(entries) > 0:
         w.add("import * as $ from '../../exprbase.ts';")
         w.add(f"import {'' if has_iterator else 'type '}* as $k from '../../expr.ts';")
+        if not all(isinstance(fn, GeneratingFunction) for _, fn in entries):
+            w.add("import { fn as $fn, type PxtFunction as $PxtFunction } from '../../functions/call.ts';")
     names: set[str] = set()
     for name, fn in entries:
         ts_name = _identifier(name)
@@ -730,6 +751,7 @@ def function_module(module: str, entries: Iterable[tuple[str, Function | Generat
             sigs = _merge([_sig(s, is_method=False) for s in fn.signatures])
             _check_same_calls(fn.self_path, sigs)
             _write_callable(w, fn, ts_name, sigs, '', method=None, export='export function ')
+            _write_using(w, fn, ts_name, sigs)
         w.flush_aliases()
     manual = SDK_SRC / 'functions' / f'{_module_file(module)}.manual.ts'
     if manual.exists():

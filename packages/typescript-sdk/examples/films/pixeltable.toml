@@ -4,3 +4,5 @@
 name = "pxt://pixeltable:tsdemo"
 # a pod runs no TypeScript; without this, editing the example would drift the archive and call for a redeploy
 exclude = ["*.ts", "*.tsx"]
+# CLIP and torch take about 750 MB of the pod's memory, beside the daemon
+memory_mb = 2048

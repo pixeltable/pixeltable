@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { document, image, openai, video } from '../src/generated/functions/index.ts';
+import { document, huggingface, image, openai, video } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 import { layout } from '../src/model.ts';
 
@@ -49,6 +49,18 @@ test('a function is called by the path that defines it, and a method by its name
     'upper',
     'pixeltable.functions.string.upper',
   ]);
+});
+
+test('a generated function has its Python path, and using() binds its options under their Python names', () => {
+  assert.deepEqual([huggingface.clip.path, huggingface.clip.bound], ['pixeltable.functions.huggingface.clip', {}]);
+  const clip = huggingface.clip.using({ modelId: 'openai/clip-vit-base-patch32' });
+  assert.deepEqual([clip.path, clip.bound], [
+    'pixeltable.functions.huggingface.clip',
+    { model_id: 'openai/clip-vit-base-patch32' },
+  ]);
+  assert.throws(() => huggingface.clip.using({ model: 'x' } as never), /clip\(\) has no option 'model'/);
+  // an embedding index takes it as a function
+  assert.deepEqual(pxt.embeddingIndex(f.title, { embedding: clip }), { kind: 'embedding', column: f.title, embedding: clip });
 });
 
 test("an overloaded function's result type follows its first argument", () => {

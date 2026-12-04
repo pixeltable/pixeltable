@@ -6,8 +6,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import * as pxt from '@pixeltable/sdk';
+import { huggingface } from '@pixeltable/sdk/functions';
 
-import { Films, PosterTiles, RecentFilms, TableModel, titleEmbedding } from './app.tsx';
+import { CLIP_MODEL, Films, PosterTiles, RecentFilms, TableModel } from './app.tsx';
 
 const target = process.argv[2] ?? 'pxt://local:tsdemo';
 
@@ -69,24 +70,23 @@ for (const p of posters) {
   );
 }
 
-// similarity search, through the embedding index on title
+// similarity search, through the CLIP indexes: titles by a string, and posters by an image and by a vector
 const like = f.title.similarity({ string: 'brazilian' });
 console.log(
   'titles like "brazilian":',
   await f.select({ title: f.title, score: like }).orderBy(like, { asc: false }).limit(2).collect(),
 );
-
-// similarity by a vector, here the embedding of the same string, which arrives as an NDArray; and by an image
-const [{ query }] = (await f.select({ query: titleEmbedding('brazilian') }).limit(1).collect()) as [{ query: pxt.NDArray }];
-const byVector = f.title.similarity({ vector: query });
-console.log(
-  `by a ${query.dtype} vector of ${query.size}:`,
-  await f.select({ title: f.title, score: byVector }).orderBy(byVector, { asc: false }).limit(1).collect(),
-);
 const byImage = f.poster.similarity({ image: fileURLToPath(new URL('ILSVRC2012_val_00000557.JPEG', images)) });
 console.log(
   "posters like Brazil's:",
   await f.where(f.poster.isNotNull()).select({ title: f.title, score: byImage }).orderBy(byImage, { asc: false }).limit(2).collect(),
+);
+// the vector is CLIP's embedding of a string, from its generated wrapper; it arrives as an NDArray
+const [{ query }] = await f.select({ query: huggingface.clip('a bowl of food', { modelId: CLIP_MODEL }) }).limit(1).collect();
+const byVector = f.poster.similarity({ vector: query });
+console.log(
+  `posters like "a bowl of food", by a ${query.dtype} vector of ${query.size}:`,
+  await f.where(f.poster.isNotNull()).select({ title: f.title, score: byVector }).orderBy(byVector, { asc: false }).limit(2).collect(),
 );
 
 // update by an expression; the filtered view follows

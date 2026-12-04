@@ -3,18 +3,22 @@
  * method, which can refer to its columns through `this`:
  *
  *     indexes() {
- *       return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.title, { embedding: titleEmbedding })];
+ *       return [pxt.btreeIndex(this.year), pxt.embeddingIndex(this.poster, { embedding: clip })];
  *     }
  */
 
 import type { AnyExpr } from './expr.ts';
-import type { PxtFunction } from './functions/call.ts';
+import type { FunctionRef } from './functions/call.ts';
 
+/**
+ * An embedding function is a generated function, such as `huggingface.clip`, or one by path, `pxt.fn(path)`, with
+ * the arguments that `using()` binds: `huggingface.clip.using({ modelId: 'openai/clip-vit-base-patch32' })`.
+ */
 export interface EmbeddingIndexOptions {
   /** The embedding function for the column's own type. */
-  readonly embedding?: PxtFunction;
-  readonly stringEmbed?: PxtFunction;
-  readonly imageEmbed?: PxtFunction;
+  readonly embedding?: FunctionRef;
+  readonly stringEmbed?: FunctionRef;
+  readonly imageEmbed?: FunctionRef;
   readonly metric?: 'cosine' | 'ip' | 'l2';
   readonly precision?: 'fp16' | 'fp32';
   /** Needed when a column has more than one embedding index. */
