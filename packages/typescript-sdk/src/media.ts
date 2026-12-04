@@ -1,6 +1,6 @@
 /**
  * Media values. A row holds a MediaRef, whose bytes `fetch()` reads: from the daemon that stores the file (through
- * the tunnel for a hosted database), from the hosted database's home bucket through a URL the control plane signs,
+ * the gateway for a hosted database), from the hosted database's home bucket through a URL the control plane signs,
  * or from the URL the media was inserted from. A value to insert is a URL, a local file path, or bytes.
  */
 

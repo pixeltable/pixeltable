@@ -1,18 +1,19 @@
 /**
- * Reaches a Pixeltable proxy daemon: a local one over plain HTTP, or a hosted one through the authenticated TLS
- * tunnel that the Python client uses (`PXT/1.0 CONNECT org/db`, then HTTP/1.1 on the same connection).
+ * Reaches a Pixeltable proxy daemon: a local one over plain HTTP, or a hosted one over HTTPS through the Cloud
+ * gateway, which forwards `/db/rpc` and `/db/media/{ref}` to the database's daemon and checks the API key on every
+ * request, as the Python client's GatewayTransport does.
  */
 
 import { readFileSync } from 'node:fs';
-import { connect as netConnect, type Socket } from 'node:net';
 import { homedir } from 'node:os';
-import { connect as tlsConnect } from 'node:tls';
 
 import { PixeltableError } from './errors.ts';
 
 const DEFAULT_CLOUD_HOST = 'pxt.run';
-const DEFAULT_CLOUD_PORT = 443;
-const TIMEOUT_MS = 300_000;
+const RPC_TIMEOUT_MS = 1_800_000;
+// how long a request keeps retrying, and how long while the gateway answers that the database is starting
+const RETRY_BUDGET_MS = 90_000;
+const START_BUDGET_MS = 300_000;
 
 /** A parsed `pxt://org:db/dir/table` URI; the org `local` stands for a local proxy. */
 export interface PxtUri {
@@ -40,7 +41,7 @@ export function transportFor(uri: PxtUri): Transport {
   if (uri.org === 'local') {
     return new LocalTransport(uri.db);
   }
-  return new TunnelTransport(uri.org, uri.db);
+  return new GatewayTransport(uri.org, uri.db);
 }
 
 class LocalTransport implements Transport {
@@ -70,19 +71,66 @@ class LocalTransport implements Transport {
         `No local proxy is running for '${this.#db}'. Start it with: pxt localproxy start ${this.#db}`,
       );
     }
-    const socket = netConnect({ host: '127.0.0.1', port });
-    await connected(socket, 'connect');
-    return httpRequest(socket, `127.0.0.1:${port}`, method, path, body);
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      ...(body === undefined ? {} : { body, headers: { 'Content-Type': 'application/octet-stream' } }),
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+    const content = new Uint8Array(await response.arrayBuffer());
+    if (response.status !== 200) {
+      throw new PixeltableError('INTERNAL_ERROR', `HTTP ${response.status}: ${new TextDecoder().decode(content)}`);
+    }
+    return content;
   }
 }
 
-class TunnelTransport implements Transport {
-  readonly #org: string;
-  readonly #db: string;
+/** Why a request failed, and whether it can go again. */
+interface Failure {
+  readonly error: PixeltableError;
+  readonly retry: boolean;
+  /** The gateway answered that the database is starting, which lengthens the time to keep retrying. */
+  readonly starting?: boolean;
+  readonly retryAfterMs?: number;
+}
 
-  constructor(org: string, db: string) {
-    this.#org = org;
-    this.#db = db;
+// network errors of a request that never reached the gateway, so that sending it again is safe
+const UNDELIVERED = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+// a TLS certificate that does not verify fails the same way on every try
+const CERTIFICATE_ERRORS = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+/** A hosted database, through the Cloud gateway at `https://{org}-{db}.svc.{PIXELTABLE_CLOUD_HOST}/db`. */
+export class GatewayTransport implements Transport {
+  readonly #uri: string;
+  readonly #endpoint: string;
+
+  /** origin replaces the gateway's, for tests. */
+  constructor(org: string, db: string, origin?: string) {
+    this.#uri = `pxt://${org}:${db}`;
+    if (origin === undefined) {
+      const domain = process.env['PIXELTABLE_CLOUD_HOST'] || DEFAULT_CLOUD_HOST;
+      if (domain.includes(':')) {
+        throw new PixeltableError(
+          'INVALID_CONFIGURATION',
+          `Invalid PIXELTABLE_CLOUD_HOST value '${domain}': expected a domain without a scheme or port, such as ` +
+            'dev.pxt.run.',
+        );
+      }
+      origin = `https://${org}-${db}.svc.${domain}`;
+    }
+    this.#endpoint = `${origin}/db`;
   }
 
   post(path: string, body: Uint8Array): Promise<Uint8Array> {
@@ -96,148 +144,134 @@ class TunnelTransport implements Transport {
   async #request(method: string, path: string, body?: Uint8Array): Promise<Uint8Array> {
     const apiKey = process.env['PIXELTABLE_API_KEY'];
     if (apiKey === undefined || apiKey === '') {
-      throw new PixeltableError(
-        'MISSING_CREDENTIALS',
-        `Set PIXELTABLE_API_KEY to reach pxt://${this.#org}:${this.#db}.`,
-      );
+      throw new PixeltableError('MISSING_CREDENTIALS', `Set PIXELTABLE_API_KEY to reach ${this.#uri}.`);
     }
-    const setting = process.env['PIXELTABLE_CLOUD_HOST'] ?? DEFAULT_CLOUD_HOST;
-    const sep = setting.lastIndexOf(':');
-    const domain = sep < 0 ? setting : setting.slice(0, sep);
-    const port = sep < 0 ? DEFAULT_CLOUD_PORT : Number(setting.slice(sep + 1));
-    const host = `${this.#org}-${this.#db}.${domain}`;
-
-    const socket = tlsConnect({ host, port, servername: host });
-    await connected(socket, 'secureConnect');
-    socket.write(`PXT/1.0 CONNECT ${this.#org}/${this.#db}\r\nAuthorization: Bearer ${apiKey}\r\n\r\n`);
-    const reader = new SocketReader(socket);
-    const statusLine = (await reader.readHead()).split('\r\n')[0] ?? '';
-    if (!statusLine.startsWith('PXT/1.0 200')) {
-      socket.destroy();
-      throw new PixeltableError(
-        'DATABASE_UNAVAILABLE',
-        `pxt://${this.#org}:${this.#db} refused the connection: ${statusLine}`,
-      );
-    }
-    return httpRequest(socket, host, method, path, body, reader);
-  }
-}
-
-function connected(socket: Socket, event: 'connect' | 'secureConnect'): Promise<void> {
-  return new Promise((resolve, reject) => {
-    socket.once('error', reject);
-    socket.once(event, () => {
-      socket.removeListener('error', reject);
-      resolve();
-    });
-  });
-}
-
-/** Reads a socket as a byte stream: up to a blank line, then a given number of bytes. */
-class SocketReader {
-  #buffer = new Uint8Array(0);
-  #waiter: (() => void) | undefined;
-  #failure: Error | undefined;
-  #ended = false;
-
-  constructor(socket: Socket) {
-    socket.setTimeout(TIMEOUT_MS, () => socket.destroy(new Error('timed out waiting for the daemon')));
-    socket.on('data', (chunk) => {
-      const next = new Uint8Array(this.#buffer.length + chunk.length);
-      next.set(this.#buffer);
-      next.set(chunk, this.#buffer.length);
-      this.#buffer = next;
-      this.#wake();
-    });
-    socket.on('error', (error) => {
-      this.#failure = error;
-      this.#wake();
-    });
-    socket.on('end', () => {
-      this.#ended = true;
-      this.#wake();
-    });
-  }
-
-  #wake(): void {
-    const waiter = this.#waiter;
-    this.#waiter = undefined;
-    waiter?.();
-  }
-
-  async #until(ready: () => boolean): Promise<void> {
-    while (!ready()) {
-      if (this.#failure !== undefined) {
-        throw this.#failure;
+    // a GET changes nothing, so it can go again whatever happened to it; a POST only if it never reached the daemon
+    const idempotent = method === 'GET';
+    const started = Date.now();
+    let starting = false;
+    for (let attempt = 0; ; attempt++) {
+      let failure: Failure;
+      try {
+        const response = await fetch(`${this.#endpoint}${path}`, {
+          method,
+          headers: {
+            'X-api-key': apiKey,
+            ...(body === undefined ? {} : { 'Content-Type': 'application/octet-stream' }),
+          },
+          ...(body === undefined ? {} : { body }),
+          signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+        });
+        if (response.status === 200) {
+          return new Uint8Array(await response.arrayBuffer());
+        }
+        failure = await this.#answerFailure(response, method, path, idempotent);
+      } catch (e) {
+        failure = this.#networkFailure(e, method, path, idempotent);
       }
-      if (this.#ended) {
-        throw new Error('the connection closed before the response was complete');
+      starting ||= failure.starting === true;
+      const delay = failure.retryAfterMs ?? Math.min(500 * 2 ** attempt, 5000) * (0.5 + Math.random() / 2);
+      if (!failure.retry || Date.now() - started + delay > (starting ? START_BUDGET_MS : RETRY_BUDGET_MS)) {
+        throw failure.error;
       }
-      await new Promise<void>((resolve) => {
-        this.#waiter = resolve;
-      });
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
     }
   }
 
-  /** The text up to the next blank line, which it consumes. */
-  async readHead(): Promise<string> {
-    let end = -1;
-    await this.#until(() => {
-      end = indexOfBlankLine(this.#buffer);
-      return end >= 0;
-    });
-    const head = new TextDecoder().decode(this.#buffer.subarray(0, end));
-    this.#buffer = this.#buffer.subarray(end + 4);
-    return head;
+  /** The failure for an answer other than 200, as GatewayTransport._answer_error() reads it in Python. */
+  async #answerFailure(response: Response, method: string, path: string, idempotent: boolean): Promise<Failure> {
+    const status = response.status;
+    const retryAfter = Number(response.headers.get('Retry-After') ?? NaN);
+    const retryAfterMs = Number.isFinite(retryAfter) ? Math.min(retryAfter, 90) * 1000 : undefined;
+    const timing = retryAfterMs === undefined ? {} : { retryAfterMs };
+    let detail: { error_code?: unknown; message?: unknown; retryable?: unknown } | undefined;
+    try {
+      const parsed = (await response.json()) as { detail?: unknown };
+      if (typeof parsed.detail === 'object' && parsed.detail !== null && 'error_code' in parsed.detail) {
+        detail = parsed.detail as typeof detail;
+      }
+    } catch {
+      // not the gateway's own answer
+    }
+    if (detail !== undefined) {
+      const code = String(detail.error_code);
+      const reason = String(detail.message ?? '').replace(/\.$/, '');
+      if (status === 401 || status === 403) {
+        return {
+          error: new PixeltableError(code, `Cannot connect to ${this.#uri}: ${reason}. Check PIXELTABLE_API_KEY.`),
+          retry: false,
+        };
+      }
+      const retryable = detail.retryable === true;
+      const error = new PixeltableError(code, `${this.#uri}: ${reason}`, retryable);
+      // the gateway answers DATABASE_UNAVAILABLE, retryable, while a database that was stopped for being idle starts
+      if (retryable) {
+        return { error, retry: true, starting: code === 'DATABASE_UNAVAILABLE', ...timing };
+      }
+      // 502 or 504: the daemon did not answer, and a GET changes nothing
+      return { error, retry: idempotent && (status === 502 || status === 504), ...timing };
+    }
+    if (status === 429 || status === 503 || (idempotent && status >= 500)) {
+      const error = new PixeltableError('DATABASE_UNAVAILABLE', `${this.#uri} is unavailable (HTTP ${status}).`, true);
+      // without the gateway's own answer, a POST may have reached the daemon
+      return { error, retry: idempotent, ...timing };
+    }
+    if (status >= 500) {
+      return { error: this.#unanswered(`${method} ${path} got HTTP ${status}`), retry: false };
+    }
+    return {
+      error: new PixeltableError(
+        'PROVIDER_UNEXPECTED_RESPONSE',
+        `A request to ${this.#uri} got an unexpected answer (HTTP ${status}).`,
+      ),
+      retry: false,
+    };
   }
 
-  async readBytes(n: number): Promise<Uint8Array> {
-    await this.#until(() => this.#buffer.length >= n);
-    const bytes = this.#buffer.subarray(0, n);
-    this.#buffer = this.#buffer.subarray(n);
-    return bytes;
+  /** The failure for a request that got no answer. */
+  #networkFailure(e: unknown, method: string, path: string, idempotent: boolean): Failure {
+    if (e instanceof PixeltableError) {
+      return { error: e, retry: false };
+    }
+    const cause = (e as { cause?: { code?: unknown; message?: unknown } }).cause;
+    const code = typeof cause?.code === 'string' ? cause.code : undefined;
+    const reason = String(cause?.message ?? (e as Error).message);
+    if (code !== undefined && CERTIFICATE_ERRORS.has(code)) {
+      return {
+        error: new PixeltableError(
+          'DATABASE_UNAVAILABLE',
+          `Cannot reach ${this.#uri}: the TLS certificate did not verify (${reason}). A proxy or firewall on this ` +
+            'network may inspect TLS; set NODE_EXTRA_CA_CERTS to a file with its CA certificate.',
+        ),
+        retry: false,
+      };
+    }
+    if (code !== undefined && UNDELIVERED.has(code)) {
+      const host = new URL(this.#endpoint).hostname;
+      return {
+        error: new PixeltableError(
+          'DATABASE_UNAVAILABLE',
+          `Cannot reach ${this.#uri}: ${reason}. If this network limits outbound HTTPS, allow ${host} on port 443.`,
+          true,
+        ),
+        retry: true,
+      };
+    }
+    if (idempotent) {
+      return {
+        error: new PixeltableError('DATABASE_UNAVAILABLE', `${method} ${path} to ${this.#uri} failed: ${reason}`, true),
+        retry: true,
+      };
+    }
+    return { error: this.#unanswered(`${method} ${path} failed: ${reason}`), retry: false };
   }
-}
 
-function indexOfBlankLine(buffer: Uint8Array): number {
-  for (let i = 0; i + 3 < buffer.length; i++) {
-    if (buffer[i] === 13 && buffer[i + 1] === 10 && buffer[i + 2] === 13 && buffer[i + 3] === 10) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-async function httpRequest(
-  socket: Socket,
-  host: string,
-  method: string,
-  path: string,
-  body: Uint8Array | undefined,
-  reader: SocketReader = new SocketReader(socket),
-): Promise<Uint8Array> {
-  try {
-    const content =
-      body === undefined ? '' : `Content-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n`;
-    socket.write(`${method} ${path} HTTP/1.1\r\nHost: ${host}\r\n${content}Connection: close\r\n\r\n`);
-    if (body !== undefined) {
-      socket.write(body);
-    }
-    const head = await reader.readHead();
-    const [statusLine, ...headerLines] = head.split('\r\n');
-    const status = Number((statusLine ?? '').split(' ')[1]);
-    const header = (name: string): string | undefined =>
-      headerLines.find((l) => l.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim();
-    const length = Number(header('content-length'));
-    if (!Number.isInteger(length)) {
-      throw new Error(`the daemon answered without a Content-Length (${statusLine})`);
-    }
-    const response = await reader.readBytes(length);
-    if (status !== 200) {
-      throw new PixeltableError('INTERNAL_ERROR', `${statusLine}: ${new TextDecoder().decode(response)}`);
-    }
-    return response;
-  } finally {
-    socket.destroy();
+  /** The error for a write that may have reached the daemon, which is never sent again. */
+  #unanswered(what: string): PixeltableError {
+    return new PixeltableError(
+      'DATABASE_UNAVAILABLE',
+      `${this.#uri}: ${what}, after the request may have reached the database; it was not sent again, so check ` +
+        'whether it took effect.',
+    );
   }
 }

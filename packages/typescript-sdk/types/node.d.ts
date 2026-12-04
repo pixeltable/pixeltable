@@ -24,6 +24,7 @@ declare class TextDecoder {
 declare class URL {
   constructor(url: string, base?: string | URL);
   readonly href: string;
+  readonly hostname: string;
 }
 
 interface ImportMeta {
@@ -40,16 +41,25 @@ declare class File extends Blob {
   readonly name: string;
 }
 
-declare function fetch(
-  url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string },
-): Promise<{
+declare class AbortSignal {
+  static timeout(ms: number): AbortSignal;
+}
+
+declare function setTimeout(callback: () => void, ms: number): unknown;
+
+interface Response {
   readonly ok: boolean;
   readonly status: number;
+  readonly headers: { get(name: string): string | null };
   arrayBuffer(): Promise<ArrayBuffer>;
   json(): Promise<unknown>;
   text(): Promise<string>;
-}>;
+}
+
+declare function fetch(
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal },
+): Promise<Response>;
 
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
@@ -65,25 +75,24 @@ declare module 'node:url' {
   export function fileURLToPath(url: string | URL): string;
 }
 
-declare module 'node:net' {
-  export interface Socket {
-    write(data: Uint8Array | string): boolean;
-    end(): void;
-    destroy(error?: Error): void;
-    setTimeout(ms: number, callback?: () => void): void;
+declare module 'node:http' {
+  export interface IncomingMessage {
+    readonly method?: string;
+    readonly url?: string;
+    readonly headers: Record<string, string | string[] | undefined>;
     on(event: 'data', listener: (chunk: Uint8Array) => void): this;
-    on(event: 'error', listener: (error: Error) => void): this;
-    on(event: 'end' | 'close' | 'timeout', listener: () => void): this;
-    once(event: 'connect' | 'secureConnect', listener: () => void): this;
-    once(event: 'error', listener: (error: Error) => void): this;
-    removeListener(event: string, listener: (...args: never[]) => void): this;
+    on(event: 'end', listener: () => void): this;
   }
-  export function connect(options: { host: string; port: number }): Socket;
-}
-
-declare module 'node:tls' {
-  import type { Socket } from 'node:net';
-  export function connect(options: { host: string; port: number; servername: string }): Socket;
+  export interface ServerResponse {
+    writeHead(status: number, headers?: Record<string, string>): this;
+    end(body?: string | Uint8Array): void;
+  }
+  export interface Server {
+    listen(port: number, host: string, callback: () => void): this;
+    address(): { port: number };
+    close(): void;
+  }
+  export function createServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Server;
 }
 
 declare module 'node:module' {

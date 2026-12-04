@@ -129,8 +129,9 @@ missing from the table is reported then; a missing table is reported by `bindAll
 
 The client keeps each table's metadata, as the Python client does: the column ids its queries refer to, and the
 table version a write is checked against. The daemon refuses a write against an older version and returns the current
-metadata, and the client retries. A local proxy is `pxt://local:<db>`; a hosted database is reached through the
-same TLS tunnel as from Python, with `PIXELTABLE_API_KEY`. `examples/films/demo.ts` runs both forms:
+metadata, and the client retries. A local proxy is `pxt://local:<db>`. A hosted database is reached over HTTPS
+through the Pixeltable Cloud gateway, as from Python, with `PIXELTABLE_API_KEY` on each request. Node's `fetch()`
+uses `HTTPS_PROXY` only when `NODE_USE_ENV_PROXY=1` is set. `examples/films/demo.ts` runs both forms:
 
 ```bash
 node --import @pixeltable/sdk/register demo.ts pxt://org:db
