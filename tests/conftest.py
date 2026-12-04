@@ -6,6 +6,7 @@ import functools
 import gc
 import hashlib
 import http.server
+import inspect
 import json
 import logging
 import os
@@ -287,7 +288,9 @@ def _dump_asyncio_tasks(fd: int) -> None:
     """Write the await chain of each pending task of each running event loop in this process to fd.
 
     Task.print_stack() shows only a suspended task's outermost coroutine; the await chain shows where the task waits,
-    eg in an HTTP client's connect or read. Safe to call from any thread, which only reads the tasks' state.
+    eg in an HTTP client's connect or read. A link without a frame, such as the async_generator_asend object of
+    ExecNode.__iter__()'s step, exposes the generator it wraps only to gc.get_referents(). Safe to call from any thread,
+    which only reads the tasks' state.
     """
     lines = [f'Pending asyncio tasks of pid {os.getpid()}:']
     try:
@@ -297,11 +300,19 @@ def _dump_asyncio_tasks(fd: int) -> None:
             lines.append(f'  {task!r}')
             frames: list[tuple[FrameType, int]] = []
             awaitable: Any = task.get_coro()
-            while awaitable is not None:
+            visited: set[int] = set()
+            while awaitable is not None and id(awaitable) not in visited:
+                visited.add(id(awaitable))
                 frame = getattr(awaitable, 'cr_frame', None) or getattr(awaitable, 'ag_frame', None)
                 frame = frame or getattr(awaitable, 'gi_frame', None)
                 if frame is None:
-                    break
+                    wrapped = [
+                        r for r in gc.get_referents(awaitable) if inspect.isasyncgen(r) or inspect.iscoroutine(r)
+                    ]
+                    if len(wrapped) != 1:
+                        break
+                    awaitable = wrapped[0]
+                    continue
                 frames.append((frame, frame.f_lineno))
                 next_awaitable = getattr(awaitable, 'cr_await', None) or getattr(awaitable, 'ag_await', None)
                 awaitable = next_awaitable or getattr(awaitable, 'gi_yieldfrom', None)
