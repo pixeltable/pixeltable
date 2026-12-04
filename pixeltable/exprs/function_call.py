@@ -404,7 +404,7 @@ class FunctionCall(Expr):
             if group_by_element is None:
                 return None
             partition_by.append(group_by_element)
-        return sql_expr.over(partition_by=partition_by if len(partition_by) > 0 else None)
+        return sql_expr.over(partition_by=partition_by)
 
     def reset_agg(self) -> None:
         """
