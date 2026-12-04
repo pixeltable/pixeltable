@@ -1,3 +1,7 @@
+import json
+
+import httpx
+import numpy as np
 import pytest
 
 import pixeltable as pxt
@@ -20,12 +24,55 @@ def skip_test_if_no_openllm() -> None:
     # The client needs no credentials, so check that the OpenLLM daemon is reachable
     skip_test_if_not_installed('openai')
     skip_test_if_no_client('openllm')
-    import httpx
 
     try:
         httpx.get(f'{get_runtime().get_client("openllm").base_url}models', timeout=3)
     except httpx.TransportError:
         pytest.skip('OpenLLM daemon is not reachable.')
+
+
+def test_embeddings(uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_test_if_not_installed('openai')
+    import httpx2
+    import openai
+
+    from pixeltable.functions import openllm
+
+    requests: list[dict] = []
+    vectors = {'red apple': [1.0, 0.0], 'blue sky': [0.0, 1.0]}
+
+    def handle_request(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == '/v1/embeddings'
+        assert 'authorization' not in request.headers
+        body = json.loads(request.content)
+        requests.append(body)
+        data = [{'index': i, 'embedding': vectors[text]} for i, text in reversed(list(enumerate(body['input'])))]
+        return httpx2.Response(200, json={'data': data})
+
+    client = openai.AsyncOpenAI(
+        api_key='openllm-no-key',
+        base_url='http://127.0.0.1:8787/v1',
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle_request)),
+    )
+    monkeypatch.setattr(openllm, '_openllm_client', lambda: client)
+    t = pxt.create_table('test_embeddings', {'text': pxt.String | None})
+    embedding = openllm.embeddings.using(model='test-embedding-model', dimensions=2)
+    t.add_computed_column(vector=embedding(t.text))
+    validate_update_status(t.insert([{'text': 'red apple'}, {'text': 'blue sky'}, {'text': None}]), 3)
+
+    rows = {row['text']: row['vector'] for row in t.collect()}
+    assert rows[None] is None
+    for text, vector in vectors.items():
+        np.testing.assert_array_equal(rows[text], np.array(vector, dtype=np.float64))
+    assert len(requests) == 1
+    assert set(requests[0]['input']) == set(vectors)
+    assert requests[0]['model'] == 'test-embedding-model'
+    assert requests[0]['dimensions'] == 2
+    assert requests[0]['encoding_format'] == 'float'
+
+    t.add_embedding_index('text', embedding=embedding)
+    similarity = t.text.similarity(string='red apple')
+    assert t.where(similarity > 0).order_by(similarity, asc=False).limit(1).collect()[0]['text'] == 'red apple'
 
 
 @pytest.mark.expensive
@@ -72,8 +119,7 @@ class TestOpenLLM:
 
     def test_tool_invocations(self, uses_db: None) -> None:
         skip_test_if_no_openllm()
-        from pixeltable.functions.openai import invoke_tools
-        from pixeltable.functions.openllm import chat_completions
+        from pixeltable.functions.openllm import invoke_tools, chat_completions
 
         def make_table(tools: pxt.func.Tools, tool_choice: pxt.func.ToolChoice) -> pxt.Table:
             t = pxt.create_table('test_tbl', {'prompt': pxt.String | None}, if_exists='replace')
@@ -129,8 +175,7 @@ class TestOpenLLM:
 
     def test_responses_tool_invocations(self, uses_db: None) -> None:
         skip_test_if_no_openllm()
-        from pixeltable.functions.openai import invoke_tools
-        from pixeltable.functions.openllm import responses
+        from pixeltable.functions.openllm import invoke_tools, responses
 
         def make_table(tools: pxt.func.Tools, tool_choice: pxt.func.ToolChoice) -> pxt.Table:
             t = pxt.create_table('test_tbl', {'prompt': pxt.String | None}, if_exists='replace')
