@@ -169,6 +169,30 @@ class TestGeminiLocal:
             with pytest.raises(errors.ClientError, match=token):
                 get_runtime().run_coro(speech)
 
+    def test_file_uploads_deleted_when_one_fails(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """When one of several uploads fails, the ones that completed are still deleted from the server and the
+        original error is raised."""
+        skip_test_if_not_installed('google.genai')
+        from pixeltable.functions import gemini
+
+        def upload(file: str, config: dict) -> SimpleNamespace:
+            if file == 'bad.mp4':
+                raise OSError('upload failed')
+            return SimpleNamespace(name='files/first')
+
+        delete = AsyncMock()
+        files = SimpleNamespace(upload=AsyncMock(side_effect=upload), delete=delete)
+        client = SimpleNamespace(aio=SimpleNamespace(files=files))
+        monkeypatch.setattr(gemini, '_genai_client', lambda: client)
+
+        async def use_uploads() -> None:
+            async with gemini._gemini_file_uploads(['first.mp4', 'bad.mp4']):
+                pass
+
+        with pytest.raises(OSError, match='upload failed'):
+            get_runtime().run_coro(use_uploads())
+        delete.assert_awaited_once_with(name='files/first')
+
     def _mock_response(self, outcome: str, monkeypatch: pytest.MonkeyPatch) -> 'types.GenerateContentResponse':
         """Makes the gemini client return a response of the given shape, and returns that response."""
         from google.genai import types
