@@ -133,10 +133,11 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 - An aggregate with `group_by=` and no `order_by=` gives each row the value over its entire group:
   `pxtf.min(t.at, group_by=t.key)` is the earliest `at` of the row's key. The group contains the rows that pass
   `where()`, including rows outside `limit()`, `head()` or `tail()`.
-- A window function without `order_by=` runs in the database. It takes `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or
-  `pxtf.max()`, with arguments and `group_by=` expressions that run in SQL; a UDF, a user-defined aggregate or a
-  nested window function raises `needs to be expressible in SQL`. It also raises in a `group_by()` query, with
-  `sample()`, with a `where()` that runs in Python, and in a computed column.
+- A window function without `order_by=` currently supports only built-in functions that are expressible in SQL:
+  `pxtf.sum()`, `pxtf.count()`, `pxtf.min()` or `pxtf.max()`, over arguments and `group_by=` expressions of the same
+  kind. A UDF, a user-defined aggregate or a nested window function in it raises `needs to be expressible in SQL`.
+  It also raises in a `group_by()` query, with `sample()`, with a UDF call or an image property such as `t.img.width`
+  in `where()`, and in a computed column.
 - `where()` cannot contain a window function: it raises `where() cannot contain window functions`. Select the window
   function and filter the collected rows, or, for a window function with `order_by=`, add it as a stored computed
   column and filter on that column.
