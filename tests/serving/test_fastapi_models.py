@@ -188,6 +188,15 @@ class TestFastAPIModels:
             router.add_insert_route(BigNotes, path='/e')
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot delete from view'):
             router.add_delete_route(BigNotes, path='/e')
+        # a snapshot takes no insert, delete or compute route
+        snap_base = pxt.create_table(p('snap_base'), {'id': pxt.Int}, primary_key='id')
+        snap = pxt.create_snapshot(p('snap'), snap_base)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot insert into snapshot .* rows do not change'):
+            router.add_insert_route(snap, path='/e')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot delete from snapshot .* rows do not change'):
+            router.add_delete_route(snap, path='/e')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"cannot compute snapshot '\w+'\.$"):
+            router.add_compute_route(snap, path='/e')
 
         # serving a route whose router was never bound names the route and its model
         @pxt.query

@@ -40,16 +40,25 @@ class Tickets(TableModel, name='tickets'):
   `Cannot infer pixeltable type for parameter 'x'` or `Cannot infer pixeltable return type`.
 - The return hint sets the column type: `str` is `String`, `PIL.Image.Image` is `Image`, `pxt.Video` is `Video`,
   a TypedDict or `list[str]` is typed Json, and `dict` is untyped Json.
+- Pixeltable maps these type hints to column types: `str`, `int`, `float`, `bool`, `bytes`, `datetime.datetime`,
+  `datetime.date`, `uuid.UUID`, `PIL.Image.Image`, `list[...]`, `tuple[...]`, `dict`, `Literal[...]`, a TypedDict, a
+  Pydantic model and the `pxt` types, each also with `| None`.
+- A hint of any other type, such as `decimal.Decimal` or a class of your own, raises `Cannot infer pixeltable type`.
 - Pixeltable records a UDF by its module path relative to the project root, such as `app.excerpt`.
 - The project root is the directory of the project configuration, `pixeltable.toml`, which `pxt init` writes.
 - The daemon and the services of `pxt service update` import the UDF's module by that path (`pxt guide serving`).
 - `@pxt.udf` on a function in the main module of a script raises `Defining the UDF 'f' directly in the global
   namespace of a Python script is not allowed`.
 - `@pxt.udf` on a function nested in another function raises `nested functions are not supported`.
+- A function made with `.apply()` or from a lambda has no module path, so a computed column, a view or an embedding
+  index cannot store it.
+- `.apply()` is deprecated.
 - When the UDF's module can no longer be imported, Pixeltable warns `The computed column 'preview' in table
   'tickets' is no longer valid`.
 - The invalid column's stored values stay readable.
 - An insert into its table fails with `the column 'preview' is currently invalid`.
+- To make the column valid again, restore the UDF at the same module path with a signature that matches the stored
+  call, or replace the column's expression with `alter_computed_column()`.
 - In a notebook, a UDF defined in a cell works for that session only; another process cannot load it.
 - `pxt.eval_udf(excerpt, 'a long text', n=5)` calls a UDF on Python values, without a table (`pxt guide
   expressions`).
@@ -146,6 +155,8 @@ class Assistant(TableModel, name='assistant'):
   `Aggregator UDFs cannot be used as tools`.
 - A tool's parameters can be `String`, `Int`, `Float`, `Bool`, `UUID` or Json; `pxt.tool()` and `pxt.tools()`
   refuse a UDF with a parameter of another type: `parameter 'when' has unsupported type`.
+- The type schema of a Json parameter, such as a TypedDict, can contain only `String`, `Int`, `Float`, `Bool`, `UUID`,
+  `Array` and Json values: a `datetime` field raises `is not a valid JSON type`; declare it as `str`.
 - `openai`, `anthropic`, `gemini`, `bedrock` and `groq` each have an `invoke_tools()` for their own replies.
 - `invoke_tools()` returns a dict with one key per tool; the value is the tool's list of results, or null if the
   model did not call the tool, as in `{'get_weather': ['Paris: 22C, sunny'], 'shorten': None}`.

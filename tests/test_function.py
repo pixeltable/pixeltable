@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import typing
+import uuid
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ import __main__
 import pixeltable as pxt
 import pixeltable.functions as pxtf
 import pixeltable.type_system as ts
-from pixeltable import env, func, telemetry_schemas
+from pixeltable import env, exceptions as excs, func, telemetry_schemas
 from pixeltable.func import Batch, Function
 from pixeltable.utils.app_module import load_app_module
 
@@ -100,6 +101,17 @@ def day_of(when: datetime) -> str:
 @pxt.udf
 def count_items(items: pxt.Json) -> int:
     return len(items)
+
+
+@pxt.udf
+def show_optional_args(
+    s: str | None = None,
+    i: int | None = None,
+    f: float | None = None,
+    b: bool | None = None,
+    u: uuid.UUID | None = None,
+) -> str:
+    return repr((s, i, f, b, u))
 
 
 @pxt.udf
@@ -506,22 +518,27 @@ class TestFunction:
                 return x
             """
         )
-        broken_modules = {
+        broken_modules: dict[str, tuple[str, str, excs.GuideTopic | None]] = {
             'list_functions_missing_dep': (
                 'import no_such_dependency',
                 "ModuleNotFoundError: No module named 'no_such_dependency'",
+                None,
             ),
-            'list_functions_bad_udf': (bad_udf_src, "Cannot infer pixeltable type for parameter 'x'"),
-            'list_functions_syntax': ('def f(:', r'SyntaxError: invalid syntax \(list_functions_syntax.py, line 1\)'),
-            'list_functions_raises': ("raise RuntimeError('no config')", 'RuntimeError: no config'),
+            'list_functions_bad_udf': (bad_udf_src, "Cannot infer pixeltable type for parameter 'x'", 'udfs'),
+            'list_functions_syntax': (
+                'def f(:',
+                r'SyntaxError: invalid syntax \(list_functions_syntax.py, line 1\)',
+                None,
+            ),
+            'list_functions_raises': ("raise RuntimeError('no config')", 'RuntimeError: no config', None),
         }
         # a new sys.path entry: importlib cached the listing of tmp_path when it imported list_functions_app
         (tmp_path / 'broken').mkdir()
-        for module, (src, _) in broken_modules.items():
+        for module, (src, _, _) in broken_modules.items():
             (tmp_path / 'broken' / f'{module}.py').write_text(f'{src}\n')
         monkeypatch.syspath_prepend(tmp_path / 'broken')
-        for module, (_, reason) in broken_modules.items():
-            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=f'error loading {module}: {reason}'):
+        for module, (_, reason, guide) in broken_modules.items():
+            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=f'error loading {module}: {reason}', guide=guide):
                 pxt.list_functions(module)
 
     def test_eval_udf(self, db_root: DatabaseRoot) -> None:
@@ -578,7 +595,7 @@ class TestFunction:
 
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'f1' uses `f1\(\)`, which was created with `\.apply\(\)` or defined as a local",
+            match=r"Computed column 'f1' uses `f1\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(f1=f1(t.c1, t.c2))
 
@@ -604,7 +621,7 @@ class TestFunction:
         from_local = local_udf.using(c=2.0)
         assert not from_local.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(from_local=from_local(t.c1, t.c2))
 
@@ -632,7 +649,7 @@ class TestFunction:
 
         assert not pickled_q.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which was created with `\.apply\(\)` or defined as a local'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
         ):
             t.add_computed_column(bad=pickled_q(t.c1))
 
@@ -1126,6 +1143,9 @@ class TestFunction:
             t.order_by(t.prompt).select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': 3})).collect()
         )
         assert [r['out'] for r in res] == ['a:3', 'b:3', 'c:3', 'd:3']
+        # a value that differs between rows, for a parameter of a batched udf that is not a Batch
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'declare model_kwargs as `Batch\[\.\.\.\]`'):
+            _ = t.select(out=pop_max_tokens_batched(t.prompt, model_kwargs={'max_tokens': t.grp})).collect()
 
         # a list, an array, an image, and a dict nested in a dict that isn't constant
         img = PIL.Image.new('RGB', (64, 64))
@@ -1951,6 +1971,16 @@ class TestFunction:
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='has no matching signature'):
             fn(t.c3, t.c3)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z\); expected one of',
+        ):
+            self.overloaded_udf.using(z=17)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'has no matching signature for arguments to using\(\) \(z, api_key\); expected one of',
+        ):
+            self.overloaded_udf.using(z='b', api_key='sk-123')
 
         res = t.select(fc_str2, fc_int2).order_by(t.c2).collect()
         res_direct = t.select(format('{0}{1}', t.c1, t.c1), t.c2 + t.c2 + 1).order_by(t.c2).collect()
@@ -2564,6 +2594,17 @@ class TestFunction:
         res = t.order_by(t.id).select(t.anthropic_calls, t.openai_calls).collect()
         assert res['anthropic_calls'] == [{'count_items': [3]}, {'count_items': [4]}]
         assert res['openai_calls'] == [{'count_items': [1]}, {'count_items': [1]}]
+
+    def test_tool_null_args(self, db_root: DatabaseRoot) -> None:
+        from pixeltable.functions import anthropic
+
+        tools = pxt.tools(show_optional_args)
+        t = pxt.create_table(db_root.make_catalog_path('tool_null'), {'resp': pxt.Json})
+        t.add_computed_column(calls=anthropic.invoke_tools(tools, t.resp))
+        args = {'s': None, 'i': None, 'f': None, 'b': None, 'u': None}
+        t.insert([{'resp': {'content': [{'type': 'tool_use', 'name': 'show_optional_args', 'input': args}]}}])
+        res = t.select(t.calls).collect()
+        assert res['calls'] == [{'show_optional_args': [repr((None, None, None, None, None))]}]
 
     # the table a retrieval UDF reads is not in the lock set of the operation that evaluates it
     @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')

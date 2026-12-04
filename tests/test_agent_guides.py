@@ -4,10 +4,12 @@ import re
 import shlex
 import subprocess
 import sys
+import typing
 
 import pytest
 
 import pixeltable as pxt
+import pixeltable_cli
 
 pytestmark = pytest.mark.db_roots('local', reason='runs the examples of the agent guides against the local catalog')
 
@@ -67,6 +69,17 @@ class TestAgentGuides:
                 pytest.skip(f'{guide.name} needs {missing.group(1)}')
         finally:
             sys.modules.pop(module_name, None)
+
+    def test_guide_references(self) -> None:
+        """GuideTopic lists every guide except review.md, and each `pxt guide TOPIC` in pixeltable, pixeltable_cli
+        and the guides refers to an existing guide."""
+        topics = {path.stem for path in GUIDES}
+        # review.md has the lint rules and is no error's guide
+        assert set(typing.get_args(pxt.exceptions.GuideTopic)) == topics - {'review'}
+        packages = (pathlib.Path(pxt.__file__).parent, pathlib.Path(pixeltable_cli.__file__).parent)
+        for source in [*GUIDES, *(path for package in packages for path in package.rglob('*.py'))]:
+            for topic in re.findall(r'pxt guide ([a-z_]+)', source.read_text(encoding='utf-8')):
+                assert topic in topics, f'{source}: pxt guide {topic}'
 
     @pytest.mark.parametrize('guide', GUIDES, ids=[path.stem for path in GUIDES])
     def test_commands(self, guide: pathlib.Path) -> None:

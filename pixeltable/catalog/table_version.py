@@ -59,6 +59,20 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
+_ADD_PK_COLUMN_HINT = (
+    'A primary key is declared when the table is created. Without `primary_key=True`, the column is added as a '
+    "regular column; to make it a key, create a new table with the key and insert this table's rows."
+)
+
+_ADD_COMPUTED_COLUMN_FIX = (
+    "To add the column anyway, pass `on_error='ignore'` to `add_computed_column()`: the failed cells are null, and the "
+    "column's `errortype` and `errormsg` record their errors."
+)
+
+_SCHEMA_UPDATE_FIX = f"Change the column's expression to handle that row, or change the row. {PY_RERUN_HINT}"
+
+_ADD_NON_NULLABLE_COLUMN_HINT = 'Declare it nullable, as in `pxt.String | None`.'
+
 
 def _plan_node_names(plan: 'exec.ExecNode') -> list[str]:
     """Node class names in plan-chain order (consumer first), for PlanAttrs.nodes."""
@@ -507,7 +521,8 @@ class TableVersion:
         # we're creating a new schema version
         self.bump_version(bump_schema_version=True)
         self._add_index_md(col, idx_name, idx)
-        status = self._materialize_new_columns(print_stats=False, on_error='abort')
+        # an index column records an error in its cell metadata rather than aborting, so no fix_hint applies
+        status = self._materialize_new_columns(print_stats=False, on_error='abort', fix_hint='')
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Added index {idx_name} on column {col.name} to table {self.name}')
@@ -639,7 +654,8 @@ class TableVersion:
             if col.is_pk:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add primary key column {col.name!r} after table creation',
+                    f'Cannot add primary key column {col.name!r} after table creation. {_ADD_PK_COLUMN_HINT}',
+                    guide='tables',
                 )
             # TODO: check this elsewhere?
             if not col.col_type.nullable and not col.is_computed:
@@ -648,7 +664,9 @@ class TableVersion:
                 if row_count > 0:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows',
+                        f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows. '
+                        f'{_ADD_NON_NULLABLE_COLUMN_HINT}',
+                        guide='tables',
                     )
             col.tbl_handle = self.handle
             col.id = self.next_col_id()
@@ -706,7 +724,9 @@ class TableVersion:
         start_ts = time.perf_counter()
         self.bump_version(bump_schema_version=True)
         self._apply_column_changes_md(cols, ())
-        status = self._materialize_new_columns(print_stats=print_stats, on_error=on_error)
+        status = self._materialize_new_columns(
+            print_stats=print_stats, on_error=on_error, fix_hint=_ADD_COMPUTED_COLUMN_FIX
+        )
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Added columns {[col.name for col in cols]} to table {self.name}, new version: {self.version}')
@@ -733,7 +753,9 @@ class TableVersion:
             if not col.col_type.nullable and not col.is_computed and row_count > 0:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows',
+                    f'Cannot add non-nullable column {col.name!r} to table {self.name!r} with existing rows. '
+                    f'{_ADD_NON_NULLABLE_COLUMN_HINT}',
+                    guide='tables',
                 )
 
         next_pos = self._next_col_pos()
@@ -755,7 +777,7 @@ class TableVersion:
             self.path.clear_cached_md()
 
     def _populate_columns(
-        self, cols: Iterable[Column], print_stats: bool, on_error: Literal['abort', 'ignore']
+        self, cols: Iterable[Column], print_stats: bool, on_error: Literal['abort', 'ignore'], fix_hint: str
     ) -> UpdateStatus:
         """Compute and store the values of cols. The columns must be already recorded in this version's metadata.
 
@@ -782,7 +804,9 @@ class TableVersion:
             with get_runtime().report_progress():
                 try:
                     plan.ctx.title = self.display_str()
-                    excs_per_col = self.store_tbl.write_column(col, plan, on_error == 'abort' and col not in idx_cols)
+                    excs_per_col = self.store_tbl.write_column(
+                        col, plan, on_error == 'abort' and col not in idx_cols, fix_hint
+                    )
                 except sql_exc.DBAPIError as exc:
                     get_runtime().catalog.convert_sql_exc(exc, self.id, self.handle, convert_db_excs=True)
                     # If it wasn't converted, re-raise as a generic Pixeltable error
@@ -979,7 +1003,7 @@ class TableVersion:
         """Make the store changes of a schema change prepared by apply_schema_change_md(), and write the new version's
         metadata."""
         assert self.is_mutable
-        status = self._materialize_new_columns(print_stats=False, on_error='abort')
+        status = self._materialize_new_columns(print_stats=False, on_error='abort', fix_hint=_SCHEMA_UPDATE_FIX)
         self.set_version_update_status(status)
         self._write_md(new_version=True, new_schema_version=True)
         _logger.info(f'Applied model updates to table {self.name}, new version: {self.version}')
@@ -1007,7 +1031,8 @@ class TableVersion:
             if col.is_pk:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Cannot add primary key column {col.name!r} after table creation',
+                    f'Cannot add primary key column {col.name!r} after table creation. {_ADD_PK_COLUMN_HINT}',
+                    guide='tables',
                 )
             col.tbl_handle = self.handle
             col.id = self.next_col_id()
@@ -1048,10 +1073,13 @@ class TableVersion:
             # the altered value expressions are part of the CVMD that create_add_column_plan() reads
             self.path.clear_cached_md()
 
-    def _materialize_new_columns(self, print_stats: bool, on_error: Literal['abort', 'ignore']) -> UpdateStatus:
+    def _materialize_new_columns(
+        self, print_stats: bool, on_error: Literal['abort', 'ignore'], fix_hint: str
+    ) -> UpdateStatus:
         """Materialize the columns and indexes added by the current schema version in the store.
 
-        Do not recompute altered computed columns."""
+        Do not recompute altered computed columns. With on_error='abort', the error for a computed column that raises
+        ends with fix_hint, the user's next action."""
         new_cols: list[Column] = [
             col for col in self.cols_by_id.values() if col.schema_version_add == self.schema_version
         ]
@@ -1066,7 +1094,9 @@ class TableVersion:
         for col in new_cols:
             if col.is_stored:
                 self.store_tbl.add_column(col, if_not_exists=False)
-        status = self._populate_columns(self._topological_order(new_cols), print_stats=print_stats, on_error=on_error)
+        status = self._populate_columns(
+            self._topological_order(new_cols), print_stats=print_stats, on_error=on_error, fix_hint=fix_hint
+        )
         for idx_id in new_idx_ids:
             self.store_tbl.create_index(idx_id)
         return status
@@ -1250,9 +1280,7 @@ class TableVersion:
                 f'The new value expressions create a circular dependency between columns {names}.',
             ) from exc
 
-    def alter_computed_column(
-        self, col: Column, new_value_expr: exprs.Expr, *, recompute: bool, cascade: bool
-    ) -> UpdateStatus:
+    def alter_computed_column(self, col: Column, new_value_expr: exprs.Expr, *, recompute: bool) -> UpdateStatus:
         """Replace the value expression of a computed column, optionally recomputing its stored values."""
         assert self.is_mutable
         assert col.is_computed
@@ -1275,7 +1303,7 @@ class TableVersion:
         if not recompute:
             self._write_md(new_version=True, new_schema_version=True)
             return UpdateStatus()
-        status = self.recompute_columns([col.name], cascade=cascade, bump_version=False)
+        status = self.recompute_columns([col.name], bump_version=False)
         # recompute_columns on a data-versioned table ends with table md write
         if not self.is_data_versioned:
             self.set_version_update_status(status)
@@ -1399,18 +1427,13 @@ class TableVersion:
         return result
 
     def update(
-        self,
-        value_spec: dict[str, Any],
-        where: exprs.Expr | None = None,
-        cascade: bool = True,
-        return_rows: bool = False,
+        self, value_spec: dict[str, Any], where: exprs.Expr | None = None, return_rows: bool = False
     ) -> UpdateStatus:
-        """Update rows in this TableVersionPath.
+        """Update rows in this TableVersionPath, and all computed columns that transitively depend on the updated
+        columns, including within views.
         Args:
             value_spec: a list of (column, value) pairs specifying the columns to update and their new values.
             where: a predicate to filter rows to update.
-            cascade: if True, also update all computed columns that transitively depend on the updated columns,
-                including within views.
             return_rows: if True, capture the post-update row state in UpdateStatus.rows.
         """
         from pixeltable.plan import Planner
@@ -1423,15 +1446,10 @@ class TableVersion:
 
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
             update_plan = Planner.create_update_plan(
-                self.path,
-                update_targets=update_spec,
-                recompute_targets=[],
-                where=where,
-                cascade=cascade,
-                return_rows=return_rows,
+                self.path, update_targets=update_spec, recompute_targets=[], where=where, return_rows=return_rows
             )
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
-        return self._apply_update_plan(update_plan, list(update_spec.keys()), cascade, return_rows=return_rows)
+        return self._apply_update_plan(update_plan, list(update_spec.keys()), return_rows=return_rows)
 
     def batch_update(
         self,
@@ -1439,7 +1457,6 @@ class TableVersion:
         rowids: list[tuple[int, ...]],
         insert_if_not_exists: bool,
         error_if_not_exists: bool,
-        cascade: bool = True,
         return_rows: bool = False,
     ) -> UpdateStatus:
         """Update rows in batch.
@@ -1454,18 +1471,18 @@ class TableVersion:
         assert len(rowids) == 0 or len(rowids) == len(batch)
 
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
-            update_plan = Planner.create_batch_update_plan(
-                self.path, batch, rowids, cascade=cascade, return_rows=return_rows
-            )
+            update_plan = Planner.create_batch_update_plan(self.path, batch, rowids, return_rows=return_rows)
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
-        result = self._apply_update_plan(update_plan, update_plan.updated_cols, cascade, return_rows=return_rows)
+        result = self._apply_update_plan(update_plan, update_plan.updated_cols, return_rows=return_rows)
 
         assert update_plan.row_update_node is not None
         unmatched_rows = update_plan.row_update_node.unmatched_rows()
         if len(unmatched_rows) > 0:
             if error_if_not_exists:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.ROW_NOT_FOUND, f'batch_update(): {len(unmatched_rows)} row(s) not found'
+                    excs.ErrorCode.ROW_NOT_FOUND,
+                    f"batch_update(): {len(unmatched_rows)} row(s) not found. Pass `if_not_exists='insert'` to "
+                    "insert them, or `if_not_exists='ignore'` to skip them.",
                 )
             if insert_if_not_exists:
                 if not self.is_insertable:
@@ -1535,7 +1552,8 @@ class TableVersion:
                 )
             if col.col_type.is_media_type() and not allow_media:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r} is a media column and cannot be updated'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'batch_update() cannot update the media column {col_name!r}; use update() with `where=` instead.',
                 )
 
             # make sure that the value is compatible with the column type, whose dict schemas are closed on update
@@ -1575,7 +1593,6 @@ class TableVersion:
         col_names: list[str],
         where: exprs.Expr | None = None,
         errors_only: bool = False,
-        cascade: bool = True,
         bump_version: bool = True,
     ) -> UpdateStatus:
         from pixeltable.exprs import CompoundPredicate
@@ -1602,24 +1619,14 @@ class TableVersion:
             where_clause = CompoundPredicate.make_conjunction([where_clause, errortype_pred])
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
             update_plan = Planner.create_update_plan(
-                self.path,
-                update_targets={},
-                recompute_targets=target_columns,
-                where=where_clause,
-                cascade=cascade,
-                return_rows=False,
+                self.path, update_targets={}, recompute_targets=target_columns, where=where_clause, return_rows=False
             )
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
-        return self._apply_update_plan(update_plan, target_columns, cascade, bump_version=bump_version)
+        return self._apply_update_plan(update_plan, target_columns, bump_version=bump_version)
 
     def _apply_update_plan(
-        self,
-        update_plan: UpdatePlan,
-        modified_cols: list[Column],
-        cascade: bool,
-        return_rows: bool = False,
-        bump_version: bool = True,
+        self, update_plan: UpdatePlan, modified_cols: list[Column], return_rows: bool = False, bump_version: bool = True
     ) -> UpdateStatus:
         """Executes update_plan"""
         if self.is_data_versioned:
@@ -1634,7 +1641,6 @@ class TableVersion:
                 modified_cols=modified_cols,
                 base_versions=[],
                 timestamp=timestamp,
-                cascade=cascade,
                 return_rows=return_rows,
             )
         else:
@@ -1649,7 +1655,6 @@ class TableVersion:
         modified_cols: list[Column],
         base_versions: list[int | None],
         timestamp: float,
-        cascade: bool,
         base_membership_change: bool = False,
         return_rows: bool = False,
     ) -> UpdateStatus:
@@ -1693,68 +1698,64 @@ class TableVersion:
                 rows=rows,
             )
 
-        if cascade:
-            base_versions = [None if len(plans) == 0 else self.version, *base_versions]  # don't update in place
-            changed_qids = {c.qid for c in modified_cols} | {c.qid for c in recomputed_view_cols}
-            changed_dependents = self.get_dependent_columns(modified_cols)
+        base_versions = [None if len(plans) == 0 else self.version, *base_versions]  # don't update in place
+        changed_qids = {c.qid for c in modified_cols} | {c.qid for c in recomputed_view_cols}
+        changed_dependents = self.get_dependent_columns(modified_cols)
 
-            # propagate to views
-            for view in self.mutable_views:
-                view_tv = view.get()
-                recomputed_cols = [col for col in recomputed_view_cols if col.get_tbl().id == view.id]
-                # any and all are equivalent since all iterator columns share the same input columns meaning
-                # if one is recomputed they all are. However any is more efficient since it can short circuit.
-                needs_iterator_reload = any(view_tv.is_iterator_column(col) for col in changed_dependents)
+        # propagate to views
+        for view in self.mutable_views:
+            view_tv = view.get()
+            recomputed_cols = [col for col in recomputed_view_cols if col.get_tbl().id == view.id]
+            # any and all are equivalent since all iterator columns share the same input columns meaning
+            # if one is recomputed they all are. However any is more efficient since it can short circuit.
+            needs_iterator_reload = any(view_tv.is_iterator_column(col) for col in changed_dependents)
 
-                membership_change = base_membership_change or (
-                    # an update can move a row in or out of a filtered view, but only if it changed one of the columns
-                    # the filter is evaluated over; a view without a predicate still gains the rows its base gained
-                    view_tv.predicate is not None
-                    and len(exprs.Expr.get_refd_column_ids(view_tv.predicate.as_dict()) & changed_qids) > 0
+            membership_change = base_membership_change or (
+                # an update can move a row in or out of a filtered view, but only if it changed one of the columns
+                # the filter is evaluated over; a view without a predicate still gains the rows its base gained
+                view_tv.predicate is not None
+                and len(exprs.Expr.get_refd_column_ids(view_tv.predicate.as_dict()) & changed_qids) > 0
+            )
+
+            updated_bases = [b for b, v in zip(view_tv.path.get_bases(), base_versions) if v is not None]
+            assert len(updated_bases) > 0  # the table where the update started always has a plan
+
+            view_plans: list[exec.ExecNode] = []
+            if needs_iterator_reload:
+                view_plans.append(Planner.create_view_load_plan(view_tv.path, created_at_current_version=updated_bases))
+            elif membership_change:
+                # rows already in the view that still satisfy the predicate; their stored columns that aren't
+                # recomputed carry over from the row that was just soft-deleted
+                view_plans.append(
+                    Planner.create_view_update_plan(
+                        view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
+                    )
+                )
+                # rows that satisfy the predicate now and weren't in the view; nothing to carry over
+                view_plans.append(
+                    Planner.create_view_load_plan(
+                        view_tv.path, created_at_current_version=updated_bases, exclude_existing_rows=True
+                    )
+                )
+            elif len(recomputed_cols) > 0:
+                view_plans.append(
+                    Planner.create_view_update_plan(
+                        view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
+                    )
                 )
 
-                updated_bases = [b for b, v in zip(view_tv.path.get_bases(), base_versions) if v is not None]
-                assert len(updated_bases) > 0  # the table where the update started always has a plan
-
-                view_plans: list[exec.ExecNode] = []
-                if needs_iterator_reload:
-                    view_plans.append(
-                        Planner.create_view_load_plan(view_tv.path, created_at_current_version=updated_bases)
-                    )
-                elif membership_change:
-                    # rows already in the view that still satisfy the predicate; their stored columns that aren't
-                    # recomputed carry over from the row that was just soft-deleted
-                    view_plans.append(
-                        Planner.create_view_update_plan(
-                            view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
-                        )
-                    )
-                    # rows that satisfy the predicate now and weren't in the view; nothing to carry over
-                    view_plans.append(
-                        Planner.create_view_load_plan(
-                            view_tv.path, created_at_current_version=updated_bases, exclude_existing_rows=True
-                        )
-                    )
-                elif len(recomputed_cols) > 0:
-                    view_plans.append(
-                        Planner.create_view_update_plan(
-                            view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
-                        )
-                    )
-
-                if len(view_plans) > 0:
-                    view_tv.bump_version(timestamp, bump_schema_version=False)
-                status = view_tv._propagate_update(
-                    view_plans,
-                    None,
-                    recomputed_view_cols,
-                    modified_cols,
-                    base_versions=base_versions,
-                    timestamp=timestamp,
-                    cascade=True,
-                    base_membership_change=membership_change,
-                )
-                result += status.to_cascade()
+            if len(view_plans) > 0:
+                view_tv.bump_version(timestamp, bump_schema_version=False)
+            status = view_tv._propagate_update(
+                view_plans,
+                None,
+                recomputed_view_cols,
+                modified_cols,
+                base_versions=base_versions,
+                timestamp=timestamp,
+                base_membership_change=membership_change,
+            )
+            result += status.to_cascade()
 
         if len(plans) > 0:
             self.set_version_update_status(result)
@@ -1776,8 +1777,29 @@ class TableVersion:
         analysis_info = Planner.analyze(self.path, pred)
         # for now we require that the updated rows can be identified via SQL, rather than via a Python filter
         if analysis_info.filter is not None:
+            pk = self.primary_key
+            if len(pk) == 1:
+                fix = (
+                    f'collect the keys of the matching rows, as in `keys = t.where(...).select(t.{pk[0]}).collect()'
+                    f"['{pk[0]}']`, then pass `where=t.{pk[0]}.isin(keys)`"
+                )
+            elif len(pk) > 1:
+                key_cols = ', '.join(f't.{name}' for name in pk)
+                key_match = ' & '.join(f"(t.{name} == r['{name}'])" for name in pk)
+                fix = (
+                    f'collect the keys of the matching rows, as in `rows = t.where(...).select({key_cols}).collect()`, '
+                    f'then build one `{key_match}` per row `r`, join them with `|` and pass the result as `where`'
+                )
+            else:
+                fix = (
+                    'add a computed column with the condition, as in `t.add_computed_column(wide=t.img.width > 100)`, '
+                    'then pass `where=t.wide == True`'
+                )
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Filter not expressible in SQL: {analysis_info.filter!s}'
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Filter not expressible in SQL: {analysis_info.filter!s}. The `where` condition must run in SQL; '
+                f'{fix}.',
+                guide='tables',
             )
 
     def delete(self, where: exprs.Expr | None = None) -> UpdateStatus:
@@ -1931,8 +1953,7 @@ class TableVersion:
             view.get()._revert()
 
         # force reload on next operation
-        self.is_validated = False
-        get_runtime().catalog.remove_tbl_version(self.key)
+        get_runtime().catalog.invalidate_version(self.id, old_version)
 
         # delete newly-added data
         # Do this at the end, after all DB operations have completed.
@@ -2177,18 +2198,11 @@ class TableVersion:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'Snapshot does not support indices')
         candidates = [info for info in self.idxs_by_col.get(col.qid, []) if isinstance(info.idx, idx_cls)]
         if len(candidates) == 0:
-            raise excs.NotFoundError(
-                excs.ErrorCode.INDEX_NOT_FOUND, f'No {idx_cls.display_name()} index found for column {col.name!r}'
-            )
+            raise idx_cls.not_found_error(col.name)
         if len(candidates) > 1 and idx_name is None:
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column {col.name!r} has multiple {idx_cls.display_name()} indices; specify `idx_name` instead',
-            )
+            raise idx_cls.ambiguous_error(col.name, (info.name for info in candidates))
         if idx_name is not None and idx_name not in [info.name for info in candidates]:
-            raise excs.NotFoundError(
-                excs.ErrorCode.INDEX_NOT_FOUND, f'Index {idx_name!r} not found for column {col.name!r}'
-            )
+            raise idx_cls.name_not_found_error(idx_name, col.name)
         return candidates[0] if idx_name is None else next(info for info in candidates if info.name == idx_name)
 
     def get_idx_by_name(self, name: str) -> TableVersion.IndexInfo | None:
