@@ -85,6 +85,7 @@ docs.delete(where=docs.id == 3)
 - `insert()` takes a list of dicts, one row as keyword arguments, a file path or URL, or a query.
 - To insert the rows of a `ResultSet` from `collect()`, pass `list(result_set)`.
 - For a file path or URL, `source_format=` is `'csv'`, `'excel'`, `'parquet'` or `'json'`.
+- Pixeltable infers the file format from the path or URL only when you omit `source_format=` or set it to `None`.
 - For a file path or URL, `schema_overrides=` sets column types.
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
