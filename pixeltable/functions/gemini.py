@@ -263,7 +263,12 @@ async def _gemini_file_uploads(files: list[str]) -> AsyncIterator[list['genai.ty
                         excs.ErrorCode.INVALID_DATA_FORMAT, f'Could not identify mime type of file: {file}'
                     )
                 tasks.append(client.aio.files.upload(file=file, config={'mime_type': mime_type}))
-            uploaded = await asyncio.gather(*tasks)
+            # Wait for every upload, so that the ones that completed are deleted even if another one failed
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            uploaded = [r for r in results if not isinstance(r, BaseException)]
+            for r in results:
+                if isinstance(r, BaseException):
+                    raise r
             await _poll_until_active(client.aio, uploaded, labels=files)
 
         yield uploaded
