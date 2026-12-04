@@ -3,12 +3,12 @@
 Each UDF under `[tool.pixeltable.udf]` in `pyproject.toml` runs on its own Modal Server, with the CPU, memory and GPU
 given there. The tables are in the local database; only the calls to those UDFs leave the machine. `app.py` defines:
 
-- `demo/videos`: uploaded videos, with a 2-second excerpt (`clip()`) and 5-second segments (`segment_video()`).
-- `demo/frames`: one frame per second of each video, rotated (`rotate()`), captioned on a T4 GPU
-  (`image_captioning()`), with objects detected on a T4 GPU (`detr_for_object_detection()`) and drawn locally
-  (`bboxes_draw()`), and a CLIP embedding index (`clip()`).
+- `demo/videos`: uploaded videos, with a 2-second excerpt (`clip()`) cut on a CPU container.
+- `demo/frames`: one frame per second of each video, captioned on a T4 GPU (`image_captioning()`), with objects
+  detected on a T4 GPU (`detr_for_object_detection()`) and drawn locally (`bboxes_draw()`), and a CLIP embedding index
+  computed on a T4 GPU (`clip()`).
 - The `demo` service: an insert route, `/videos`, and the query routes `/frames`, `/similar` and `/with-excerpt`.
-  `/with-excerpt` appends a video's excerpt to the video with `concat_videos()`.
+  `/with-excerpt` appends a video's excerpt to the video with `concat_videos()`, on a CPU container, when it is queried.
 
 TODO: remove the /modal-poc folder once the UDF servers are fully rolled out.
 
@@ -17,37 +17,25 @@ TODO: remove the /modal-poc folder once the UDF servers are fully rolled out.
 You need [uv](https://docs.astral.sh/uv/), and a Pixeltable Cloud account or a Modal account. Run all commands in this
 directory.
 
-1. Point `pixeltable` under `[tool.uv.sources]` in `pyproject.toml` at this checkout:
-
-   - With Pixeltable Cloud, pin the commit, which has to be pushed: Pixeltable Cloud builds the image of the UDF
-     servers from `uv.lock`, and `pxt` refuses a lock with another `pixeltable` than the one it runs.
-
-     ```bash
-     git rev-parse HEAD  # put this into `rev`, and the repository's URL into `git`
-     ```
-
-   - With your own Modal workspace, use the checkout itself: `pixeltable = { path = "..", editable = true }`.
-     `deploy_modal_servers.py` adds it to the image of the UDF servers.
-
-2. Create the demo's virtual environment. With your own Modal workspace, add `--extra modal-cli --python 3.12` to
-   `uv sync`: the image of the UDF servers runs the local Python version, and Modal supports 3.10 to 3.13.
+1. Create the demo's virtual environment. With your own Modal workspace, add `--extra modal-cli`.
 
    ```bash
-   uv sync
+   uv sync --python 3.12
    source .venv/bin/activate
    ```
 
-   `uv sync` installs `pixeltable`, and `torch` and `transformers`, which the local process needs to load the CLIP model
-   for text search queries. It also writes `uv.lock`.
+   `uv sync` installs `pixeltable` 0.7.26 from PyPI, and `torch` and `transformers`, which the local process needs to
+   load the CLIP model for text search queries. It also writes `uv.lock`, from which the image of the UDF servers is
+   built. The image runs the local Python version, and Modal supports 3.10 to 3.13.
 
-3. In each shell you use for the demo, set:
+2. In each shell you use for the demo, set:
 
    ```bash
    export PIXELTABLE_HOME=~/.pixeltable-modal-poc  # the demo's own database, apart from ~/.pixeltable
    export PXT_PORT=22189                           # the demo's own pxt daemon, apart from the default one
    ```
 
-4. Deploy the UDF servers with Pixeltable Cloud:
+3. Deploy the UDF servers with Pixeltable Cloud:
 
    ```bash
    pxt login

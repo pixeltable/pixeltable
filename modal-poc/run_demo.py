@@ -37,7 +37,9 @@ ENV.update(PIXELTABLE_HOME=str(PXT_HOME), PXT_PORT='22195')
 
 def pxt(*args: str) -> str:
     print(f'$ pxt {" ".join(args)}')
-    return subprocess.run(['pxt', *args], cwd=PROJECT_ROOT, env=ENV, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ['pxt', *args], cwd=PROJECT_ROOT, env=ENV, check=True, stdout=subprocess.PIPE, text=True
+    ).stdout
 
 
 def stop_all() -> None:

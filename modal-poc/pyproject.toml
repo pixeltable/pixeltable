@@ -3,7 +3,9 @@ name = "modal-poc"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "pixeltable[serve]",
+    "pixeltable[serve]==0.7.26",
+    # 1.46.0 (2026-12-04) made get_logger()'s arguments keyword-only, and fastapi's telemetry passes them by position
+    "opentelemetry-api<1.46",
     "torch>=2.11",
     "transformers>=5.6",
     "timm>=1.0.11",
@@ -14,11 +16,6 @@ modal-cli = [
     "modal>=1.6.4",
 ]
 
-[tool.uv.sources]
-# the commit of this checkout, which Pixeltable Cloud installs in the image of the UDF servers; see README.md
-# TODO: depend on a released pixeltable instead
-pixeltable = { git = "https://github.com/mkornacker/pixeltable.git", rev = "472a79d3745ef9b89b534442500325914435ddce" }
-
 [tool.pixeltable]
 # ModalServerClient logs one line per call to a UDF server, at DEBUG
 log_level = "DEBUG"
@@ -26,14 +23,8 @@ log_level = "DEBUG"
 [tool.pixeltable.udf.'pixeltable.functions.video.clip']
 cpu = 2
 
-[tool.pixeltable.udf.'pixeltable.functions.video.segment_video']
-cpu = 2
-
 [tool.pixeltable.udf.'pixeltable.functions.video.concat_videos']
 cpu = 2
-
-[tool.pixeltable.udf.'pixeltable.functions.image.rotate']
-cpu = 1
 
 [tool.pixeltable.udf.'pixeltable.functions.huggingface.clip']
 cpu = 2

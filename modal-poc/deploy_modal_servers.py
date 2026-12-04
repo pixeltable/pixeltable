@@ -1,6 +1,6 @@
 """Deploy one Modal Server per entry of [tool.pixeltable.udf] to the active Modal workspace, without Pixeltable Cloud.
 
-Writes .modal_env.sh, which exports the PXT_UDF_SERVERS and PXT_UDF_SERVERS_HEADERS that ModalEndpoints reads.
+Writes .modal_env.sh, which exports the PXT_UDF_SERVERS and PXT_UDF_SERVERS_HEADERS that pixeltable reads.
 README.md says how to run it.
 """
 
@@ -19,7 +19,7 @@ import modal
 
 from pixeltable.config import Config
 from pixeltable.env import Env
-from pixeltable.exec.expr_eval.modal_client import UDF_SECRET_HEADER_NAME
+from pixeltable.service.udf_servers import UDF_SECRET_HEADER_NAME
 from pixeltable.serving.modal_server import PORT, UDF_PATH_VAR, UDF_SECRET_VAR
 
 APP_NAME = 'pxt-udf-modal-poc'
@@ -27,7 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 class PxtUdfServer:
-    """ModalServer without the project download: the image already holds this checkout's pixeltable."""
+    """ModalServer without the project download: the image already holds the project's packages."""
 
     server: Any
 
@@ -65,14 +65,13 @@ def main() -> None:
     if not udf_configs:
         sys.exit('pyproject.toml has no [tool.pixeltable.udf] entries')
     token = proxy_token()
+    # modal 1.7 refuses the 2024.10 image builder that older workspaces still default to
+    modal.config.config.override_locally('image_builder_version', '2025.06')
     udf_secret = secrets.token_urlsafe(32)
 
-    # pixeltable comes from add_local_python_source() below, and modal from Modal's own image setup
+    # Modal's image setup installs modal
     requirements = subprocess.run(
-        [
-            *('uv', 'export', '--frozen', '--no-hashes', '--no-emit-workspace'),
-            *('--no-emit-package', 'pixeltable', '--no-emit-package', 'modal'),
-        ],
+        [*('uv', 'export', '--frozen', '--no-hashes', '--no-emit-workspace'), *('--no-emit-package', 'modal')],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
@@ -83,10 +82,11 @@ def main() -> None:
         req_file.write_text(requirements, encoding='utf-8')
         image = (
             modal.Image.debian_slim(python_version=f'{sys.version_info.major}.{sys.version_info.minor}')
-            .apt_install('ffmpeg', 'git')
+            .apt_install('ffmpeg')
             .uv_pip_install(requirements=[str(req_file)], extra_options='--no-deps')
-            .env({'HF_HOME': '/cache/hf'})
-            .add_local_python_source('pixeltable', 'pixeltable_cli')
+            # platformdirs (imported by pixeltable) refuses a runtime directory under /tmp
+            .run_commands('mkdir -m 700 /root/.runtime')
+            .env({'HF_HOME': '/cache/hf', 'XDG_RUNTIME_DIR': '/root/.runtime'})
         )
         hf_cache = modal.Volume.from_name('pxt-hf-cache', create_if_missing=True)
 
