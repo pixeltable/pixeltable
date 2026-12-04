@@ -234,6 +234,14 @@ def _find_cause(exc: BaseException, exc_type: type[_E]) -> _E | None:
     return None
 
 
+def _turn_on_keepalive(event: str, info: dict[str, Any]) -> None:
+    """Turn on keepalive probes on each socket that httpcore opens."""
+    if event == 'connection.connect_tcp.complete':
+        sock = info['return_value'].get_extra_info('socket')
+        for level, option, value in tcp_keepalive_options():
+            sock.setsockopt(level, option, value)
+
+
 def _unanswered(uri: str) -> excs.InternalError:
     return excs.InternalError(
         excs.ErrorCode.INTERNAL_ERROR,
@@ -328,12 +336,13 @@ class GatewayTransport(Transport):
                 max_keepalive_connections=_MAX_IDLE_CONNECTIONS,
                 keepalive_expiry=_MAX_GATEWAY_IDLE_S,
             ),
-            # probes keep a NAT or firewall from dropping the connection during a long request, in which the daemon
-            # sends nothing until it is done
-            socket_options=tcp_keepalive_options(),
         )
         http = httpx.Client(
-            base_url=endpoint, timeout=httpx.Timeout(_RPC_TIMEOUT, connect=_CONNECT_TIMEOUT), transport=transport
+            base_url=endpoint,
+            timeout=httpx.Timeout(_RPC_TIMEOUT, connect=_CONNECT_TIMEOUT),
+            transport=transport,
+            # sets the keepalive options on every socket, since httpcore's HTTPProxy.create_connection() drops them
+            event_hooks={'request': [lambda request: request.extensions.update(trace=_turn_on_keepalive)]},
         )
         super().__init__(endpoint, http)
 
@@ -461,14 +470,13 @@ class GatewayTransport(Transport):
                 return _RetryableError(error)
             return error
         if status in (429, 503) or (idempotent and status >= 500):
-            # a load balancer answers 429 or 503 without passing the request on, and a GET can go again after any 5xx
-            return _RetryableError(
-                excs.ServiceUnavailableError(
-                    excs.ErrorCode.DATABASE_UNAVAILABLE,
-                    f'{self._uri} is unavailable (HTTP {status}).',
-                    retry_after=retry_after_seconds(response),
-                )
+            unavailable = excs.ServiceUnavailableError(
+                excs.ErrorCode.DATABASE_UNAVAILABLE,
+                f'{self._uri} is unavailable (HTTP {status}).',
+                retry_after=retry_after_seconds(response),
             )
+            # only a GET goes again: without the gateway's error body, a POST may have reached the daemon
+            return _RetryableError(unavailable) if idempotent else unavailable
         if status >= 500:
             # the daemon or a load balancer can send any other 5xx after the daemon received the request
             return _unanswered(self._uri)

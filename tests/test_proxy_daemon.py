@@ -1223,6 +1223,29 @@ class TestGatewayRetries:
         assert len(requests) == 1  # no reissue
 
     @pytest.mark.parametrize(
+        'answer',
+        [
+            # a load balancer's 503
+            httpx.Response(503, content=b'unavailable'),
+            # a load balancer's 429
+            httpx.Response(429, content=b'slow down'),
+        ],
+    )
+    def test_a_write_is_not_resent_after_a_429_or_503_without_the_gateway_error_body(
+        self, answer: httpx.Response
+    ) -> None:
+        """Without the gateway's error body, the daemon may have applied the write."""
+        with (
+            _gateway([answer] * 2) as (transport, requests),
+            pxt_raises(
+                excs.ErrorCode.DATABASE_UNAVAILABLE,
+                match=rf'\Apxt://org1:db1 is unavailable \(HTTP {answer.status_code}\)\.\Z',
+            ),
+        ):
+            transport.post(b'body')
+        assert len(requests) == 1
+
+    @pytest.mark.parametrize(
         ('status', 'error_code', 'message'),
         [
             # nginx answers 502 or 504 after the daemon received the request too, so a write may have been applied
@@ -1267,10 +1290,6 @@ class TestGatewayRetries:
     @pytest.mark.parametrize(
         'answer',
         [
-            # a load balancer that does not pass the request on
-            httpx.Response(503, content=b'unavailable'),
-            # a load balancer's 429, without the gateway's error body
-            httpx.Response(429, content=b'slow down'),
             # the gateway could not ask WorkOS
             _gateway_answer(503, 'PROVIDER_ERROR', 'API key validation is temporarily unavailable.', True, 1),
             # the gateway's per-key limit
@@ -1288,13 +1307,16 @@ class TestGatewayRetries:
         'retry_after',
         [
             # a Retry-After of 0 would otherwise resend at once for the whole budget
-            '0',
+            0,
             # a Retry-After longer than the budget waits only as long as the budget
-            '3600',
+            3600,
         ],
     )
-    def test_the_wait_for_a_retry_after_is_bounded(self, retry_after: str, short_retry_budget: None) -> None:
-        answers = [httpx.Response(429, headers={'Retry-After': retry_after}), httpx.Response(200)]
+    def test_the_wait_for_a_retry_after_is_bounded(self, retry_after: int, short_retry_budget: None) -> None:
+        answers = [
+            _gateway_answer(429, 'RATE_LIMITED', 'Too many requests with this API key.', True, retry_after),
+            httpx.Response(200),
+        ]
         with _gateway(answers) as (transport, requests):
             started_at = time.monotonic()
             transport.post(b'body')
@@ -1313,15 +1335,18 @@ class TestGatewayRetries:
         assert len(requests) == 4
 
     @pytest.mark.parametrize(
-        ('answer', 'error_code', 'message'),
+        ('method', 'answer', 'error_code', 'message'),
         [
             (
+                'POST',
                 _gateway_answer(429, 'RATE_LIMITED', 'Too many requests with this API key.', True, 1),
                 excs.ErrorCode.RATE_LIMITED,
                 r'\Apxt://org1:db1: Too many requests with this API key\.\Z',
             ),
-            # a load balancer's 503 with a Retry-After does not get the longer wait of a database that is starting
+            # a load balancer's 503 with a Retry-After does not get the longer wait of a database that is starting.
+            # Only a GET goes again after it.
             (
+                'GET',
                 httpx.Response(503, headers={'Retry-After': '1'}, content=b'unavailable'),
                 excs.ErrorCode.DATABASE_UNAVAILABLE,
                 r'\Apxt://org1:db1 is unavailable \(HTTP 503\)\.\Z',
@@ -1329,12 +1354,22 @@ class TestGatewayRetries:
         ],
     )
     def test_a_retryable_answer_past_the_budget_is_raised(
-        self, answer: httpx.Response, error_code: excs.ErrorCode, message: str, short_retry_budget: None
+        self,
+        method: str,
+        answer: httpx.Response,
+        error_code: excs.ErrorCode,
+        message: str,
+        short_retry_budget: None,
+        init_env: None,
     ) -> None:
         """The gateway answered, so the error is its own, without advice about the network."""
-        # one answer more than the budget needs, so that a longer budget gets a closed connection
-        with _gateway([answer] * 3) as (transport, requests), pxt_raises(error_code, match=message):
-            transport.post(b'body')
+        # a longer budget gets to the third answer, which succeeds
+        answers = [answer, answer, httpx.Response(200, content=b'third')]
+        with _gateway(answers) as (transport, requests), pxt_raises(error_code, match=message):
+            if method == 'GET':
+                transport.fetch(transport.media_url('a/b.jpg'))
+            else:
+                transport.post(b'body')
         assert len(requests) == 2
 
     @pytest.mark.parametrize(
@@ -1405,7 +1440,8 @@ class TestGatewayRetries:
         assert 'secret' not in str(info.value)
         assert info.value.__cause__ is None and info.value.__suppress_context__
 
-    def test_connections_send_keepalive_probes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize('through_proxy', [False, True])
+    def test_connections_send_keepalive_probes(self, through_proxy: bool, monkeypatch: pytest.MonkeyPatch) -> None:
         """The daemon sends nothing until a request is done, so probes keep a NAT or firewall from dropping the
         connection during a long request."""
         sockets: list[socket.socket] = []
@@ -1416,25 +1452,46 @@ class TestGatewayRetries:
             sockets.append(sock)
             return sock
 
-        class Daemon(http.server.BaseHTTPRequestHandler):
+        # read as each request arrives, since the client closes its socket once the proxy refuses the tunnel
+        so_keepalive: list[int] = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'  # keeps the connection open after the answer
 
+            def record_so_keepalive(self) -> None:
+                [sock] = sockets
+                so_keepalive.append(sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE))
+
             def do_POST(self) -> None:
+                # the daemon, on a direct connection
                 self.rfile.read(int(self.headers['Content-Length']))
+                self.record_so_keepalive()
                 self.send_response(200)
                 self.send_header('Content-Length', '2')
                 self.end_headers()
                 self.wfile.write(b'ok')
 
+            def do_CONNECT(self) -> None:
+                # the HTTPS proxy, refusing the tunnel
+                self.record_so_keepalive()
+                self.send_response(403)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
         monkeypatch.setattr(socket, 'create_connection', record)
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Daemon) as server:
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            transport = GatewayTransport(
-                'org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}', 'svc.pxt.run'
-            )
-            assert transport.post(b'body') == b'ok'
-            [sock] = sockets
-            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
+            server_url = f'http://127.0.0.1:{server.server_port}'
+            if through_proxy:
+                monkeypatch.setenv('HTTPS_PROXY', server_url)
+                transport = GatewayTransport('org1', 'db1', lambda: _KEY, 'https://org1-db1.svc.pxt.run', 'svc.pxt.run')
+                with pxt_raises(excs.ErrorCode.DATABASE_UNAVAILABLE, match='the HTTPS proxy refused the connection'):
+                    transport.post(b'body')
+            else:
+                transport = GatewayTransport('org1', 'db1', lambda: _KEY, server_url, 'svc.pxt.run')
+                assert transport.post(b'body') == b'ok'
+            [request_so_keepalive] = so_keepalive
+            assert request_so_keepalive != 0
             transport.close()
             server.shutdown()
 
