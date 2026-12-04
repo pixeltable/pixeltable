@@ -220,9 +220,10 @@ class TestIceberg:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='namespace-qualified'):
             pxt.io.export_iceberg(t, catalog, 'ns.')
 
-    def test_failure_handling(self, db_root: DatabaseRoot, fault_injection: None, tmp_path: pathlib.Path) -> None:
-        """Inject faults at the instrumented points in export_iceberg() and verify that the existing
-        table is left intact and no temp table is leaked."""
+    def test_failure_handling(
+        self, db_root: DatabaseRoot, fault_injection: None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify that export failures preserve the existing table and attempt temporary-table cleanup."""
         skip_test_if_not_installed('pyiceberg')
         p = db_root.make_catalog_path
 
@@ -244,6 +245,25 @@ class TestIceberg:
             assert catalog.load_table('pxt.faults').scan().to_arrow().num_rows == 5
             leftover = [name for _, name in catalog.list_tables('pxt') if '__pxt_tmp_' in name]
             assert leftover == []
+
+        # A failed cleanup must preserve the write error and leave the target intact.
+        write_error = RuntimeError('synthetic write failure')
+        fault = ExceptionFault(write_error)
+        get_runtime().fault_manager.inject_fault(FaultLocation.IO_EXPORT_ICEBERG_WRITE_TEMP, fault)
+
+        def fail_drop(identifier: str) -> None:
+            assert identifier.startswith('pxt.faults__pxt_tmp_')
+            raise OSError('synthetic cleanup failure')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(catalog, 'drop_table', fail_drop)
+            with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='synthetic write failure') as failure:
+                pxt.io.export_iceberg(t, catalog, 'pxt.faults', if_exists='replace')
+        assert isinstance(failure.value.__cause__, RuntimeError)
+        assert failure.value.__cause__.args == write_error.args
+        fault.assert_count(1)
+        assert catalog.load_table('pxt.faults').scan().to_arrow().num_rows == 5
+        assert len([name for _, name in catalog.list_tables('pxt') if name.startswith('faults__pxt_tmp_')]) == 1
 
         # Append path: a mid-append failure must roll back, leaving the existing table unchanged.
         fault = ExceptionFault(RuntimeError('synthetic failure'))
