@@ -267,8 +267,7 @@ jobs:
             # its xdist workers (`python -c import sys;exec(eval(sys.stdin.readline()))`), with their pending asyncio
             # tasks, from the SIGUSR1 handler in tests/conftest.py. One process at a time, since they share stderr.
             # Then the Postgres server's state, for a worker stuck in a statement: what its backend is waiting on, and
-            # which backend holds that lock. A hung test gets its own dump at faulthandler_timeout, which also ends
-            # its worker; this one covers a hang outside any test.
+            # which backend holds that lock.
             (
               # /dev/null, since the trap kills only the subshell, and an orphaned sleep with the step's output would
               # hold the step open until the end of the sleep
