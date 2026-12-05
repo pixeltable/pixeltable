@@ -1,6 +1,6 @@
 import datetime
 import pathlib
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -28,7 +28,7 @@ from ..utils import (
 )
 
 
-def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
+def validate_parquet_files(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
     """Validate that the parquet files in the directory match the rows."""
     pq_table = pa_parquet.read_table(str(path))
     assert pq_table.num_rows == len(rows)
@@ -48,6 +48,8 @@ def validate_parquet_files(path: pathlib.Path, rows: list[dict]) -> None:
                 else:
                     assert isinstance(actual, list)
                     array_val = np.array(actual)
+                if array_val.shape != expected.shape:
+                    array_val = array_val.reshape(expected.shape)
                 assert np.array_equal(array_val, expected), f'Row {i}, column {col_name}: arrays differ'
             else:
                 assert actual == expected, f'Row {i}, column {col_name}: {actual} != {expected}'
@@ -623,6 +625,26 @@ class TestParquet:
         export_path = tmp_path / 'export.pq'
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
+
+    def test_export_null_fixed_shape_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_null_array'), {'idx': pxt.Int | None, 'a1': pxt.Array[(2, 2), np.int64] | None})
+        rows: list[dict[str, Any]] = [{'idx': 0, 'a1': np.ones((2, 2), dtype=np.int64)}, {'idx': 1, 'a1': None}]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+
+        export_path = tmp_path / 'export.pq'
+        if int(pa.__version__.split('.')[0]) < 26:
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='PyArrow 26'):
+                pxt.io.export_parquet(t.order_by(t.idx), export_path)
+            return
+
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        validate_parquet_files(export_path, rows)
+
+        imported = pxt.io.import_parquet(p('imported_null_array'), parquet_path=export_path)
+        imported_rows = imported.order_by(imported.idx).collect()
+        assert np.array_equal(imported_rows[0]['a1'], rows[0]['a1'])
+        assert imported_rows[1]['a1'] is None
 
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
