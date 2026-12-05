@@ -341,6 +341,11 @@ class FunctionCall(Expr):
             )
         )
 
+    @property
+    def is_partition_window_fn_call(self) -> bool:
+        """A window function call without order_by, whose value covers its entire partition."""
+        return self.is_window_fn_call and len(self.order_by) == 0
+
     def get_window_sort_exprs(self) -> tuple[list[Expr], list[Expr]]:
         return self.group_by, self.order_by
 
@@ -363,8 +368,13 @@ class FunctionCall(Expr):
     def sql_expr(self, sql_elements: SqlElementCache) -> sql.ColumnElement | None:
         assert self.is_valid
 
-        # we currently can't translate aggregate functions with grouping and/or ordering to SQL
-        if self.has_group_by() or len(self.order_by) > 0:
+        # we currently can't translate aggregate functions with ordering to SQL
+        if len(self.order_by) > 0:
+            return None
+        # Postgres rejects nested window function calls, and a nested aggregate would require a grouped query
+        if self.is_window_fn_call and any(
+            c.contains_(cls=FunctionCall, filter=lambda e: bool(e.is_agg_fn_call)) for c in self.components
+        ):
             return None
         # CachePrefetchNode downloads files only for media ColumnRefs; a media result from SQL would have no local file
         if self.col_type.is_media_type():
@@ -385,7 +395,18 @@ class FunctionCall(Expr):
                 return None
             kwargs[param_name] = arg_element
 
-        return self.fn._to_sql(*args, **kwargs)
+        sql_expr = self.fn._to_sql(*args, **kwargs)
+        if sql_expr is None or not self.is_window_fn_call:
+            return sql_expr
+        if not isinstance(sql_expr, sql.sql.functions.FunctionElement):
+            return None
+        partition_by: list[sql.ColumnElement] = []
+        for e in self.group_by:
+            group_by_element = sql_elements.get(e)
+            if group_by_element is None:
+                return None
+            partition_by.append(group_by_element)
+        return sql_expr.over(partition_by=partition_by)
 
     def reset_agg(self) -> None:
         """

@@ -89,7 +89,7 @@ class Analyzer:
     filter: exprs.Expr | None
 
     agg_fn_calls: list[exprs.FunctionCall]  # grouping aggregation (ie, not window functions)
-    window_fn_calls: list[exprs.FunctionCall]
+    window_fn_calls: list[exprs.FunctionCall]  # window functions with order_by; without order_by they run in SQL
     agg_order_by: list[exprs.Expr]
 
     def __init__(
@@ -154,6 +154,7 @@ class Analyzer:
         self.agg_fn_calls = []
         self.window_fn_calls = []
         self._analyze_agg()
+        self._analyze_window_fns(where_clause)
         self.grouping_exprs = self.group_by_clause if self.group_by_clause is not None else []
 
     def _analyze_agg(self) -> None:
@@ -165,12 +166,6 @@ class Analyzer:
             )
         )
         self.agg_fn_calls = list(agg_fn_calls)
-        window_fn_calls = exprs.ExprSet(
-            exprs.Expr.list_subexprs(
-                candidates, expr_class=exprs.FunctionCall, filter=lambda e: bool(e.is_window_fn_call)
-            )
-        )
-        self.window_fn_calls = list(window_fn_calls)
         if len(self.agg_fn_calls) == 0:
             # distinct() is group_by() over the select list and has no aggregate calls. The grouping
             # keys still have to be expressible in SQL; otherwise rows are not ordered and every input
@@ -215,6 +210,94 @@ class Analyzer:
         # sort-based aggregation relies on the SQL scan returning rows in group order
         self._validate_grouping_exprs()
 
+    def _analyze_window_fns(self, where_clause: exprs.Expr | None) -> None:
+        """Check where window functions may appear and fill in window_fn_calls.
+
+        A window function without order_by computes its value over the entire partition in SQL, so it is only valid
+        in a query whose rows SQL selects on its own: no aggregation, no sampling and no filter evaluated in Python.
+        """
+
+        def is_window_fn_call(e: exprs.Expr) -> bool:
+            return isinstance(e, exprs.FunctionCall) and e.is_window_fn_call
+
+        if where_clause is not None and where_clause.contains_(filter=is_window_fn_call):
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'where() cannot contain window functions: {where_clause!s}. A window function is computed over the '
+                'rows that pass where(); select the window function and filter the collected rows instead.',
+                guide='queries',
+            )
+        for join_clause in self.from_clause.join_clauses:
+            if join_clause.join_predicate is not None and join_clause.join_predicate.contains_(
+                filter=is_window_fn_call
+            ):
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'join() `on=` cannot contain window functions: {join_clause.join_predicate!s}. '
+                    'Select the window function in the joined query and filter the collected rows.',
+                    guide='queries',
+                )
+
+        self.window_fn_calls = list(
+            exprs.ExprSet(
+                exprs.Expr.list_subexprs(
+                    self.select_list,
+                    expr_class=exprs.FunctionCall,
+                    filter=lambda e: bool(e.is_window_fn_call and not e.is_partition_window_fn_call),
+                )
+            )
+        )
+        partition_fn_calls = list(
+            exprs.ExprSet(
+                exprs.Expr.list_subexprs(
+                    self.all_exprs, expr_class=exprs.FunctionCall, filter=lambda e: bool(e.is_partition_window_fn_call)
+                )
+            )
+        )
+        if len(partition_fn_calls) == 0:
+            return
+        first_call = partition_fn_calls[0]
+        if self.group_by_clause is not None:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Window functions without order_by are not supported in group_by() or aggregate queries: '
+                f'{first_call!s}. Compute the window function in a separate query.',
+                guide='queries',
+            )
+        if self.sample_clause is not None:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Window functions without order_by are not supported with sample(): {first_call!s}. '
+                'Compute the window function in a query without sample().',
+                guide='queries',
+            )
+        for fn_call in partition_fn_calls:
+            if not self.sql_elements.contains(fn_call):
+                if self.sql_elements.contains_all(fn_call.components):
+                    arg_types = ', '.join(f'`{fn_call.components[i].col_type}`' for i in fn_call.arg_idxs)
+                    reason = f'{fn_call.fn.display_name}() has no SQL translation for arguments of type {arg_types}.'
+                else:
+                    reason = f'No SQL translation: {", ".join(self._no_sql_subexprs(fn_call))}.'
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Window function without order_by needs to be expressible in SQL: {fn_call!s}. {reason} '
+                    'Only the built-in functions sum(), count(), min() and max() are supported, with arguments and '
+                    'group_by that contain no UDF calls or other window functions. Run a group_by() query instead '
+                    'and look up its rows by key.',
+                    guide='queries',
+                )
+        if self.filter is not None:
+            if all(tbl.is_mutable() for tbl in self.from_clause.tbls):
+                next_step = 'Add the condition as a stored computed column and use that column in where().'
+            else:
+                next_step = 'Select the window function without this condition and filter the collected rows.'
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Window functions without order_by are not supported with this where() condition: {first_call!s}. '
+                f'No SQL translation in where(): {", ".join(self._no_sql_subexprs(self.filter))}. {next_step}',
+                guide='queries',
+            )
+
     def _validate_grouping_exprs(self) -> None:
         """Reject grouping keys that the SQL scan cannot order by.
 
@@ -233,7 +316,7 @@ class Analyzer:
                     'Store the value in a computed column of a scalar type (cast with .astype() if needed) '
                     'and use that column with distinct() or group_by().',
                 )
-            if e.contains_(filter=_is_std_agg_fn_call):
+            if e.contains_(cls=exprs.FunctionCall, filter=lambda fn_call: bool(fn_call.is_agg_fn_call)):
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION, f'Grouping expression contains aggregate function: {e!s}'
                 )
@@ -1421,7 +1504,10 @@ class Planner:
                 select_list_inputs,
                 filter=lambda e: (
                     sql_elements.contains(e)
-                    and not e.contains_(cls=exprs.FunctionCall, filter=lambda e: bool(e.is_agg_fn_call))
+                    and not e.contains_(
+                        cls=exprs.FunctionCall,
+                        filter=lambda e: bool(e.is_agg_fn_call and not e.is_partition_window_fn_call),
+                    )
                 ),
                 traverse_matches=False,
             )
