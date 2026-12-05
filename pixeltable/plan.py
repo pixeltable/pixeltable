@@ -233,7 +233,9 @@ class Analyzer:
             ):
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
-                    f'join() `on=` cannot contain window functions: {join_clause.join_predicate!s}',
+                    f'join() `on=` cannot contain window functions: {join_clause.join_predicate!s}. '
+                    'Select the window function in the joined query and filter the collected rows.',
+                    guide='queries',
                 )
 
         self.window_fn_calls = list(

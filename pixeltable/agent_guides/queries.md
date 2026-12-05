@@ -141,8 +141,7 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   `sample()`, with a UDF call or an image property such as `t.img.width` in `where()`, in a computed column, and in
   an `update()` value.
 - `where()` and `join()` `on=` cannot contain a window function: they raise `where() cannot contain window functions`
-  and ``join() `on=` cannot contain window functions``. Select the window function and filter the collected rows,
-  or, for a window function with `order_by=`, add it as a stored computed column and filter on that column.
+  and ``join() `on=` cannot contain window functions``. Select the window function and filter the collected rows.
 - A query with a window function with `order_by=` returns its rows sorted by the function's `group_by=` expressions,
   then by its `order_by=` expressions in ascending order.
 - `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`

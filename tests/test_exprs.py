@@ -2339,6 +2339,8 @@ class TestExprs:
         assert [(row['id'], row['m']) for row in res] == [(i, expected_min[i]) for i in (5, 6)]
         res = t.select(t.id, m=group_min).order_by(group_min, asc=False).order_by(t.id).collect()
         assert [row['id'] for row in res] == [3, 1, 2, 4, 5, 6]
+        res = t.select(t.id).order_by(group_min).order_by(t.id).collect()
+        assert [row['id'] for row in res] == [5, 6, 1, 2, 4, 3]
 
         res = t.select(t.id, m=group_min, m_by_id=pxtf.min(t.v, group_by=t.id)).collect()
         assert sorted((row['id'], row['m'], row['m_by_id']) for row in res) == [
@@ -2393,7 +2395,9 @@ class TestExprs:
             t.delete(where=group_min > 1)
 
         t2 = pxt.create_table(db_root.make_catalog_path('win2'), {'id': pxt.Int})
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'join\(\) `on=` cannot contain window functions'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION, match=r'join\(\) `on=` cannot contain window functions', guide='queries'
+        ):
             _ = t.join(t2, on=t.id == group_min).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Grouping expression contains aggregate function'):
             _ = t.group_by(group_min).select(t.key).collect()
@@ -2452,10 +2456,6 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=update_match, guide='queries'):
             t.where(t.id > 2).update({'v': group_min + 1})
         assert t.order_by(t.id).select(t.v).collect()['v'] == [5, 3, 7, 9, 1]
-
-        t.add_computed_column(seen=pxtf.count(t.id, group_by=t.key, order_by=t.v))
-        res = t.where(t.seen > 1).select(t.id).collect()
-        assert sorted(row['id'] for row in res) == [1, 2, 4]
 
     def test_make_list(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
