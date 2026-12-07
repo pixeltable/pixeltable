@@ -141,7 +141,12 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
     }
     case 'isIn': {
       if (node.values instanceof Expr) {
-        return invalid('isIn() with an expression');
+        // a Json expression whose value is the list, as Python's isin() takes it
+        return {
+          _classname: 'InPredicate',
+          value_list: null,
+          components: [encode(node.on, scope), encode(node.values as AnyExpr, scope)],
+        };
       }
       return {
         _classname: 'InPredicate',

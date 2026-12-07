@@ -19,6 +19,9 @@ export interface EmbeddingIndexOptions {
   readonly embedding?: FunctionRef;
   readonly stringEmbed?: FunctionRef;
   readonly imageEmbed?: FunctionRef;
+  readonly audioEmbed?: FunctionRef;
+  readonly videoEmbed?: FunctionRef;
+  readonly documentEmbed?: FunctionRef;
   readonly metric?: 'cosine' | 'ip' | 'l2';
   readonly precision?: 'fp16' | 'fp32';
   /** Needed when a column has more than one embedding index. */

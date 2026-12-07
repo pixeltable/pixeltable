@@ -76,6 +76,18 @@ test('literals that JSON cannot carry bare are typed', () => {
   ]);
 });
 
+test('a computed column takes every column option, mediaValidation included', () => {
+  class Posters extends TableModel('posters') {
+    poster = pxt.image();
+    rotated = pxt.column(this.poster.rotate(90), { mediaValidation: 'on_read', stored: true });
+  }
+  assert.deepEqual(Object.fromEntries(modelSpec(Posters).columns)['rotated'], {
+    value: { method: 'rotate', on: { col: 'poster' }, args: [90], kwargs: {} },
+    mediaValidation: 'on_read',
+    stored: true,
+  });
+});
+
 test('an explicit literal of bytes or an array has the form of an implicit one, with the dtype and shape', () => {
   class Explicit extends TableModel('explicit') {
     title = pxt.string();

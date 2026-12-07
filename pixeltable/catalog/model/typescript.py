@@ -12,6 +12,7 @@ import datetime
 import functools
 import json
 import operator
+import re
 import shutil
 import subprocess
 import uuid
@@ -33,6 +34,8 @@ SUFFIXES = frozenset(('.ts', '.tsx', '.mts'))
 
 _EXPORT_VERSION = 1
 _NODE_TIMEOUT_S = 120
+# the first release whose Node.js strips TypeScript types without a flag
+_NODE_MIN_VERSION = (22, 18)
 _STDERR_TAIL_LINES = 20
 
 # runs from the project root, which resolves the package from its node_modules; a bigint, such as an int64 array
@@ -153,13 +156,25 @@ def _base_name(spec: Any) -> str | None:
     return base['from'].lower()
 
 
-def _export_models(app_file: Path, cwd: Path) -> Any:
+def _node(app_file: Path) -> str:
+    """The Node.js on PATH, refused if it is older than the first release that runs TypeScript itself."""
     node = shutil.which('node')
-    if node is None:
+    version = ''
+    if node is not None:
+        proc = subprocess.run([node, '--version'], capture_output=True, text=True, timeout=_NODE_TIMEOUT_S, check=False)
+        version = proc.stdout.strip()
+    m = re.match(r'v(\d+)\.(\d+)', version)
+    if node is None or m is None or (int(m[1]), int(m[2])) < _NODE_MIN_VERSION:
+        found = '' if version == '' else f', and found Node.js {version}'
         raise excs.RequestError(
             excs.ErrorCode.INVALID_CONFIGURATION,
-            f'{app_file.name} is a TypeScript schema file, which needs Node.js 22.18 or later on PATH',
+            f'{app_file.name} is a TypeScript schema file, which needs Node.js 22.18 or later on PATH{found}',
         )
+    return node
+
+
+def _export_models(app_file: Path, cwd: Path) -> Any:
+    node = _node(app_file)
     try:
         proc = subprocess.run(
             [
@@ -244,7 +259,14 @@ def _define(base: TableModelMeta, spec: Any, module: str, defined: dict[str, Tab
 
 
 # the embedding-function keys of an index spec, with their Python argument names
-_EMBEDDING_FNS = {'embedding': 'embedding', 'stringEmbed': 'string_embed', 'imageEmbed': 'image_embed'}
+_EMBEDDING_FNS = {
+    'embedding': 'embedding',
+    'stringEmbed': 'string_embed',
+    'imageEmbed': 'image_embed',
+    'audioEmbed': 'audio_embed',
+    'videoEmbed': 'video_embed',
+    'documentEmbed': 'document_embed',
+}
 
 
 def _index(spec: Any, model_body: ModelBody) -> IndexDefinition:

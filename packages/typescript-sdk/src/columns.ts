@@ -371,7 +371,7 @@ export function document(): DocumentColumn {
 }
 
 /** A computed column with options, the counterpart of Python's `pxt.Column(value=..., stored=...)`. */
-export function column<E extends AnyExpr>(expr: E, options: Omit<ColumnOptions, 'mediaValidation'>): E {
+export function column<E extends AnyExpr>(expr: E, options: ColumnOptions): E {
   const ctor = expr.constructor as new (node: Node) => E;
   return new ctor({ kind: 'column', of: expr, options });
 }

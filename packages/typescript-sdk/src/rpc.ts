@@ -84,19 +84,31 @@ function encodeBody(head: Uint8Array, parts: readonly Uint8Array[]): Uint8Array 
   return out;
 }
 
+/** The head and parts of an answer, which must hold exactly the frames it declares, as in Python's decode_body(). */
 function decodeBody(body: Uint8Array): RpcResponse {
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
   let offset = 0;
+  const malformed = (what: string) => new PixeltableError('INTERNAL_ERROR', `The daemon's /rpc answer is ${what}.`);
+  const u32 = (): number => {
+    if (offset + 4 > body.length) {
+      throw malformed('truncated');
+    }
+    offset += 4;
+    return view.getUint32(offset - 4);
+  };
   const take = (): Uint8Array => {
-    const n = view.getUint32(offset);
-    const bytes = body.subarray(offset + 4, offset + 4 + n);
-    offset += 4 + n;
-    return bytes;
+    const n = u32();
+    if (offset + n > body.length) {
+      throw malformed('truncated');
+    }
+    offset += n;
+    return body.subarray(offset - n, offset);
   };
   const head = JSON.parse(new TextDecoder().decode(take()), bigIntReviver) as Omit<RpcResponse, 'parts'>;
-  const nParts = view.getUint32(offset);
-  offset += 4;
-  const parts = Array.from({ length: nParts }, take);
+  const parts = Array.from({ length: u32() }, take);
+  if (offset !== body.length) {
+    throw malformed('followed by extra bytes');
+  }
   return { ...head, parts };
 }
 

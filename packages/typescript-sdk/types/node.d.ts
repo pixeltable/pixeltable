@@ -76,10 +76,14 @@ declare function fetch(
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readFileSync(path: string): Uint8Array;
+  export function writeFileSync(path: string, data: string): void;
+  export function mkdirSync(path: string): void;
+  export function mkdtempSync(prefix: string): string;
 }
 
 declare module 'node:os' {
   export function homedir(): string;
+  export function tmpdir(): string;
 }
 
 declare module 'node:url' {

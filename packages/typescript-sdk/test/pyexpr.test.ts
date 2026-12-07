@@ -212,6 +212,14 @@ test('isIn() sends a timestamp or a date as a tagged value, which InPredicate ke
   assert.deepEqual(encode(f.year.isIn([1, 2]), scope)['value_list'], [1, 2]);
 });
 
+test('isIn() over a Json expression keeps the expression, as Python does', () => {
+  assert.deepEqual(encode(f.year.isIn(f.meta), scope), {
+    _classname: 'InPredicate',
+    value_list: null,
+    components: [ref('year'), ref('meta')],
+  });
+});
+
 test("an untyped null is Python's Literal(None), which takes any type", () => {
   const split = encode(f.title.split({ sep: null }), scope);
   assert.deepEqual((split['components'] as PyDict[])[1], {

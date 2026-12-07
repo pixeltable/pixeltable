@@ -13,12 +13,14 @@ class Docs extends TableModel('docs') {
   title = pxt.string();
   year = pxt.int();
   title_upper = this.title.upper();
+  clip = pxt.video();
 
   indexes() {
     return [
       pxt.btreeIndex(this.year),
       pxt.embeddingIndex(this.title, { embedding: embed, metric: 'ip', name: 'title_idx' }),
       pxt.embeddingIndex(this.title_upper, { stringEmbed: pxt.fn('udfs.embed') }),
+      pxt.embeddingIndex(this.clip, { videoEmbed: pxt.fn('udfs.video'), audioEmbed: pxt.fn('udfs.audio') }),
     ];
   }
 }
@@ -34,6 +36,12 @@ test("a model's indexes() become index specs on its columns, with their function
       name: 'title_idx',
     },
     { kind: 'embedding', column: 'title_upper', stringEmbed: { fn: 'udfs.embed', kwargs: {} } },
+    {
+      kind: 'embedding',
+      column: 'clip',
+      audioEmbed: { fn: 'udfs.audio', kwargs: {} },
+      videoEmbed: { fn: 'udfs.video', kwargs: {} },
+    },
   ]);
 });
 

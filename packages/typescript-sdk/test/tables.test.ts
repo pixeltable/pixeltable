@@ -288,3 +288,20 @@ test('similarity() compares with a vector as an array literal, and with an image
   assert.deepEqual(item(requests.at(-1)!)['val'], { $pxt: 'image', format: null, v: 0 });
   assert.deepEqual(requests.at(-1)!.parts, [png]);
 });
+
+test("a view made from a select list has only its own columns, as Python's TablePath.column_md() gives them", async () => {
+  const view = {
+    $pxt: 'TableVersionMd',
+    v: {
+      tbl_md: { tbl_id: 'v1', column_md: {}, index_md: {}, view_md: { iterator_call: null, include_base_columns: false } },
+      version_md: { version: 1 },
+      schema_version_md: { columns: { '0': col('label', { _classname: 'StringType', nullable: false }) } },
+    },
+  };
+  const daemon = fakeDaemon([view, ...ITEMS], () => ({ result: rows([]) }));
+  const handle = await TableHandle.open('pxt://local:db/labels', daemon.transport);
+  assert.deepEqual(handle.columnNames(), ['label']);
+  // distinct() without a select list groups by the visible columns, as in Query.distinct()
+  await tableOf(handle).distinct().collect();
+  assert.deepEqual(queryOf(daemon.requests.at(-1)!.head)['group_by_clause'], [{ ...ref(0), tbl_id: 'v1', col_tbl_id: 'v1' }]);
+});

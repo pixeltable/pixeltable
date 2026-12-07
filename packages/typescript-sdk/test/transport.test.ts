@@ -1,10 +1,13 @@
 // The gateway transport against a local server that answers as the Cloud gateway does.
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 
-import { GatewayTransport } from '../src/transport.ts';
+import { call } from '../src/rpc.ts';
+import { GatewayTransport, parseUri, transportFor } from '../src/transport.ts';
 
 interface Seen {
   readonly method: string | undefined;
@@ -115,4 +118,29 @@ test('a refused credential says so, and is not retried', async () => {
   } finally {
     g.close();
   }
+});
+
+test('a local proxy whose lock file outlived it is reported as not running', async () => {
+  const server = createServer(() => {});
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  server.close();
+  const home = mkdtempSync(`${tmpdir()}/pxt-`);
+  mkdirSync(`${home}/proxy_dead`);
+  writeFileSync(`${home}/proxy_dead/port.lock`, JSON.stringify({ port }));
+  (process.env as Record<string, string>)['PIXELTABLE_HOME'] = home;
+  await assert.rejects(
+    transportFor(parseUri('pxt://local:dead')).post('/rpc', new Uint8Array(1)),
+    /No local proxy is running for 'dead'\. Start it with: pxt localproxy start dead/,
+  );
+});
+
+test("an answer shorter or longer than its frames is refused, as Python's decode_body() refuses it", async () => {
+  const answering = (body: Uint8Array) => ({ post: async () => body, get: async () => body });
+  const request = { class_name: 'Query', method: 'collect', args: {} };
+  // a head of 10 bytes, of which 2 arrived
+  await assert.rejects(call(answering(new Uint8Array([0, 0, 0, 10, 1, 2])), request), /answer is truncated/);
+  const head = new TextEncoder().encode('{}');
+  const framed = new Uint8Array([0, 0, 0, head.length, ...head, 0, 0, 0, 0, 7]);
+  await assert.rejects(call(answering(framed), request), /answer is followed by extra bytes/);
 });

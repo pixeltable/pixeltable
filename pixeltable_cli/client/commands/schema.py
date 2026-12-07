@@ -300,7 +300,7 @@ def run(argv: list[str]) -> None:
             '  check    validate the schema file on its own (takes no TARGET)\n'
             '  example  write a working schema file to start from (takes no SCHEMA/TARGET)\n\n'
             'SCHEMA is a Python file defining models on a pxt.model_base(), or a TypeScript file\n'
-            '(.ts, .tsx) exporting @pixeltable/sdk models, read with Node.js; TARGET is a catalog\n'
+            '(.ts, .tsx, .mts) exporting @pixeltable/sdk models, read with Node.js; TARGET is a catalog\n'
             "directory or a pxt:// URI. Run 'pxt schema example' for a file to start from."
         )
         sys.exit(EXIT_IN_AGREEMENT if len(argv) > 0 else EXIT_ERROR)

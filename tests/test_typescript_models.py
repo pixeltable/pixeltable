@@ -323,6 +323,41 @@ class TestTypescriptModels:
         sim = t.title.similarity(string='brazilian')
         assert t.select(t.title).order_by(sim, asc=False).limit(1).collect()[0]['title'] == 'Brazil'
 
+    def test_embedding_functions_by_type(self, init_env: None) -> None:
+        """An embedding index takes a function per media type, as in Python's EmbeddingIndex."""
+        embed = {'fn': 'tests.utils.local_embedding', 'kwargs': {}}
+        spec = {
+            'cls': 'Clips',
+            'name': 'clips',
+            'columns': [['clip', {'type': {'type': 'video', 'nullable': False}}]],
+            'indexes': [
+                {
+                    'kind': 'embedding',
+                    'column': 'clip',
+                    'audioEmbed': embed,
+                    'videoEmbed': embed,
+                    'documentEmbed': embed,
+                }
+            ],
+        }
+        base = typescript.models_from_export({'v': 1, 'models': [spec]}, module='app')
+        (idx,) = base.__registered_models__['clips'].__indexes__
+        assert idx.embedding is None and idx.string_embed is None and idx.image_embed is None
+        assert all(fn is not None for fn in (idx.audio_embed, idx.video_embed, idx.document_embed))
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in for node is a shell script')
+    def test_old_node_refused(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A Node.js too old to run TypeScript is refused before the export, with its version in the message."""
+        node = tmp_path / 'node'
+        node.write_text('#!/bin/sh\necho v20.19.0\n')
+        node.chmod(0o755)
+        monkeypatch.setenv('PATH', str(tmp_path))
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION,
+            match=r'needs Node.js 22.18 or later on PATH, and found Node.js v20.19.0',
+        ):
+            typescript._export_models(tmp_path / 'app.ts', tmp_path)
+
     @pytest.mark.parametrize(
         ('spec', 'match'),
         [

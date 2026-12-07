@@ -72,11 +72,13 @@ function parseMd(mdList: unknown[]): TableMd {
   const chain: { id: string; version: number; isComponentView: boolean }[] = [];
   const columns = new Map<string, ColumnMd>();
   const embeddingIndexes = new Map<string, string[]>();
+  // a view made from a select list hides its base's columns, and so every level below, as in TablePath.column_md()
+  let visible = true;
   for (const tagged of mdList) {
     const md = (tagged as { v: Record<string, Record<string, unknown>> }).v;
     const tblMd = md['tbl_md']!;
     const tblId = String(tblMd['tbl_id']);
-    const viewMd = tblMd['view_md'] as { iterator_call?: unknown } | null | undefined;
+    const viewMd = tblMd['view_md'] as { iterator_call?: unknown; include_base_columns?: boolean } | null | undefined;
     chain.push({ id: tblId, version: Number(md['version_md']!['version']), isComponentView: viewMd?.iterator_call != null });
     const columnMd = tblMd['column_md'] as Record<string, { schema_version_drop: number | null }>;
     const indexMd = (tblMd['index_md'] ?? {}) as Record<
@@ -94,7 +96,7 @@ function parseMd(mdList: unknown[]): TableMd {
       { name: string | null; col_type: { _classname: string; nullable: boolean }; value_expr: unknown }
     >;
     for (const [id, col] of Object.entries(schemaCols)) {
-      if (col.name === null || columnMd[id]?.schema_version_drop != null || columns.has(col.name)) {
+      if (!visible || col.name === null || columnMd[id]?.schema_version_drop != null || columns.has(col.name)) {
         continue;
       }
       columns.set(col.name, {
@@ -105,6 +107,7 @@ function parseMd(mdList: unknown[]): TableMd {
         isComputed: col.value_expr !== null,
       });
     }
+    visible &&= viewMd?.include_base_columns !== false;
   }
   return { chain, columns, embeddingIndexes };
 }

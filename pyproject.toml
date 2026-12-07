@@ -274,6 +274,7 @@ exclude = [
     "/docs",
     "/local",
     "/modal-poc",
+    "/packages/typescript-sdk",
     "/tests",
     "/tool",
 ]

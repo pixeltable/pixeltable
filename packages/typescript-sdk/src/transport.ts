@@ -66,21 +66,31 @@ class LocalTransport implements Transport {
     try {
       port = (JSON.parse(readFileSync(lockFile, 'utf8')) as { port: number }).port;
     } catch {
-      throw new PixeltableError(
-        'SERVICE_NOT_FOUND',
-        `No local proxy is running for '${this.#db}'. Start it with: pxt localproxy start ${this.#db}`,
-      );
+      throw this.#notRunning();
     }
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
       ...(body === undefined ? {} : { body, headers: { 'Content-Type': 'application/octet-stream' } }),
       signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    }).catch((e: unknown) => {
+      // a lock file that outlived its proxy
+      if ((e as { cause?: { code?: unknown } }).cause?.code === 'ECONNREFUSED') {
+        throw this.#notRunning();
+      }
+      throw e;
     });
     const content = new Uint8Array(await response.arrayBuffer());
     if (response.status !== 200) {
       throw new PixeltableError('INTERNAL_ERROR', `HTTP ${response.status}: ${new TextDecoder().decode(content)}`);
     }
     return content;
+  }
+
+  #notRunning(): PixeltableError {
+    return new PixeltableError(
+      'SERVICE_NOT_FOUND',
+      `No local proxy is running for '${this.#db}'. Start it with: pxt localproxy start ${this.#db}`,
+    );
   }
 }
 
