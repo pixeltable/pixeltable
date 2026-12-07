@@ -126,7 +126,10 @@ export function encodeExpr(expr: AnyExpr, ctx: Context): unknown {
       return { col: def.name };
     }
     case 'lit':
-      return { lit: literalValue(node.value), type: node.type };
+      // bytes and arrays take the form encodeValue() gives them, which keeps an array's dtype and shape
+      return node.value instanceof Uint8Array || node.value instanceof NDArray || isTypedArray(node.value)
+        ? encodeValue(node.value, ctx)
+        : { lit: literalValue(node.value), type: node.type };
     case 'op':
       return { op: node.op, args: node.args.map((a) => encodeValue(a, ctx)) };
     case 'method':

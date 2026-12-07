@@ -4,7 +4,7 @@
  */
 
 import { PixeltableError } from './errors.ts';
-import { MediaRef, type MediaSource } from './media.ts';
+import { MediaRef, type MediaSource, type RawImage } from './media.ts';
 import { isTypedArray, NDArray, ndarray } from './ndarray.ts';
 import type { Transport } from './transport.ts';
 
@@ -29,13 +29,21 @@ export interface RpcResponse {
   readonly parts: readonly Uint8Array[];
 }
 
+// true while `pxt schema` evaluates a schema file: the counterpart of Python's Catalog.freeze()
+let catalogFrozen = false;
+
+/** Makes every later request run under a frozen catalog, in which the daemon refuses writes. */
+export function freezeCatalog(): void {
+  catalogFrozen = true;
+}
+
 export async function call(
   transport: Transport,
   request: RpcRequest,
   parts: readonly Uint8Array[] = [],
 ): Promise<RpcResponse> {
   const head = new TextEncoder().encode(
-    JSON.stringify({ protocol_version: PROTOCOL_VERSION, catalog_frozen: false, ...request }, exactBigInt),
+    JSON.stringify({ protocol_version: PROTOCOL_VERSION, catalog_frozen: catalogFrozen, ...request }, exactBigInt),
   );
   const response = decodeBody(await transport.post('/rpc', encodeBody(head, parts)));
   const error = response.error;
@@ -49,7 +57,11 @@ export async function call(
     throw new PixeltableError(code, message, error['retryable'] === true);
   }
   if (response.prohibited_write === true) {
-    throw new PixeltableError('INTERNAL_ERROR', 'the daemon refused a write');
+    throw new PixeltableError(
+      'UNSUPPORTED_OPERATION',
+      'This schema file modifies the catalog while it is imported. Define a table with a model class, and insert ' +
+        "rows from a route or a script; 'pxt schema update' then creates and populates them.",
+    );
   }
   return response;
 }
@@ -124,7 +136,9 @@ export function encodeValue(value: unknown, parts: Uint8Array[] = []): unknown {
     return value.map((v) => encodeValue(v, parts));
   }
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encodeValue(v, parts)]));
+    const entries = Object.entries(value).map(([k, v]) => [k, encodeValue(v, parts)]);
+    // an object with the tag key goes as key/value pairs, as Python's _serialize() sends it, so that it reads as data
+    return '$pxt' in value ? { $pxt: 'rawdict', v: entries } : Object.fromEntries(entries);
   }
   return value;
 }
@@ -175,6 +189,13 @@ export function decodeValue(value: unknown, ctx: DecodeContext = { parts: [] }):
     case 'image':
       // an image computed by the query, sent as PNG
       return new MediaRef(undefined, ctx.media, part(), 'image/png');
+    case 'rawimage':
+      // an image in a mode that PNG cannot store, such as HSV: its pixels, as PIL's Image.tobytes() gives them
+      return new MediaRef(undefined, ctx.media, part(), undefined, {
+        mode: String(tagged['mode']),
+        size: tagged['size'] as [number, number],
+        palette: (tagged['palette'] ?? null) as RawImage['palette'],
+      });
     case 'bytes':
     case 'file':
       return part();

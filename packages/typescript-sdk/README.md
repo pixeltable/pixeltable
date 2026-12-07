@@ -143,7 +143,8 @@ A media value to insert is a URL, a local file path, bytes (`Uint8Array`, `Blob`
 A URL travels as is and the daemon fetches it; a file or bytes travel inside the request. A row holds a `MediaRef`,
 whose `fetch()` reads the bytes: from the daemon for a local proxy, through a URL that Pixeltable Cloud signs for a
 hosted database's home bucket, or from the original URL. Media computed in a query, such as `f.poster.rotate(90)`,
-arrives with the row.
+arrives with the row. An image in a mode that PNG cannot store, such as HSV, arrives as its raw pixels, which the
+MediaRef's `rawImage` describes.
 
 `similarity()` on a column with an embedding index scores each row against a string, an image (bytes or a local file)
 or a vector, for `orderBy()`:

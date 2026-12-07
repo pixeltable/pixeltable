@@ -20,9 +20,10 @@ class Films extends TableModel('films') {
   released = pxt.timestamp();
   meta = pxt.json();
   title_len = this.title.len();
+  premiere = pxt.date();
 }
 
-const COL_IDS: Record<string, number> = { title: 0, year: 1, budget: 2, released: 3, meta: 4, title_len: 5 };
+const COL_IDS: Record<string, number> = { title: 0, year: 1, budget: 2, released: 3, meta: 4, title_len: 5, premiere: 6 };
 
 function ref(name: string): PyDict {
   return {
@@ -186,6 +187,38 @@ test('values carry the protocol tags for what JSON cannot represent', () => {
     j: { a: [1] },
   });
   assert.deepEqual(decodeValue([{ $pxt: 'datetime', v: '2026-11-19T12:00:00+00:00' }, { $pxt: 'UUID', v: 'u' }]), [when, 'u']);
+});
+
+test('an object with the tag key travels as key/value pairs, and an image PNG cannot store as its pixels', async () => {
+  const tagged = { j: { $pxt: 'bytes', v: 0, n: { $pxt: 'x' } } };
+  const encoded = encodeValue(tagged);
+  assert.deepEqual(encoded, {
+    j: { $pxt: 'rawdict', v: [['$pxt', 'bytes'], ['v', 0], ['n', { $pxt: 'rawdict', v: [['$pxt', 'x']] }]] },
+  });
+  assert.deepEqual(decodeValue(encoded), tagged);
+  const pixels = new Uint8Array([10, 20, 30]);
+  const hsv = { $pxt: 'rawimage', format: null, mode: 'HSV', size: [1, 1], palette: null, v: 0 };
+  const image = decodeValue(hsv, { parts: [pixels] }) as pxt.MediaRef;
+  assert.deepEqual([image.rawImage, await image.fetch()], [{ mode: 'HSV', size: [1, 1], palette: null }, pixels]);
+});
+
+test('isIn() sends a timestamp or a date as a tagged value, which InPredicate keeps', () => {
+  assert.deepEqual(encode(f.released.isIn([new Date('2026-11-19T12:00:00Z')]), scope), {
+    _classname: 'InPredicate',
+    value_list: [{ $pxt: 'datetime', v: '2026-11-19T12:00:00.000Z' }],
+    components: [ref('released')],
+  });
+  assert.deepEqual(encode(f.premiere.isIn(['2026-11-19']), scope)['value_list'], [{ $pxt: 'date', v: '2026-11-19' }]);
+  assert.deepEqual(encode(f.year.isIn([1, 2]), scope)['value_list'], [1, 2]);
+});
+
+test("an untyped null is Python's Literal(None), which takes any type", () => {
+  const split = encode(f.title.split({ sep: null }), scope);
+  assert.deepEqual((split['components'] as PyDict[])[1], {
+    _classname: 'Literal',
+    val: null,
+    col_type: { _classname: 'InvalidType', nullable: true },
+  });
 });
 
 test('an unbound model has no table', () => {

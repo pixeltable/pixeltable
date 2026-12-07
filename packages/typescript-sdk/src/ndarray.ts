@@ -1,6 +1,6 @@
 /**
- * Arrays, which travel as numpy arrays do: an `.npy` file, whose header gives the dtype and shape, then the elements
- * in C order.
+ * Arrays, which travel as numpy arrays do: an `.npy` file, whose header gives the dtype, shape and element order, then
+ * the elements. An NDArray holds them in C order.
  */
 
 /** The element types of a Pixeltable array. */
@@ -165,17 +165,16 @@ export class NDArray<D extends DType = DType> {
     if (descr === undefined || fortran === undefined || shapeText === undefined) {
       throw new TypeError(`unreadable .npy header: ${header}`);
     }
-    if (fortran === 'True') {
-      throw new TypeError('an .npy array in Fortran order is not supported');
-    }
     const shape = shapeText
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s !== '')
       .map(Number);
     const size = shape.reduce((a, b) => a * b, 1);
-    // a copy, so that the elements are aligned for their typed array
-    const body = bytes.slice(headerStart + headerLength);
+    // a copy, so that the elements are aligned for their typed array; a Buffer's slice() makes no copy
+    const body = new Uint8Array(bytes.subarray(headerStart + headerLength));
+    // np.save() writes an array that is contiguous only in Fortran order, such as a transposed one, in that order
+    const ordered = <T extends ArrayLike<unknown>>(data: T): T => (fortran === 'True' ? cOrder(data, shape) : data);
     const unicode = /^[<|]U(\d+)$/.exec(descr);
     if (unicode !== null) {
       const width = Number(unicode[1]);
@@ -189,7 +188,7 @@ export class NDArray<D extends DType = DType> {
         }
         return String.fromCodePoint(...codes);
       });
-      return new NDArray('str', shape, strings);
+      return new NDArray('str', shape, ordered(strings));
     }
     const dtype = (Object.keys(DESCR) as NumericDType[]).find((d) => DESCR[d][0] === descr || DESCR[d][0] === descr.replace('<', '|'));
     if (dtype === undefined) {
@@ -197,10 +196,28 @@ export class NDArray<D extends DType = DType> {
     }
     if (dtype === 'float16') {
       const halves = new Uint16Array(body.buffer, 0, size);
-      return new NDArray('float16', shape, Float32Array.from(halves, fromHalf));
+      return new NDArray('float16', shape, ordered(Float32Array.from(halves, fromHalf)));
     }
-    return new NDArray(dtype, shape, new ARRAY_TYPES[dtype](body.buffer, 0, size) as DTypeData[typeof dtype]);
+    return new NDArray(dtype, shape, ordered(new ARRAY_TYPES[dtype](body.buffer, 0, size)) as DTypeData[typeof dtype]);
   }
+}
+
+/** The elements of an array stored in Fortran order, in C order. */
+function cOrder<T extends ArrayLike<unknown>>(data: T, shape: readonly number[]): T {
+  const out = (
+    Array.isArray(data) ? new Array(data.length) : new (data.constructor as new (n: number) => T)(data.length)
+  ) as unknown as unknown[];
+  // in Fortran order the first axis varies fastest
+  const strides = shape.map((_, k) => shape.slice(0, k).reduce((a, b) => a * b, 1));
+  const index = shape.map(() => 0);
+  for (let c = 0; c < data.length; c++) {
+    out[c] = data[index.reduce((offset, i, k) => offset + i * strides[k]!, 0)];
+    // the next index in C order, in which the last axis varies fastest
+    for (let k = shape.length - 1; k >= 0 && ++index[k]! === shape[k]; k--) {
+      index[k] = 0;
+    }
+  }
+  return out as unknown as T;
 }
 
 /** The dtype of each typed array. */
@@ -293,9 +310,17 @@ function toHalf(value: number): number {
     if (exponent < -10) {
       return sign;
     }
-    const m = (mantissa | 0x800000) >> (1 - exponent);
-    return sign | ((m + 0x1000) >> 13);
+    // a subnormal half: the significand, with its implicit leading bit, shifted to the half's scale
+    return sign | roundShift(mantissa | 0x800000, 14 - exponent);
   }
   // rounding can carry into the exponent, which an addition propagates
-  return sign | ((exponent << 10) + ((mantissa + 0x1000) >> 13));
+  return sign | ((exponent << 10) + roundShift(mantissa, 13));
+}
+
+/** value / 2^shift, rounded to the nearest integer, and to the even one at a tie, as in IEEE 754 and numpy. */
+function roundShift(value: number, shift: number): number {
+  const quotient = value >> shift;
+  const remainder = value & ((1 << shift) - 1);
+  const half = 1 << (shift - 1);
+  return remainder > half || (remainder === half && (quotient & 1) === 1) ? quotient + 1 : quotient;
 }

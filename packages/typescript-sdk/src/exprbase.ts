@@ -268,7 +268,8 @@ export abstract class Expr<T, N extends boolean> {
   }
 
   isIn(values: readonly T[] | AnyExpr): BoolExpr<false> {
-    return newExpr('bool', { kind: 'isIn', values, on: this }) as BoolExpr<false>;
+    const typedValues = values instanceof Expr ? values : values.map((v) => typedOperand(this, v));
+    return newExpr('bool', { kind: 'isIn', values: typedValues, on: this }) as BoolExpr<false>;
   }
 
   /** Converts to the type of a column factory's result: `t.year.cast(pxt.string())`. */

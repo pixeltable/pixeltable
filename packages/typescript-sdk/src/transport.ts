@@ -160,6 +160,8 @@ export class GatewayTransport implements Transport {
             ...(body === undefined ? {} : { 'Content-Type': 'application/octet-stream' }),
           },
           ...(body === undefined ? {} : { body }),
+          // a redirect would carry the key to another address, and send a write again outside this loop
+          redirect: 'manual',
           signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
         });
         if (response.status === 200) {

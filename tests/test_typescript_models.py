@@ -4,6 +4,7 @@ The tests feed in the data that @pixeltable/sdk's exportModels() prints; Node ev
 CLI reads one.
 """
 
+import datetime
 import json
 import pathlib
 import subprocess
@@ -196,6 +197,21 @@ class TestTypescriptModels:
         assert (arr.val.dtype, arr.val.tolist()) == (np.float32, [[1.0, 2.0], [3.0, 4.0]])
         big = typescript.resolve({'lit': {'$pxt': 'int', 'v': str(2**60 + 1)}, 'type': 'int'}, unresolved)
         assert big.val == 2**60 + 1
+        # a Json literal is data, even with a key that reads as a value tag
+        event = typescript.resolve({'lit': {'$pxt': 'bytes', 'v': 1}, 'type': 'json'}, unresolved)
+        assert event.val == {'$pxt': 'bytes', 'v': 1}
+
+    def test_membership_literals(self, db_root: DatabaseRoot) -> None:
+        """isIn() with a timestamp or a date, which the export carries as typed literals, gets their values."""
+        t = pxt.create_table(db_root.make_catalog_path('films'), {'released': pxt.Timestamp, 'premiere': pxt.Date})
+        noon = {'lit': {'$pxt': 'timestamp', 'v': '2026-11-19T12:00:00.000Z'}, 'type': 'timestamp'}
+        at_noon = typescript.resolve({'isIn': [noon], 'on': {'col': 'released'}}, lambda name: getattr(t, name))
+        on_day = typescript.resolve(
+            {'isIn': [{'lit': '2026-11-19', 'type': 'date'}], 'on': {'col': 'premiere'}}, lambda name: getattr(t, name)
+        )
+        utc = datetime.timezone.utc
+        assert at_noon.value_list == [datetime.datetime(2026, 11, 19, 12, tzinfo=utc)]
+        assert on_day.value_list == [datetime.date(2026, 11, 19)]
 
     def test_sdk_wrappers_generate(self) -> None:
         """Every built-in function has a TypeScript wrapper, which the SDK's build generates."""

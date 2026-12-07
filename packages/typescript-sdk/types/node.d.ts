@@ -21,10 +21,16 @@ declare class TextDecoder {
   decode(input: Uint8Array): string;
 }
 
+/** A Uint8Array that can be a view into a larger allocation. */
+declare const Buffer: { concat(list: readonly Uint8Array[]): Uint8Array };
+
 declare class URL {
   constructor(url: string, base?: string | URL);
   readonly href: string;
+  readonly protocol: string;
+  readonly host: string;
   readonly hostname: string;
+  readonly pathname: string;
 }
 
 interface ImportMeta {
@@ -58,7 +64,13 @@ interface Response {
 
 declare function fetch(
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal },
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string | Uint8Array;
+    redirect?: 'follow' | 'manual' | 'error';
+    signal?: AbortSignal;
+  },
 ): Promise<Response>;
 
 declare module 'node:fs' {

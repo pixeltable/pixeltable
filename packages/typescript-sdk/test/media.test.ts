@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -61,4 +62,26 @@ test('media in a response becomes a MediaRef', async () => {
   const computed = decodeValue({ $pxt: 'image', format: null, v: 0 }, { parts: [png] }) as pxt.MediaRef;
   assert.equal(computed.mimeType, 'image/png');
   assert.deepEqual(await computed.fetch(), png);
+});
+
+test("a failed download's error leaves out the URL's credentials and query", async () => {
+  const server = createServer((_req, res) => {
+    res.writeHead(403);
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await assert.rejects(
+      new pxt.MediaRef(`${origin}/a.png?sig=secret#part`, undefined).fetch(),
+      new RegExp(`^PixeltableError: Failed to download ${origin}/a.png: HTTP 403$`),
+    );
+    // fetch() refuses a URL with credentials, in an error that repeats it
+    await assert.rejects(
+      new pxt.MediaRef('http://user:secret@127.0.0.1:9/a.png', undefined).fetch(),
+      /^PixeltableError: Failed to download http:\/\/127\.0\.0\.1:9\/a\.png: TypeError$/,
+    );
+  } finally {
+    server.close();
+  }
 });

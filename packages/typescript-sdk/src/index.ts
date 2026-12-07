@@ -60,7 +60,7 @@ export {
 } from './expr.ts';
 export { PixeltableError } from './errors.ts';
 export { ndarray, NDArray, type DType } from './ndarray.ts';
-export { file, MediaRef, type MediaFile, type MediaInput } from './media.ts';
+export { file, MediaRef, type MediaFile, type MediaInput, type RawImage } from './media.ts';
 export { fn, type FunctionRef, type PxtFunction } from './functions/call.ts';
 export { btreeIndex, embeddingIndex, type EmbeddingIndexOptions, type IndexDef } from './indexes.ts';
 export { coalesce, count, max, mean, min, sum } from './generated/functions/globals.ts';

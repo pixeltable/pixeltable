@@ -22,6 +22,9 @@ const NUMPY = {
   // [0.5, -2], float16
   float16:
     'k05VTVBZAQB2AHsnZGVzY3InOiAnPGYyJywgJ2ZvcnRyYW5fb3JkZXInOiBGYWxzZSwgJ3NoYXBlJzogKDIsKSwgfSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAoAOADA',
+  // np.arange(6, dtype=np.int32).reshape(2, 3).T, which np.save() writes in Fortran order
+  fortran:
+    'k05VTVBZAQB2AHsnZGVzY3InOiAnPGk0JywgJ2ZvcnRyYW5fb3JkZXInOiBUcnVlLCAnc2hhcGUnOiAoMywgMiksIH0gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAoAAAAAAQAAAAIAAAADAAAABAAAAAUAAAA=',
   // np.array(7, dtype=np.int32), of no dimensions
   scalar:
     'k05VTVBZAQB2AHsnZGVzY3InOiAnPGk0JywgJ2ZvcnRyYW5fb3JkZXInOiBGYWxzZSwgJ3NoYXBlJzogKCksIH0gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAoHAAAA',
@@ -47,6 +50,19 @@ test('an array written here is the file numpy writes', () => {
   assert.deepEqual(ndarray(['ab', 'çd']).toNpy(), bytes(NUMPY.str));
   assert.deepEqual(ndarray([0.5, -2], 'float16').toNpy(), bytes(NUMPY.float16));
   assert.deepEqual(new NDArray('int32', [], new Int32Array([7])).toNpy(), bytes(NUMPY.scalar));
+});
+
+test('an array in Fortran order reads back in C order, and a Buffer reads as its own bytes', () => {
+  assert.deepEqual(NDArray.fromNpy(bytes(NUMPY.fortran)).toList(), [[0, 3], [1, 4], [2, 5]]);
+  // a Buffer that starts inside a larger allocation, like one from readFileSync()
+  const buffer = Buffer.concat([new Uint8Array(3), bytes(NUMPY.float32)]).subarray(3);
+  assert.deepEqual(NDArray.fromNpy(buffer).toList(), [[1.5, 2], [3, 4]]);
+});
+
+test('float16 rounds a value halfway between two halves to the even one, as numpy does', () => {
+  const halves = (values: number[]) => Array.from(new Uint16Array(ndarray(values, 'float16').toNpy().slice(128).buffer));
+  // np.array(values, dtype=np.float32).astype(np.float16)
+  assert.deepEqual(halves([1.00048828125, 1.00146484375, 2 ** -25, 3 * 2 ** -25, 65520]), [0x3c00, 0x3c02, 0, 2, 0x7c00]);
 });
 
 test('a typed array gives the dtype; numbers are int64 where all are integers, else float64', () => {

@@ -143,9 +143,27 @@ export function encode(expr: AnyExpr, scope: Scope): PyDict {
       if (node.values instanceof Expr) {
         return invalid('isIn() with an expression');
       }
-      return { _classname: 'InPredicate', value_list: node.values, components: [encode(node.on, scope)] };
+      return {
+        _classname: 'InPredicate',
+        value_list: (node.values as readonly unknown[]).map(listValue),
+        components: [encode(node.on, scope)],
+      };
     }
   }
+}
+
+/**
+ * A value of an isIn() list as the daemon decodes it. InPredicate keeps only values of its column's type, so a
+ * timestamp or a date goes as a tagged value rather than as a string.
+ */
+function listValue(value: unknown): unknown {
+  if (value instanceof Date) {
+    return { $pxt: 'datetime', v: value.toISOString() };
+  }
+  if (value instanceof Expr && value.node.kind === 'lit') {
+    return value.node.type === 'date' ? { $pxt: 'date', v: value.node.value } : value.node.value;
+  }
+  return value;
 }
 
 /** Whether a JSON value written in the program holds an expression, which makes it an InlineList or InlineDict. */
@@ -263,6 +281,11 @@ export function literal(value: unknown, type?: TypeName): PyDict {
   }
   if (value instanceof Uint8Array) {
     return { _classname: 'Literal', val: base64(value), col_type: { _classname: 'BinaryType', nullable: false } };
+  }
+  if (value === null) {
+    // a null is nullable; untyped, it is Python's Literal(None), whose type is InvalidType
+    const colType = { _classname: type === undefined ? 'InvalidType' : TYPE_CLASSES[type], nullable: true };
+    return { _classname: 'Literal', val: null, col_type: colType };
   }
   const inferred: TypeName =
     type ??

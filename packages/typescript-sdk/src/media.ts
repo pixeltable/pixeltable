@@ -33,20 +33,38 @@ export interface MediaSource {
 const DEFAULT_API_URL = 'https://internal-api.pixeltable.com';
 const SIGNED_URL_TTL_S = 3600;
 
+/** The pixels of an image that PNG cannot store, as PIL's `Image.tobytes()` gives them, and how to read them. */
+export interface RawImage {
+  readonly mode: string;
+  /** Width and height. */
+  readonly size: readonly [number, number];
+  /** The palette's mode and its entries, for a palette image. */
+  readonly palette: readonly [string, readonly number[]] | null;
+}
+
 /** A media value in a row. */
 export class MediaRef {
   /** Where Pixeltable stores the media: a URL, a home-bucket address, or a path on the daemon; undefined for media computed in the query. */
   readonly url: string | undefined;
   /** The MIME type, when the daemon reported it. */
   readonly mimeType: string | undefined;
+  /** For an image computed in a mode that PNG cannot store, such as HSV: how to read the raw pixels from `fetch()`. */
+  readonly rawImage: RawImage | undefined;
   readonly #source: MediaSource | undefined;
   #bytes: Uint8Array | undefined;
 
-  constructor(url: string | undefined, source: MediaSource | undefined, bytes?: Uint8Array, mimeType?: string) {
+  constructor(
+    url: string | undefined,
+    source: MediaSource | undefined,
+    bytes?: Uint8Array,
+    mimeType?: string,
+    rawImage?: RawImage,
+  ) {
     this.url = url;
     this.#source = source;
     this.#bytes = bytes;
     this.mimeType = mimeType;
+    this.rawImage = rawImage;
   }
 
   /** The media's bytes, from the first call's read on. */
@@ -69,7 +87,7 @@ export class MediaRef {
       return download(await this.#sign(url), url);
     }
     if (/^https?:\/\//.test(url)) {
-      return download(url, url);
+      return download(url, redacted(url));
     }
     throw new PixeltableError('UNSUPPORTED_OPERATION', `cannot fetch media from ${url}`);
   }
@@ -96,6 +114,8 @@ export class MediaRef {
     const response = await fetch(process.env['PIXELTABLE_API_URL'] ?? DEFAULT_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-api-key': apiKey },
+      // a redirect would carry the key to another address
+      redirect: 'manual',
       body: JSON.stringify({
         operation_type: 'get_presigned_urls',
         org,
@@ -116,13 +136,30 @@ export class MediaRef {
   }
 }
 
-/** The bytes at url; an error quotes `shown` instead, since a signed URL's query string is a credential. */
+/** The bytes at url; an error quotes `shown` instead, since a URL's query string can hold a credential. */
 async function download(url: string, shown: string): Promise<Uint8Array> {
-  const response = await fetch(url);
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch (e) {
+    // the error's message can repeat the URL, so only its code goes in ours
+    const reason = (e as { cause?: { code?: unknown } }).cause?.code ?? (e as Error).name;
+    throw new PixeltableError('PROVIDER_ERROR', `Failed to download ${shown}: ${String(reason)}`);
+  }
   if (!response.ok) {
     throw new PixeltableError('PROVIDER_ERROR', `Failed to download ${shown}: HTTP ${response.status}`);
   }
   return new Uint8Array(await response.arrayBuffer());
+}
+
+/** A URL without its credentials, query or fragment, as Python's redact_url() writes it in an error. */
+function redacted(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return '<redacted-url>';
+  }
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {

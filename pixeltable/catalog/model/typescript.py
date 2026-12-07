@@ -35,10 +35,12 @@ _EXPORT_VERSION = 1
 _NODE_TIMEOUT_S = 120
 _STDERR_TAIL_LINES = 20
 
-# runs from the project root, which resolves the package from its node_modules
+# runs from the project root, which resolves the package from its node_modules; a bigint, such as an int64 array
+# element, is written as the exact integer
 _EXPORT_SCRIPT = (
     "const { exportModels } = await import('@pixeltable/sdk/export');"
-    'process.stdout.write(JSON.stringify(await exportModels(process.argv[1])));'
+    'const exact = (_, v) => (typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v);'
+    'process.stdout.write(JSON.stringify(await exportModels(process.argv[1]), exact));'
 )
 
 # the type each name in a type spec stands for, as a class body would annotate it
@@ -399,7 +401,11 @@ def resolve(node: Any, ref: Callable[[str], exprs.Expr | None]) -> Any:
         start, stop, step = (node['slice'] + [None, None, None])[:3]
         return _on(node, ref)[slice(start, stop, step)]
     if 'isIn' in node:
-        return _on(node, ref).isin(resolve(node['isIn'], ref))
+        values = resolve(node['isIn'], ref)
+        if isinstance(values, list):
+            # isin() keeps only values of the column's type, so a typed literal, such as a timestamp, goes as its value
+            values = [v.val if isinstance(v, exprs.Literal) else v for v in values]
+        return _on(node, ref).isin(values)
     raise _invalid(f'unknown expression node {node!r}')
 
 
@@ -419,7 +425,8 @@ def _kwargs(node: dict, ref: Callable[[str], exprs.Expr | None]) -> dict[str, An
 
 def _literal(node: dict) -> exprs.Expr:
     value = node['lit']
-    if isinstance(value, dict) and '$pxt' in value:
+    # a Json literal is data, even with a key that reads as a value tag
+    if isinstance(value, dict) and '$pxt' in value and node.get('type') != 'json':
         tag, v = value['$pxt'], value.get('v')
         if tag == 'timestamp':
             value = datetime.datetime.fromisoformat(v)

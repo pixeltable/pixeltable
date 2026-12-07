@@ -89,6 +89,21 @@ test("a write goes again only when the gateway says it can, since it may otherwi
   }
 });
 
+test('a redirect is not followed, since it would carry the key to another address', async () => {
+  const g = await gateway([
+    (res) => {
+      res.writeHead(307, { Location: 'http://127.0.0.1:9/db/rpc' });
+      res.end();
+    },
+  ]);
+  try {
+    await assert.rejects(g.transport.post('/rpc', new Uint8Array(1)), /got an unexpected answer \(HTTP 307\)/);
+    assert.equal(g.seen.length, 1);
+  } finally {
+    g.close();
+  }
+});
+
 test('a refused credential says so, and is not retried', async () => {
   const g = await gateway([refused(401, { error_code: 'AUTHENTICATION_FAILED', message: 'Invalid API key.' })]);
   try {
