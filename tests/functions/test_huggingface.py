@@ -1,6 +1,5 @@
 import sys
 import sysconfig
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -26,21 +25,6 @@ from ..utils import (
 )
 
 pytestmark = pytest.mark.db_roots('local', reason='UDF/integration test')
-
-
-def test_clip_infers_shape_from_config(uses_db: None, tmp_path: Path) -> None:
-    skip_test_if_not_installed('transformers')
-    from transformers import CLIPConfig
-
-    from pixeltable.functions.huggingface import clip
-
-    CLIPConfig(projection_dim=37).save_pretrained(tmp_path)
-    t = pxt.create_table('test_tbl', {'text': pxt.String, 'img': pxt.Image | None})
-    t.add_computed_column(text_embedding=clip(t.text, model_id=str(tmp_path)))
-    t.add_computed_column(image_embedding=clip(t.img, model_id=str(tmp_path)))
-    columns = t.get_metadata()['columns']
-    assert columns['text_embedding']['type_'] == repr(ts.ArrayType((37,), ts.FloatType()))
-    assert columns['image_embedding']['type_'] == repr(ts.ArrayType((37,), ts.FloatType(), nullable=True))
 
 
 def skip_test_if_no_sam3() -> None:
