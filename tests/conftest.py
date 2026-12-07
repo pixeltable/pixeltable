@@ -81,6 +81,7 @@ def pytest_addoption(parser: argparsing.Parser) -> None:
 def pytest_configure(config: PytestConfig) -> None:
     global DO_RERUN  # noqa: PLW0603
     DO_RERUN = not config.getoption('--no-rerun')
+    # Windows has no signal.SIGUSR1, so without this check pytest_configure() raises AttributeError there.
     if hasattr(signal, 'SIGUSR1'):
         # CI sends SIGUSR1 to the pytest controller and its xdist workers shortly before the test step's timeout, for a
         # stack dump of a hang outside any test, where faulthandler_timeout has no effect. The dump goes to a dup of
