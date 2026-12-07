@@ -9,7 +9,8 @@ UDFs).
 
 import itertools
 import threading
-from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar
+from functools import lru_cache
+from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar, cast
 
 import av
 import numpy as np
@@ -200,12 +201,16 @@ def _(image: Batch[PIL.Image.Image], *, model_id: str) -> Batch[pxt.Array[(None,
     return [embeddings[i] for i in range(embeddings.shape[0])]
 
 
+@lru_cache
+def _clip_projection_dim(model_id: str) -> int:
+    from transformers import CLIPConfig
+
+    return cast(int, CLIPConfig.from_pretrained(model_id).projection_dim)
+
+
 @clip.conditional_return_type
 def _(model_id: str) -> ts.ArrayType:
-    from transformers import CLIPModel
-
-    model = _lookup_model(model_id, CLIPModel.from_pretrained)
-    return ts.ArrayType((model.config.projection_dim,), dtype=ts.FloatType(), nullable=False)
+    return ts.ArrayType((_clip_projection_dim(model_id),), dtype=ts.FloatType(), nullable=False)
 
 
 class DetrForObjectDetectionResponse(TypedDict):

@@ -131,8 +131,10 @@ These paths select the text of a reply:
   of models.
 - For another model, an index needs the length: `dimensions=` for `jina.embeddings()` and `bedrock.embed()`, and
   `output_dimension=` for `voyageai.embeddings()`.
-- In `.using()` or in a call, binding `model_id` of `huggingface.sentence_transformer()` or `huggingface.clip()`
-  loads the model to find the embedding's length, and downloads the model if needed.
+- In `.using()` or in a call, binding `model_id` of `huggingface.sentence_transformer()` loads the model to find
+  the embedding's length and downloads the model if needed.
+- Binding `model_id` of `huggingface.clip()` reads the model configuration to find the embedding's length.
+  Pixeltable loads the weights on the first call that computes an embedding.
 
 ## Throttling and retries
 
