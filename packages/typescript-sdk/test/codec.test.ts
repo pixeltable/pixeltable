@@ -76,6 +76,19 @@ test('literals that JSON cannot carry bare are typed', () => {
   ]);
 });
 
+test('an explicit literal of bytes or an array has the form of an implicit one, with the dtype and shape', () => {
+  class Explicit extends TableModel('explicit') {
+    title = pxt.string();
+    blob = pxt.lit(new Uint8Array([1, 2]), 'binary');
+    arr = pxt.lit(pxt.ndarray([1, 2]), 'array');
+  }
+  const columns = Object.fromEntries(modelSpec(Explicit).columns);
+  assert.deepEqual(columns['blob'], { value: { lit: { $pxt: 'bytes', v: 'AQI=' }, type: 'binary' } });
+  assert.deepEqual(columns['arr'], {
+    value: { lit: [1n, 2n], type: { type: 'array', nullable: false, dtype: 'int64', shape: [2] } },
+  });
+});
+
 test('an object that holds expressions is a dict node, and its other values are literals', () => {
   class Messages extends TableModel('messages') {
     prompt = pxt.string();
