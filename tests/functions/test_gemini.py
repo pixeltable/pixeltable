@@ -403,7 +403,8 @@ class TestGemini:
             )
         )
         t.add_computed_column(metadata=t.output.get_metadata())
-        row = {'prompt': 'A gentle breeze moves through a sunny landscape. Slow cinematic camera pan.'}
+        # The model adds an audio track only when the prompt calls for sound.
+        row = {'prompt': 'Ambient music plays as a breeze moves through a sunny landscape. Slow camera pan.'}
         if with_images:
             row.update(
                 ref1=str(Path('docs/resources/images/000000000025.jpg').resolve()),
