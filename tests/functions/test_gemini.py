@@ -403,7 +403,7 @@ class TestGemini:
             )
         )
         t.add_computed_column(metadata=t.output.get_metadata())
-        # The model adds an audio track only when the prompt calls for sound.
+        # Ask for sound: without an audio cue, the model can return a video with no audio track.
         row = {'prompt': 'Ambient music plays as a breeze moves through a sunny landscape. Slow camera pan.'}
         if with_images:
             row.update(
