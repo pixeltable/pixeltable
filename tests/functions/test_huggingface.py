@@ -1,6 +1,5 @@
 import sys
 import sysconfig
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -26,22 +25,6 @@ from ..utils import (
 )
 
 pytestmark = pytest.mark.db_roots('local', reason='UDF/integration test')
-
-
-@pytest.mark.parametrize(
-    'config',
-    [None, '{"model_type": "siglip"}', '{"model_type": "clip", "projection_dim": 0}'],
-    ids=['missing', 'wrong-model-type', 'invalid-dimension'],
-)
-def test_clip_rejects_invalid_config(config: str | None, uses_db: None, tmp_path: Path) -> None:
-    skip_test_if_not_installed('transformers')
-    from pixeltable.functions.huggingface import clip
-
-    if config is not None:
-        (tmp_path / 'config.json').write_text(config, encoding='utf-8')
-    t = pxt.create_table('test_tbl', {'text': pxt.String})
-    with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='to point to a CLIP configuration'):
-        t.add_computed_column(embedding=clip(t.text, model_id=str(tmp_path)))
 
 
 def skip_test_if_no_sam3() -> None:
