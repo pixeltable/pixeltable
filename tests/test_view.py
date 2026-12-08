@@ -1604,7 +1604,7 @@ class TestView:
         def num_versions() -> list[int]:
             return [len(pxt.get_table(p(name)).get_versions()) for name in ['tbl', *view_cols]]
 
-        def assert_views_match_new_views(prefix: str) -> None:
+        def assert_views_match_new_views(t: pxt.Table, prefix: str) -> None:
             # new views of a new table with the same rows load their contents from scratch
             create_tbl_and_views(prefix, list(t.select(t.id, t.x, t.n).collect()))
             assert contents() == contents(prefix)
@@ -1618,10 +1618,11 @@ class TestView:
                 if_not_exists='insert',
             ),
             expected_row_counts=RowCountStats(inserted_rows=1, updated_rows=2),
+            # (inserted, updated) per view: v (1, 2), vv (1, 2), fv (1, 1), fvv (1, 0), cv (2, 2), cvv (2, 2)
             expected_cascade_row_counts=RowCountStats(inserted_rows=8, updated_rows=9),
         )
         assert num_versions() == [n + 1 for n in num_versions_before]
-        assert_views_match_new_views('upsert_')
+        assert_views_match_new_views(t, 'upsert_')
 
         t.revert()
         assert contents() == contents_before
@@ -1631,10 +1632,11 @@ class TestView:
         validate_update_status(
             t.batch_update([{'id': 5, 'x': 50, 'n': 2}, {'id': 6, 'x': 6, 'n': 1}], if_not_exists='insert'),
             expected_row_counts=RowCountStats(inserted_rows=2),
+            # inserted per view: v 2, vv 2, fv 2, fvv 1, cv 3, cvv 3
             expected_cascade_row_counts=RowCountStats(inserted_rows=13),
         )
         assert num_versions() == [n + 1 for n in num_versions_before]
-        assert_views_match_new_views('insert_')
+        assert_views_match_new_views(t, 'insert_')
 
         nv = pxt.create_view(p('nv'), t, additional_columns={'note': pxt.String | None})
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"batch_update\(\): cannot insert into View 'nv'"):
