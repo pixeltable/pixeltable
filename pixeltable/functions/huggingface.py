@@ -20,7 +20,7 @@ import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 from pixeltable import env, telemetry, telemetry_schemas
 from pixeltable.func import Batch
-from pixeltable.functions.model_support import normalize_image_mode, resolve_torch_device
+from pixeltable.functions.model_support import detect_torch_device, normalize_image_mode, resolve_torch_device
 from pixeltable.utils.local_store import TempStore
 
 T = TypeVar('T')
@@ -203,7 +203,7 @@ def _(image: Batch[PIL.Image.Image], *, model_id: str) -> Batch[pxt.Array[(None,
 
 @clip.conditional_return_type
 def _(model_id: str) -> ts.ArrayType:
-    device = resolve_torch_device('auto', allow_mps=False)
+    device = detect_torch_device(allow_mps=False)
     from transformers import CLIPModel
 
     model = _lookup_model(model_id, CLIPModel.from_pretrained, device=device)
