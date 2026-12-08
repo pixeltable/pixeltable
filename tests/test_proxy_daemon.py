@@ -35,6 +35,7 @@ import pixeltable as pxt
 from pixeltable import exceptions as excs
 from pixeltable.catalog import TablePathKey, TableVersionKey
 from pixeltable.catalog.path import Path as CatalogPath
+from pixeltable.catalog.table_proxy import StaleMdError
 from pixeltable.catalog.update_status import RowCountStats
 from pixeltable.config import Config
 from pixeltable.env import Env
@@ -47,7 +48,7 @@ from pixeltable.utils.filecache import FileCache
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import FileDestination, ObjectOps, StorageTarget
 
-from .utils import bystander_process, pxt_raises, reload_env
+from .utils import DatabaseRoot, bystander_process, get_image_files, pxt_raises, reload_env
 
 _KEY = Credential('api_key', 'key', 'the PIXELTABLE_API_KEY environment variable')
 
@@ -460,30 +461,18 @@ class TestProxyDaemon:
             assert [p.name for p in victim.iterdir()] == ['secret'], entries
             assert (victim / 'secret').read_bytes() == b'secret', entries
 
-    def test_prepare_once_on_stale_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_stale_md_response_refreshes_and_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # args were prepared against a stale schema: the client must not resend them, but refresh its md and let the
+        # caller prepare them again
         client = ProxyClient.local('http://127.0.0.1:1')
-        prepare_calls = 0
-        orig_prepare = ProxyClient._prepare
-
-        def counting_prepare(self: ProxyClient, args: dict[str, Any]) -> Any:
-            nonlocal prepare_calls
-            prepare_calls += 1
-            return orig_prepare(self, args)
-
-        # a stale-md response makes dispatch_table_method retry the POST without re-serializing (and thus
-        # without re-reading/re-uploading media)
-        # _post() hands back the response head with the body's binary parts
-        responses: list[tuple[proxy_protocol.ProxyResponse, list[bytes]]] = [
-            (proxy_protocol.ProxyResponse(is_stale_md=True), []),
-            (proxy_protocol.ProxyResponse(result='ok'), []),
-        ]
-        monkeypatch.setattr(ProxyClient, '_prepare', counting_prepare)
-        monkeypatch.setattr(ProxyClient, '_post', lambda self, *args, **kwargs: responses.pop(0))
-        result = client.dispatch_table_method(
-            'insert', {'rows': []}, path_key=None, get_snapshot_key=lambda: None, refresh=lambda md: None
-        )
-        assert result == 'ok'
-        assert prepare_calls == 1
+        refreshed: list[Any] = []
+        response = proxy_protocol.ProxyResponse(is_stale_md=True, current_md=[])
+        monkeypatch.setattr(ProxyClient, '_post', lambda self, *args, **kwargs: (response, []))
+        with pytest.raises(StaleMdError):
+            client.dispatch_table_method(
+                'insert', {'rows': []}, path_key=None, tbl_schema_versions={}, refresh=refreshed.append
+            )
+        assert refreshed == [[]]
 
     def test_transport_part_sinks(self) -> None:
         # media parts travel inline to a local daemon, but out of band (via R2) to a hosted db
@@ -1093,7 +1082,7 @@ class TestProxyDaemon:
         if table_method:
             key = TablePathKey((TableVersionKey(uuid.uuid4(), None),))
             client.dispatch_table_method(
-                'insert', {'rows': []}, path_key=key, get_snapshot_key=lambda: key, refresh=lambda md: None
+                'insert', {'rows': []}, path_key=key, tbl_schema_versions={}, refresh=lambda md: None
             )
         else:
             client.send_request('Catalog', 'list_dirs', {})
@@ -2169,3 +2158,72 @@ class TestHostedMediaReads:
         assert plane.operations() == ['get_presigned_urls', 'get_presigned_urls']
         assert [request['keys'] for request in plane.requests] == [['k/1.jpg'], ['k/1.jpg']]
         assert len(objects.opened) == 2
+
+
+class TestProxyStaleMd:
+    @staticmethod
+    def _record_dispatches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any], bool]]:
+        """Record (method, args, is_stale_md) for each table method the client dispatches."""
+        calls: list[tuple[str, dict[str, Any], bool]] = []
+        post = ProxyClient._post
+
+        def recording_post(
+            self: ProxyClient, class_name: str, method: str, wire_args: dict[str, Any], *args: Any, **kwargs: Any
+        ) -> Any:
+            response = post(self, class_name, method, wire_args, *args, **kwargs)
+            if class_name == 'Table':
+                calls.append((method, wire_args, response[0].get('is_stale_md', False)))
+            return response
+
+        monkeypatch.setattr(ProxyClient, '_post', recording_post)
+        return calls
+
+    @pytest.mark.db_roots('proxy', reason="changes the schema through the daemon's database behind the proxy handle")
+    def test_mutation_after_schema_change(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('t'), {'c1': pxt.Int}, primary_key='c1')
+        local_t = pxt.get_table('t')
+        calls = self._record_dispatches(monkeypatch)
+
+        local_t.add_column(c2=pxt.String | None)
+        t.insert([{'c1': 1, 'c2': 'a'}])
+        assert 'c2' in t.columns()
+
+        local_t.add_column(c3=pxt.Int | None)
+        t.update({'c3': 3}, where=t.c1 == 1)
+        assert 'c3' in t.columns()
+
+        local_t.add_column(c4=pxt.Int | None)
+        t.batch_update(iter([{'c1': 1, 'c4': 4}]))
+
+        # a change to the data alone leaves the client's args valid
+        local_t.insert([{'c1': 2}])
+        t.delete(where=t.c1 == 2)
+
+        assert [(method, is_stale) for method, _, is_stale in calls] == [
+            ('insert', True),
+            ('insert', False),
+            ('update', True),
+            ('update', False),
+            ('batch_update', True),
+            ('batch_update', False),
+            ('delete', False),
+        ]
+        res = t.select(t.c1, t.c2, t.c3, t.c4).collect()
+        assert (list(res['c1']), list(res['c2']), list(res['c3']), list(res['c4'])) == ([1], ['a'], [3], [4])
+
+    @pytest.mark.db_roots('proxy', reason="changes the schema through the daemon's database behind the proxy handle")
+    def test_media_args_prepared_again(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
+        # the client sends a local file path in a media column as an upload, and in any other column as a string; a
+        # media column added behind its back must turn the path into an upload
+        img = get_image_files()[0]
+        t = pxt.create_table(db_root.make_catalog_path('t'), {'c1': pxt.Int})
+        local_t = pxt.get_table('t')
+        local_t.add_column(img=pxt.Image | None)
+        calls = self._record_dispatches(monkeypatch)
+
+        t.insert([{'c1': 1, 'img': img}])
+
+        assert [(method, is_stale) for method, _, is_stale in calls] == [('insert', True), ('insert', False)]
+        assert calls[0][1]['rows'][0]['img'] == img
+        assert calls[1][1]['rows'][0]['img']['$pxt'] in ('file', 'image')
+        assert local_t.select(local_t.img).collect()[0]['img'].size == PIL.Image.open(img).size

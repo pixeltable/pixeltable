@@ -22,15 +22,7 @@ import sqlalchemy as sql
 
 from pixeltable import exceptions as excs, telemetry, telemetry_schemas
 from pixeltable._query import Query
-from pixeltable.catalog import (
-    Catalog,
-    InsertableTable,
-    Path,
-    ProhibitedWriteError,
-    TablePathKey,
-    TableVersionKey,
-    retry_md_read_loop,
-)
+from pixeltable.catalog import Catalog, InsertableTable, Path, ProhibitedWriteError, TablePathKey, retry_md_read_loop
 from pixeltable.config import Config
 from pixeltable.env import Env
 from pixeltable.io.data_sources import SqlDataSource
@@ -145,24 +137,30 @@ def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: 
     table_handler = _TABLE_HANDLERS.get(key)
     if table_handler is not None:
         # Table method
-        assert request.path_key is not None and request.snapshot_path_key is not None
+        assert request.path_key is not None and request.tbl_schema_versions is not None
         cat = get_runtime().catalog
         tbl = _resolve_tbl(TablePathKey.from_dict(request.path_key))
-        is_mutation = request.method in _MUTATION_METHODS
-        if is_mutation:
-            # refuse to run if the client's snapshot_path_key is behind the current schema
-            snapshot_key = TablePathKey.from_dict(request.snapshot_path_key)
-            with cat.begin_md_read_xact():
-                md = cat.read_md_for_export(tbl)
-            if snapshot_key != _current_key(md):
-                # return the current md and is_stale_md=True so the client refreshes and retries
-                return proxy_protocol.encode_response({'current_md': md, 'is_stale_md': True})
-
         _prefetch_remote_parts(request)
-        result = _convert_result(key, table_handler(request, tbl))
-        if not is_mutation:
+        if request.method not in _MUTATION_METHODS:
             # a read leaves the schema unchanged, so the client's md stays valid; no need to send it back
-            return proxy_protocol.encode_response({'result': result})
+            return proxy_protocol.encode_response({'result': _convert_result(key, table_handler(request, tbl))})
+
+        client_schema_versions = {UUID(tbl_id): v for tbl_id, v in request.tbl_schema_versions.items()}
+
+        def check_schema_versions() -> None:
+            # the client prepared the args against its schema (e.g. which strings are media files to upload), so
+            # refuse to write if that schema is no longer current; checked under the write lock, so it can't change
+            # before the write
+            current_md = cat.read_md_for_export(tbl)
+            if client_schema_versions != _schema_versions(current_md):
+                raise _StaleMdError(current_md)
+
+        try:
+            with cat.check_in_first_write_xact(check_schema_versions):
+                result = _convert_result(key, table_handler(request, tbl))
+        except _StaleMdError as e:
+            # return the current md and is_stale_md=True so the client refreshes, prepares the args again and retries
+            return proxy_protocol.encode_response({'current_md': e.md, 'is_stale_md': True})
 
         # a mutation bumps the table version; return the new md so the client's path refreshes
         with cat.begin_md_read_xact():
@@ -393,8 +391,18 @@ def _resolve_tbl(path_key: TablePathKey) -> LocalTable:
     return tbl
 
 
-def _current_key(md: list[TableVersionMd]) -> TablePathKey:
-    return TablePathKey(tuple(TableVersionKey(UUID(m.tbl_md.tbl_id), m.version_md.version) for m in md))
+class _StaleMdError(Exception):
+    """Raised in a mutation's first write transaction when the client's schema versions are not current."""
+
+    md: list[TableVersionMd]
+
+    def __init__(self, md: list[TableVersionMd]) -> None:
+        super().__init__()
+        self.md = md
+
+
+def _schema_versions(md: list[TableVersionMd]) -> dict[UUID, int]:
+    return {UUID(m.tbl_md.tbl_id): m.schema_version_md.schema_version for m in md}
 
 
 def _get_metadata(request: ProxyRequest, tbl: LocalTable) -> Any:
@@ -698,8 +706,8 @@ _HANDLERS: dict[tuple[str, str], Callable[[ProxyRequest], Any]] = {
     ('Query', 'count'): _query_count,
 }
 
-# Mutations are gated on schema-version staleness (handle() withholds + returns current_md if the client's
-# snapshot_path_key is behind); reads run unconditionally.
+# Mutations are gated on schema-version staleness (_dispatch() withholds + returns current_md if the client's
+# tbl_schema_versions are behind); reads run unconditionally.
 _MUTATION_METHODS: frozenset[str] = frozenset(
     {
         'alter_column',
