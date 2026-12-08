@@ -3,6 +3,7 @@
 from .catalog import (
     Catalog,
     ProhibitedWriteError,
+    XactHooks,
     retry_data_read_loop,
     retry_md_read_loop,
     retry_md_write_loop,

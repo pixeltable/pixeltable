@@ -47,7 +47,7 @@ from pixeltable.utils.filecache import FileCache
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import FileDestination, ObjectOps, StorageTarget
 
-from .utils import bystander_process, pxt_raises, reload_env
+from .utils import DatabaseRoot, bystander_process, pxt_raises, reload_env
 
 _KEY = Credential('api_key', 'key', 'the PIXELTABLE_API_KEY environment variable')
 
@@ -1164,6 +1164,48 @@ class TestProxyDaemon:
             with engine.connect() as conn:
                 conn.execute(sql.text(f'DROP DATABASE IF EXISTS {db}'))
             engine.dispose()
+
+
+class TestProxyDispatch:
+    @pytest.mark.db_roots('local', reason='serializes request args without sending them')
+    def test_requires_md_read(self, db_root: DatabaseRoot) -> None:
+        sink = proxy_protocol.InlinePartSink()
+        rows = [{'c1': 1, 'c2': 'a', 'c3': (1.5, b'x'), 'c4': {1: [float('nan')]}}]
+        assert not proxy_protocol.requires_md_read(proxy_protocol.serialize_args({'rows': rows}, sink))
+        t = pxt.create_table(db_root.make_catalog_path('t'), {'c1': pxt.Int})
+        assert proxy_protocol.requires_md_read(proxy_protocol.serialize_args({'where': t.c1 > 0}, sink))
+        assert proxy_protocol.requires_md_read({'x': {'$pxt': 'unknown', 'v': 1}})
+
+    @pytest.mark.db_roots('proxy', reason="changes the table through the daemon's database behind the proxy handle")
+    def test_mutation_with_stale_md(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('t'), {'c1': pxt.Int})
+        local_t = pxt.get_table('t')
+
+        stale_methods: list[str] = []
+        post = ProxyClient._post
+
+        def recording_post(self: ProxyClient, class_name: str, method: str, *args: Any, **kwargs: Any) -> Any:
+            response = post(self, class_name, method, *args, **kwargs)
+            if response[0].get('is_stale_md', False):
+                stale_methods.append(method)
+            return response
+
+        monkeypatch.setattr(ProxyClient, '_post', recording_post)
+
+        local_t.add_column(c2=pxt.String | None)
+        t.insert([{'c1': 1, 'c2': 'a'}])
+        assert 'c2' in t.columns()
+
+        local_t.add_column(c3=pxt.Int | None)
+        t.update({'c3': 3}, where=t.c1 == 1)
+        assert 'c3' in t.columns()
+
+        local_t.insert([{'c1': 2}])
+        t.delete(where=t.c1 == 2)
+        assert stale_methods == ['insert', 'update', 'delete']
+        res = t.select(t.c1, t.c2, t.c3).collect()
+        assert (list(res['c1']), list(res['c2']), list(res['c3'])) == ([1], ['a'], [3])
+        assert t._get_version() == local_t._get_version()
 
 
 @contextlib.contextmanager

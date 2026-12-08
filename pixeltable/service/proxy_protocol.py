@@ -836,6 +836,42 @@ def collect_remote_keys(args: Any) -> list[tuple[str, str | None]]:
     return list(keys)
 
 
+# tags whose values _deserialize() builds without loading catalog metadata
+_MD_FREE_TAGS = frozenset(
+    {
+        'float',
+        'rawdict',
+        'tuple',
+        'bytes',
+        'ndarray',
+        'image',
+        'rawimage',
+        'file',
+        'mediapath',
+        'IfExistsParam',
+        'IfNotExistsParam',
+        'MediaValidation',
+        'ColumnType',
+        'Path',
+        'UUID',
+        'datetime',
+        'date',
+    }
+)
+
+
+def requires_md_read(args: Any) -> bool:
+    """True if deserializing the serialized args may load catalog metadata (e.g. for an Expr or a Function)."""
+    if isinstance(args, list):
+        return any(requires_md_read(item) for item in args)
+    if isinstance(args, dict):
+        tag = args.get(_TAG)
+        if isinstance(tag, str) and 'v' in args:
+            return tag not in _MD_FREE_TAGS or requires_md_read(args['v'])
+        return any(requires_md_read(value) for value in args.values())
+    return False
+
+
 def serialize_args(args: dict[str, Any], sink: PartSink) -> dict[str, Any]:
     """Encode a request's args for the wire; binary values go to sink (see _serialize())."""
     try:

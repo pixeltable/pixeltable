@@ -782,18 +782,19 @@ class Query(QueryBase):
             self._record_query_attrs(num_rows)
             return num_rows
 
-        count_query = Query(
-            from_clause=self._from_clause,
-            select_list=[(pxt_count(1), 'count')],
-            where_clause=self.where_clause,
-            group_by_clause=self.group_by_clause,
-            grouping_tbl_key=self.grouping_tbl_key,
-            sample_clause=copy.deepcopy(self.sample_clause),
-        )
         is_grouped = self.group_by_clause is not None or self.grouping_tbl_key is not None
-
         assert self._from_clause.is_local
-        with get_runtime().catalog.begin_data_read_xact(tvps=self._from_clause.tvps):
+        with get_runtime().catalog.begin_data_read_xact(
+            tvps=self._from_clause.tvps, tbl_keys=self.referenced_tbl_keys()
+        ):
+            count_query = Query(
+                from_clause=self._from_clause,
+                select_list=[(pxt_count(1), 'count')],
+                where_clause=self.where_clause,
+                group_by_clause=self.group_by_clause,
+                grouping_tbl_key=self.grouping_tbl_key,
+                sample_clause=copy.deepcopy(self.sample_clause),
+            )
             plan_root = count_query._ensure_plan().exec_root
             if not isinstance(plan_root, exec.SqlNode):
                 raise excs.RequestError(
@@ -802,8 +803,7 @@ class Query(QueryBase):
                     'UDF call or an image property in where(), or a group_by() or distinct() over a Json column. '
                     'Use `len(query.collect())` instead.',
                 )
-
-        result = count_query.collect()
+            result = count_query.collect()
         if is_grouped:
             num_rows = len(result)
         else:

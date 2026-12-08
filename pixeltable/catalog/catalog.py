@@ -241,6 +241,19 @@ class ProhibitedWriteError(Exception):
     """Raised by _begin_xact() when _frozen == True."""
 
 
+@dataclasses.dataclass
+class XactHooks:
+    """Callbacks that run inside the catalog transactions of an operation; see Catalog.xact_hooks().
+
+    - after_setup: runs once, in the operation's first transaction, after its locks are taken and its metadata
+      refreshed. An exception aborts that transaction and propagates to the caller.
+    - before_write_commit: runs at the end of each of the operation's write transactions, before it commits.
+    """
+
+    after_setup: Callable[[], None] | None = None
+    before_write_commit: Callable[[], None] | None = None
+
+
 class PendingTableOpsError(Exception):
     tbl_id: UUID
 
@@ -306,6 +319,8 @@ class Catalog(CatalogBase):
     # locked for write
     _column_dependents: dict[QColumnId, set[QColumnId]] | None
 
+    _xact_hooks: XactHooks | None
+
     def __init__(self) -> None:
         self._tbl_versions = OrderedDict()
         self._tbls = OrderedDict()
@@ -318,29 +333,13 @@ class Catalog(CatalogBase):
         self._tbl_md_read_allowed = False
         self._column_dependencies = {}
         self._column_dependents = None
+        self._xact_hooks = None
         self._init_store()
 
     def __deepcopy__(self, memo: dict[int, object]) -> 'Catalog':
         # Catalog instances are owned by Runtime and never duplicated. Return self here to prevent deepcopies.
         memo[id(self)] = self
         return self
-
-    def _validate_tbls_exist(self, tbl_ids: Collection[UUID]) -> None:
-        conn = get_runtime().conn
-        assert conn is not None
-        for tbl_id in tbl_ids:
-            q = sql.select(sql.func.count()).select_from(schema.Table).where(active_tbl_clause(tbl_id=tbl_id))
-            if conn.execute(q).scalar() == 0:
-                raise excs.table_was_dropped(tbl_id)
-
-    def validate_tbls_exist(self, tbl_ids: Collection[UUID]) -> None:
-        """Raises TABLE_NOT_FOUND if any id is not a live (not dropped or being dropped) table."""
-        # Only retry when this call opens the outermost transaction; when it runs nested inside an existing transaction,
-        # the outer transaction handles recovery.
-        if get_runtime().in_xact:
-            self._validate_tbls_exist(tbl_ids)
-        else:
-            retry_md_read_loop()(self._validate_tbls_exist)(tbl_ids)
 
     def validate(self) -> None:
         """Validate structural consistency of cached metadata"""
@@ -398,6 +397,19 @@ class Catalog(CatalogBase):
             yield
         finally:
             self._tbl_md_read_allowed = False
+
+    @contextmanager
+    def xact_hooks(self, hooks: XactHooks) -> Iterator[None]:
+        """Run hooks in the transactions that this thread opens in this context.
+
+        Only new transactions run hooks; nested ones and pending-op finalization do not.
+        """
+        assert self._xact_hooks is None
+        self._xact_hooks = hooks
+        try:
+            yield
+        finally:
+            self._xact_hooks = None
 
     @classmethod
     @contextmanager
@@ -530,6 +542,7 @@ class Catalog(CatalogBase):
         num_retries = 0
         pending_ops_tbl_id: UUID | None = None
         has_exc = False  # True if we exited the 'with ...begin_xact()' block with an exception
+        hooks = self._xact_hooks if request.op_class is not TblOpClass.FINALIZE else None
         while True:
             if pending_ops_tbl_id is not None:
                 Env.get().console_logger.debug(f'_begin_xact(): finalizing pending ops for {pending_ops_tbl_id}')
@@ -583,6 +596,8 @@ class Catalog(CatalogBase):
                             if _logger.isEnabledFor(logging.DEBUG):
                                 # validate only when we don't see errors
                                 self.validate()
+                            if hooks is not None and hooks.after_setup is not None:
+                                hooks.after_setup()
                         except PendingTableOpsError as e:
                             has_exc = True
                             if finalize_pending_ops:
@@ -606,7 +621,11 @@ class Catalog(CatalogBase):
                     # caller's work under the yield; the finally below then sees None and no-ops
                     telemetry.span_end(xact_span)
                     xact_span = None
+                    if hooks is not None:
+                        hooks.after_setup = None
                     yield conn
+                    if for_write and hooks is not None and hooks.before_write_commit is not None:
+                        hooks.before_write_commit()
                     return
 
             except LockNotAvailableError as e:
@@ -1719,6 +1738,14 @@ class Catalog(CatalogBase):
                 f'{path!r} needs to be a {expected_name} but is a {obj._display_name()}.',
             )
         return obj
+
+    def get_cached_table(self, tbl_id: UUID, version: int | None = None) -> LocalTable | None:
+        """Returns the table if it is cached, without validating it against the store."""
+        key = TableVersionKey(tbl_id, version)
+        tbl = self._tbls.get(key)
+        if tbl is not None:
+            self._tbls.move_to_end(key)
+        return tbl
 
     def get_table_by_id(
         self, tbl_id: UUID, version: int | None = None, ignore_if_dropped: bool = False

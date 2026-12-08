@@ -72,10 +72,6 @@ class QueryBase(ABC):
     ):
         self._from_clause = from_clause
 
-        if from_clause is not None and from_clause.is_local:
-            # find out about dropped tables early; only applicable for local tables
-            get_runtime().catalog.validate_tbls_exist({t.tbl_id for t in from_clause.tbls})
-
         # exprs contain execution state and therefore cannot be shared
         self.select_list = copy.deepcopy(select_list)
         if self.select_list is None:

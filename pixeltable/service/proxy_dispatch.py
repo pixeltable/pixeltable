@@ -29,6 +29,7 @@ from pixeltable.catalog import (
     ProhibitedWriteError,
     TablePathKey,
     TableVersionKey,
+    XactHooks,
     retry_md_read_loop,
 )
 from pixeltable.config import Config
@@ -148,25 +149,37 @@ def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: 
         assert request.path_key is not None and request.snapshot_path_key is not None
         cat = get_runtime().catalog
         tbl = _resolve_tbl(TablePathKey.from_dict(request.path_key))
-        is_mutation = request.method in _MUTATION_METHODS
-        if is_mutation:
-            # refuse to run if the client's snapshot_path_key is behind the current schema
-            snapshot_key = TablePathKey.from_dict(request.snapshot_path_key)
-            with cat.begin_md_read_xact():
-                md = cat.read_md_for_export(tbl)
-            if snapshot_key != _current_key(md):
-                # return the current md and is_stale_md=True so the client refreshes and retries
-                return proxy_protocol.encode_response({'current_md': md, 'is_stale_md': True})
-
         _prefetch_remote_parts(request)
-        result = _convert_result(key, table_handler(request, tbl))
-        if not is_mutation:
+        if request.method not in _MUTATION_METHODS:
             # a read leaves the schema unchanged, so the client's md stays valid; no need to send it back
-            return proxy_protocol.encode_response({'result': result})
+            return proxy_protocol.encode_response({'result': _convert_result(key, table_handler(request, tbl))})
+
+        snapshot_key = TablePathKey.from_dict(request.snapshot_path_key)
+        md: list[TableVersionMd] | None = None
+
+        def check_staleness() -> None:
+            # refuse to run if the client's snapshot_path_key is behind the current schema
+            current_md = cat.read_md_for_export(tbl)
+            if snapshot_key != _current_key(current_md):
+                raise _StaleMdError(current_md)
+
+        def export_md() -> None:
+            nonlocal md
+            md = cat.read_md_for_export(tbl)
+
+        # the hooks run the staleness check and the md export inside the operation's own transactions
+        try:
+            with cat.xact_hooks(XactHooks(after_setup=check_staleness, before_write_commit=export_md)):
+                result = _convert_result(key, table_handler(request, tbl))
+        except _StaleMdError as e:
+            # return the current md and is_stale_md=True so the client refreshes and retries
+            return proxy_protocol.encode_response({'current_md': e.md, 'is_stale_md': True})
 
         # a mutation bumps the table version; return the new md so the client's path refreshes
-        with cat.begin_md_read_xact():
-            md = cat.read_md_for_export(tbl)
+        if md is None:
+            # the operation didn't commit a write transaction
+            with cat.begin_md_read_xact():
+                md = cat.read_md_for_export(tbl)
         _logger.debug('%s.%s %s (%.2fs)', request.class_name, request.method, path_label, time.monotonic() - t0)
         return proxy_protocol.encode_response({'result': result, 'current_md': md})
 
@@ -305,6 +318,8 @@ def _deserialize_args(request: ProxyRequest) -> dict:
     def deserialize() -> dict:
         return proxy_protocol.deserialize_request(request)
 
+    if not proxy_protocol.requires_md_read(request.args):
+        return proxy_protocol.deserialize_request(request)
     return deserialize()
 
 
@@ -387,10 +402,21 @@ def _resolve_tbl(path_key: TablePathKey) -> LocalTable:
     def resolve() -> LocalTable | None:
         return cat.get_table_by_id(tbl_id, effective_version)
 
-    tbl = resolve()
+    # a cached table needs no transaction: the operation's own transaction validates it
+    tbl = cat.get_cached_table(tbl_id, effective_version) or resolve()
     if tbl is None:
         raise excs.table_was_dropped(tbl_id)
     return tbl
+
+
+class _StaleMdError(Exception):
+    """Raised inside a mutation's first transaction when the client's snapshot_path_key is behind."""
+
+    md: list[TableVersionMd]
+
+    def __init__(self, md: list[TableVersionMd]) -> None:
+        super().__init__()
+        self.md = md
 
 
 def _current_key(md: list[TableVersionMd]) -> TablePathKey:
