@@ -96,10 +96,13 @@ class TestMigration:
     @rerun(reruns=3, reruns_delay=8)  # Deal with occasional concurrency issues
     @pytest.mark.skipif(platform.system() == 'Windows', reason='Does not run on Windows')
     @pytest.mark.skipif('t4' in os.environ.get('PXTTEST_CI_OS', ''), reason='Too slow on t4 CI instances')
-    def test_db_migration(self, init_env: None) -> None:
+    def test_db_migration(self, init_env: None, caplog: pytest.LogCaptureFixture) -> None:
         skip_test_if_not_installed('transformers')
         # the dumps contain a sentence-mode string_splitter view, which needs spacy to compute inserted rows
         skip_test_if_not_installed('spacy')
+        # pytest keeps the entire log in memory during the test, and this is a very long-running test, which results in
+        # a large memory footprint. Adjust the level of captured log to reduce the memory pressure.
+        caplog.set_level(logging.WARNING, logger='sqlalchemy.engine')
 
         env = Env.get()
         pg_package_dir = os.path.dirname(pixeltable_pgserver.__file__)
