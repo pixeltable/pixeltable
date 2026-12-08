@@ -109,7 +109,7 @@ class TestLanceDb:
             t2.c_array,
             c_image=t2.c_image.rotate(180),
         )
-        pxt.io.export_lancedb(query, db_path, 'test', if_exists='overwrite')
+        pxt.io.export_lancedb(query, str(db_path), 'test', if_exists='overwrite')
         validate_data('test', list(query.collect()))
 
         # if_exists='append'
@@ -125,6 +125,25 @@ class TestLanceDb:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
             pxt.io.export_lancedb(t.select(t.c_int, udf_with_exc(t.c_int, 100)), error_db_path, 'test')
         assert not error_db_path.exists()
+
+    def test_export_empty_query(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
+        """Exporting a query that returns no rows creates a table with the query's schema."""
+        skip_test_if_not_installed('lance', 'lancedb')
+        import lancedb
+
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_empty'), {'i': pxt.Int, 's': pxt.String})
+        t.insert([{'i': 1, 's': 'a'}])
+        query = t.where(t.i > 100).select(t.i, t.s)
+        db_path = tmp_path / 'test_lancedb'
+        pxt.io.export_lancedb(query, db_path, 'test')
+        lance_tbl = lancedb.connect(str(db_path)).open_table('test')
+        assert lance_tbl.schema.names == ['i', 's']
+        assert lance_tbl.count_rows() == 0
+
+        # appending an empty result is a no-op
+        pxt.io.export_lancedb(query, db_path, 'test', if_exists='append')
+        assert lancedb.connect(str(db_path)).open_table('test').count_rows() == 0
 
     def test_export_query_udf(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
         """An export that calls a query UDF in every batch succeeds and leaves no event loop open."""

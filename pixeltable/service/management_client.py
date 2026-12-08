@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import httpx
 import requests
 from tenacity import Retrying, retry_if_exception_type, retry_if_result, stop_after_attempt, wait_exponential
 
@@ -58,6 +59,7 @@ _IDEMPOTENT_OPS = frozenset(
         ManagementOperationType.PREPARE_UPDATE,
         ManagementOperationType.SUBMIT_UPDATE,
         ManagementOperationType.GET_RECEIPTS,
+        ManagementOperationType.GET_UDF_SERVERS,
     )
 ) | {GET_USAGE}
 
@@ -88,6 +90,7 @@ _PURPOSES = {
     ManagementOperationType.GET_RECEIPTS.value: 'read a database',
     ManagementOperationType.RETRY.value: 'retry a failed update',
     ManagementOperationType.GET_ARCHIVE.value: "download a database's project",
+    ManagementOperationType.GET_UDF_SERVERS.value: "read a database's UDF servers",
     ManagementOperationType.GET_LOGS.value: 'read logs',
     ManagementOperationType.GET_SPANS.value: 'read spans',
     ManagementOperationType.CREATE_ORG.value: 'create an organization',
@@ -141,10 +144,10 @@ def _no_credential(purpose: str) -> excs.Error:
     return excs.AuthorizationError(
         excs.ErrorCode.MISSING_CREDENTIALS,
         f'A Pixeltable API key or sign-in is required to {purpose}.\n'
-        'Either run `pxt login`; or, with no account, run `pxt new` for a free trial database; '
-        'or set the `PIXELTABLE_API_KEY` environment variable to an existing key; '
-        'or put `api_key` in the `pixeltable` section of your user configuration file.\n'
-        'For details, see: https://docs.pixeltable.com/platform/configuration',
+        'To sign in, run `pxt login`; a person confirms its code in a browser. Without an account, run `pxt new` for '
+        'a free trial database. To use an existing key, set `PIXELTABLE_API_KEY`, or `api_key` in the `[pixeltable]` '
+        'section of `$PIXELTABLE_HOME/config.toml`.',
+        guide='cloud',
     )
 
 
@@ -209,8 +212,7 @@ def is_refusal(status_code: int) -> bool:
 def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> excs.Error:
     """The error for a refusal status (see is_refusal); for a 401 or a 403, it says which credential was sent.
 
-    reason is a sentence without its final period. Shared with the database tunnel, so that a credential
-    refused there reads the same as one the control plane refused.
+    reason is a sentence without its final period.
     """
     if status_code == 409:
         return excs.ConcurrencyError(
@@ -227,8 +229,13 @@ def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> ex
         # the control plane accepted the credential and refused the operation, so signing in again cannot help
         holder = 'Your Pixeltable session' if sent.kind == 'session' else f'The API key from {sent.source}'
         return excs.AuthorizationError(
-            excs.ErrorCode.INSUFFICIENT_PRIVILEGES, f'{holder} is valid but is not permitted to {purpose}: {reason}.'
+            excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
+            f'{holder} is valid but is not permitted to {purpose}: {reason}. Sign in as a member of the '
+            "organization, or use one of the organization's API keys; `pxt key update NAME --grant ...` adds a grant "
+            'to a runtime key.',
+            guide='cloud',
         )
+    guide: excs.GuideTopic | None = None
     if sent.kind == 'session':
         message = f'Your Pixeltable session was rejected: {reason}. {auth.SIGN_IN_AGAIN}'
     elif sent.kind == 'trial':
@@ -238,12 +245,16 @@ def refusal(status_code: int, reason: str, sent: Credential, purpose: str) -> ex
             'ask its person to run `pxt login`. Otherwise, run `pxt logout`, then `pxt new`, to start another trial.'
         )
     else:
-        message = f'The API key from {sent.source} was rejected: {reason}.'
+        message = (
+            f'The API key from {sent.source} was rejected: {reason}. Replace it with a valid key, or remove it and '
+            'sign in with `pxt login`: an API key takes precedence over a session.'
+        )
+        guide = 'cloud'
     # PROVIDER_AUTH_ERROR, not PROVIDER_ERROR: a refused credential is not retryable, and retrying
     # one only delays the error. A 401 is always the control plane's own decision -- it answers 503,
     # never 401, when WorkOS is the thing that could not be reached.
     return excs.ExternalServiceError(
-        excs.ErrorCode.PROVIDER_AUTH_ERROR, message, provider='pixeltable_cloud', status_code=status_code
+        excs.ErrorCode.PROVIDER_AUTH_ERROR, message, guide=guide, provider='pixeltable_cloud', status_code=status_code
     )
 
 
@@ -279,7 +290,7 @@ def api_call(request: Any, credential: Credential | None = None) -> dict[str, An
     return resp.json()
 
 
-def retry_after_seconds(resp: requests.Response) -> float | None:
+def retry_after_seconds(resp: requests.Response | httpx.Response) -> float | None:
     """Seconds from Retry-After, or None when the header is missing or not a finite number >= 0."""
     try:
         seconds = float(resp.headers['Retry-After'])

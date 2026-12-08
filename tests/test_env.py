@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -293,6 +294,17 @@ class TestHostedMediaDefault:
             with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='output_media_dest .* is inside the project'):
                 Env._init_env(reinit_db=False)
 
+    def test_cpu_pool_size(self, uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A cpu_pool_size that is not positive is not allowed."""
+        for value in ('0', '-1'):
+            monkeypatch.setenv('PIXELTABLE_CPU_POOL_SIZE', value)
+            reset_runtime()
+            Config.init(reinit=True)
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_CONFIGURATION, match=f'cpu_pool_size must be a positive integer, got {value}'
+            ):
+                Env._init_env(reinit_db=False)
+
 
 class TestDbConnectStr:
     def test_cockroachdb_rejected(self, uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,6 +351,27 @@ class TestPgdataDir:
         assert Env.get().pgdata_dir is None
         monkeypatch.undo()
         _reset_env(reinit=False, db_name=None)
+
+
+class TestHasLocalDb:
+    def test_has_local_db(self, uses_db: None, tmp_path: Path) -> None:
+        """An install has a local database once it has started one, and the check doesn't start it."""
+        skip_test_if_not_local()
+        assert Env.get().has_local_db()
+
+        # a process of an install that never started its database
+        home = tmp_path / 'home'
+        env = {k: v for k, v in os.environ.items() if k != 'PIXELTABLE_DB_CONNECT_STR'}
+        env.update(PIXELTABLE_HOME=str(home), PIXELTABLE_PGDATA=str(home / 'pgdata'))
+        script = 'from pixeltable.env import Env; print(Env.get().has_local_db())'
+        result = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
+        assert result.stdout.splitlines()[-1] == 'False'
+        assert not (home / 'pgdata').exists()
+
+        # a data directory without a cluster
+        (home / 'pgdata').mkdir(parents=True)
+        result = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
+        assert result.stdout.splitlines()[-1] == 'False'
 
 
 class TestEnsureConnected:
@@ -389,36 +422,45 @@ class TestEnsureConnected:
             errors = list(pool.map(lambda proc: proc.communicate('\n')[1], procs))
         assert all(proc.returncode == 0 for proc in procs), errors
 
+    def test_catalog_id(self, uses_db: None) -> None:
+        """A database keeps its catalog id, and a database created anew gets its own."""
+        skip_test_if_not_local()
+        dbname = aux_db_name('catalog_id')
+        _reset_env(reinit=True, db_name=dbname)
+        catalog_id = Env.get().catalog_id
+        assert re.fullmatch(r'[0-9a-f]{32}', catalog_id) is not None
+        _reset_env(reinit=False, db_name=dbname)
+        assert Env.get().catalog_id == catalog_id
+        _reset_env(reinit=True, db_name=dbname)
+        assert Env.get().catalog_id != catalog_id
 
-class TestProxyEndpoint:
+
+class TestGatewayOrigin:
     @pytest.mark.parametrize(
-        ('cloud_host', 'expected'),
+        ('cloud_host', 'domain', 'origin'),
         [
-            (None, ('acme-main.pxt.run', 443)),
-            ('dev.pxt.run', ('acme-main.dev.pxt.run', 443)),
-            ('pxt.run:9000', ('acme-main.pxt.run', 9000)),
-            ('localhost:9443', ('acme-main.localhost', 9443)),
+            (None, 'svc.pxt.run', 'https://acme-main.svc.pxt.run'),
+            ('dev.pxt.run', 'svc.dev.pxt.run', 'https://acme-main.svc.dev.pxt.run'),
         ],
     )
-    def test_proxy_endpoint(
-        self, cloud_host: str | None, expected: tuple[str, int], init_env: None, monkeypatch: pytest.MonkeyPatch
+    def test_gateway_origin(
+        self, cloud_host: str | None, domain: str, origin: str, init_env: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         if cloud_host is None:
             monkeypatch.delenv('PIXELTABLE_CLOUD_HOST', raising=False)
         else:
             monkeypatch.setenv('PIXELTABLE_CLOUD_HOST', cloud_host)
-        assert Env.get().proxy_endpoint('acme', 'main') == expected
+        assert Env.get().gateway_domain() == domain
+        assert Env.get().gateway_origin('acme', 'main') == origin
 
-    @pytest.mark.parametrize(
-        ('cloud_host', 'error'),
-        [('dev.pxt.run:https', "port 'https' is not a valid integer"), (':9000', 'missing host')],
-    )
-    def test_proxy_endpoint_rejects(
-        self, cloud_host: str, error: str, init_env: None, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize('cloud_host', ['pxt.run:9000', 'https://dev.pxt.run'])
+    def test_gateway_origin_rejects_a_scheme_or_port(
+        self, cloud_host: str, init_env: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """A PIXELTABLE_CLOUD_HOST with a scheme or a port is refused: the gateway is always https:// on port 443."""
         monkeypatch.setenv('PIXELTABLE_CLOUD_HOST', cloud_host)
-        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match=error):
-            Env.get().proxy_endpoint('acme', 'main')
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='expected a domain without a scheme or port'):
+            Env.get().gateway_origin('acme', 'main')
 
 
 class _TestClient:

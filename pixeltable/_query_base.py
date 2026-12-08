@@ -17,12 +17,16 @@ import pandas as pd
 
 from pixeltable import catalog, exceptions as excs, exprs, type_system as ts
 from pixeltable.catalog import fold_identifier, is_valid_identifier
+from pixeltable.catalog.model import TableModelMeta
 from pixeltable.query_clauses import FromClause, JoinClause, JoinType, SampleClause
 from pixeltable.runtime import get_runtime
 from pixeltable.type_system import ColumnType
 from pixeltable.utils.description_helper import DescriptionHelper
 
 __all__ = ['QueryBase']
+
+
+_JOIN_ON_HINT = 'To join columns with different names, pass a condition, as in `on=t.customer_id == customers.id`.'
 
 
 class QueryBase(ABC):
@@ -439,7 +443,11 @@ class QueryBase(ABC):
 
         """
         if self.select_list is not None:
-            raise excs.RequestError(excs.ErrorCode.INVALID_STATE, 'Select list already specified')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_STATE,
+                'Select list already specified: a query takes one select(); pass all result expressions to it, as in '
+                '`select(t.a, t.b)`.',
+            )
         for name, _ in named_items.items():
             if not isinstance(name, str) or not is_valid_identifier(name):
                 raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'Invalid name: {name}')
@@ -497,6 +505,7 @@ class QueryBase(ABC):
             order_by_clause=self.order_by_clause,
             limit=self.limit_val,
             offset=self.offset_val,
+            sample_clause=copy.deepcopy(self.sample_clause),
         )
 
     def where(self, pred: exprs.Expr) -> Self:
@@ -524,12 +533,19 @@ class QueryBase(ABC):
             >>> query = person.where(t.age > 30)
         """
         if self.where_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.INVALID_STATE, 'where() clause already specified')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_STATE,
+                'where() clause already specified: a query takes one where(); combine the conditions with `&`, as in '
+                "`where((t.a > 1) & (t.b == 'x'))`.",
+            )
         if self.sample_clause is not None:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'where() cannot be used after sample()')
         if not isinstance(pred, exprs.Expr):
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_EXPRESSION, f'where() expects a Pixeltable expression; got: {pred}'
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'where() expects a Pixeltable expression; got: {pred}. Build the condition from columns, as in '
+                '`where(t.col == None)`: `t.col is None` is a Python bool, not an expression.',
+                guide='expressions',
             )
         pred.check_method_refs()
         if not pred.col_type.is_bool_type():
@@ -570,18 +586,19 @@ class QueryBase(ABC):
                     f'`on` expects an expression of type `Bool`, but got one of type `{on.col_type}`: {on!s}',
                 )
             return on
-        elif not isinstance(on, Sequence) or len(on) == 0:
+        elif (
+            not isinstance(on, Sequence)
+            or len(on) == 0
+            or not all(isinstance(col_ref, exprs.ColumnRef) for col_ref in on)
+        ):
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_ARGUMENT, '`on` must be a sequence of column references or a boolean expression'
+                excs.ErrorCode.INVALID_ARGUMENT,
+                '`on` must be a sequence of column references or a boolean expression, such as `on=other.id` or '
+                f'`on=t.id == other.id`; got: {on!r}',
             )
 
         assert isinstance(on, Sequence)
         for col_ref in on:
-            if not isinstance(col_ref, exprs.ColumnRef):
-                raise excs.RequestError(
-                    excs.ErrorCode.INVALID_ARGUMENT,
-                    '`on` must be a sequence of column references or a boolean expression',
-                )
             if not col_ref.is_bound_by(joined_tbls):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
@@ -598,7 +615,8 @@ class QueryBase(ABC):
             rhs_col_md = other.get_column_md_by_name(col_name)
             if rhs_col_md is None:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.COLUMN_NOT_FOUND, f'`on` column {col_name!r} not found in joined table'
+                    excs.ErrorCode.COLUMN_NOT_FOUND,
+                    f'`on` column {col_name!r} not found in joined table {other.tbl_name()!r}. {_JOIN_ON_HINT}',
                 )
             rhs_col_ref = exprs.ColumnRef(rhs_col_md)
 
@@ -621,7 +639,7 @@ class QueryBase(ABC):
                     tbl_names = [tbl.tbl_name() for tbl in self._from_clause.tbls]
                     raise excs.NotFoundError(
                         excs.ErrorCode.COLUMN_NOT_FOUND,
-                        f'`on`: column {col_name!r} not found in any of: {" ".join(tbl_names)}',
+                        f'`on`: column {col_name!r} not found in any of: {" ".join(tbl_names)}. {_JOIN_ON_HINT}',
                     )
             pred = exprs.Comparison(exprs.ComparisonOperator.EQ, lhs_col_ref, rhs_col_ref)
             predicates.append(pred)
@@ -634,15 +652,15 @@ class QueryBase(ABC):
 
     def join(
         self,
-        other: catalog.Table,
+        other: catalog.Table | TableModelMeta,
         on: exprs.Expr | Sequence[exprs.ColumnRef] | None = None,
         how: JoinType.LiteralType = 'inner',
     ) -> Self:
         """
-        Join this Query with a table.
+        Join this Query with a table, or with a model that is bound to one.
 
         Args:
-            other: the table to join with
+            other: the table to join with, or a model that is bound to one
             on: the join condition, which can be either a) references to one or more columns or b) a boolean
                 expression.
 
@@ -685,6 +703,8 @@ class QueryBase(ABC):
             >>> query = t.join(d, on=(t.d1 == d.pk1) & (t.d2 == d.pk2), how='left')
         """
         assert len(self._from_clause.tbls) > 0
+        if isinstance(other, TableModelMeta):
+            other = other.table
         # a join mixing catalogs (e.g. local + hosted) is rejected by FromClause's same-catalog check below
         if self._from_clause.tbls[0].is_data_versioned() != other._is_data_versioned():
             raise excs.RequestError(
@@ -771,7 +791,11 @@ class QueryBase(ABC):
             >>> query = book.group_by(t.genre).select(t.genre, total=sum(t.price)).show()
         """
         if self.group_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.INVALID_STATE, 'group_by() already specified')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_STATE,
+                'group_by() already specified: a query takes one group_by(); pass all grouping expressions to it, as '
+                'in `group_by(t.a, t.b)`.',
+            )
         if self.sample_clause is not None:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'group_by() cannot be used with sample()')
 
@@ -848,6 +872,12 @@ class QueryBase(ABC):
     def order_by(self, *expr_list: exprs.Expr, asc: bool = True) -> Self:
         """Add an order-by clause to this Query.
 
+        A current limitation is that each expression must have a SQL translation, which means that ordering by calls
+        to user-defined `@pxt.udf` functions or JSON paths (or by unstored computed columns that include those) is
+        currently not supported.
+        As a workaround, consider adding the ordering expression as a stored computed column of a scalar type and
+        ordering by that column instead.
+
         Args:
             expr_list: expressions to order by
             asc: whether to order in ascending order (True) or descending order (False).
@@ -879,7 +909,11 @@ class QueryBase(ABC):
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'order_by() cannot be used with sample()')
         for e in expr_list:
             if not isinstance(e, exprs.Expr):
-                raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression in order_by(): {e}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'Invalid expression in order_by(): {e!r}. order_by() takes expressions, as in '
+                    '`order_by(t.created_at, asc=False)`, not column name strings.',
+                )
             e.check_method_refs()
         order_by_clause = self.order_by_clause if self.order_by_clause is not None else []
         order_by_clause.extend((e.copy(), asc) for e in expr_list)

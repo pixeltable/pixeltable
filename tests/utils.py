@@ -101,12 +101,20 @@ class DatabaseRoot:
 
 
 @contextmanager
-def pxt_raises(code: pxt.ErrorCode, *, match: str | None = None) -> Iterator[pytest.ExceptionInfo[pxt.Error]]:
-    """Use this in place of pytest.raises() if the expected exception is a pxt.Error."""
+def pxt_raises(
+    code: pxt.ErrorCode, *, match: str | None = None, guide: excs.GuideTopic | None = None
+) -> Iterator[pytest.ExceptionInfo[pxt.Error]]:
+    """Use this in place of pytest.raises() if the expected exception is a pxt.Error.
+
+    guide: the error's own guide, whose 'See: pxt guide GUIDE' line follows the message
+    """
     cls = excs._error_class(code)
     with pytest.raises(cls, match=match) as info:
         yield info
     assert info.value.error_code is code, f'expected {code.name!r}, got {info.value.error_code.name!r}'
+    if guide is not None:
+        assert info.value.guide == guide, f'expected guide {guide!r}, got {info.value.guide!r}'
+        assert str(info.value).startswith(f'{info.value.message}\nSee: pxt guide {guide}'), str(info.value)
 
 
 def runs_linux_with_gpu() -> bool:

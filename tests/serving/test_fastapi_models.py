@@ -188,6 +188,15 @@ class TestFastAPIModels:
             router.add_insert_route(BigNotes, path='/e')
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot delete from view'):
             router.add_delete_route(BigNotes, path='/e')
+        # a snapshot takes no insert, delete or compute route
+        snap_base = pxt.create_table(p('snap_base'), {'id': pxt.Int}, primary_key='id')
+        snap = pxt.create_snapshot(p('snap'), snap_base)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot insert into snapshot .* rows do not change'):
+            router.add_insert_route(snap, path='/e')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot delete from snapshot .* rows do not change'):
+            router.add_delete_route(snap, path='/e')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"cannot compute snapshot '\w+'\.$"):
+            router.add_compute_route(snap, path='/e')
 
         # serving a route whose router was never bound names the route and its model
         @pxt.query
@@ -305,6 +314,7 @@ class TestFastAPIModels:
             match_columns=[Asks.question],  # type: ignore[arg-type]
         )
         router.add_query_route(path='/asked', query=asked)
+        router.add_query_route(path='/doc', query=pxt.retrieval_udf(Docs, limit=1))
         client = make_test_client(router)
 
         TableModel.create_all(p(''))
@@ -314,6 +324,7 @@ class TestFastAPIModels:
         assert client.post('/ins', json={'question': 'alpha'}).json() == {'hits': ['alpha']}
         assert client.post('/comp', json={'question': 'beta'}).json() == {'hits': ['beta']}
         assert client.post('/asked', json={'question': 'alpha'}).json() == [['alpha']]
+        assert client.post('/doc', json={'body': 'beta'}).json() == {'body': 'beta'}
         assert client.post('/del', json={'question': 'alpha'}).json() == {'num_rows': 1}
 
     def test_bind(self, db_root: DatabaseRoot) -> None:

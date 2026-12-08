@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import ctypes
 import faulthandler
@@ -5,6 +6,7 @@ import functools
 import gc
 import hashlib
 import http.server
+import inspect
 import json
 import logging
 import os
@@ -15,8 +17,10 @@ import signal
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import uuid
+from types import FrameType
 from typing import Any, Callable, Generator, Iterator, get_args
 
 import psutil
@@ -77,25 +81,41 @@ def pytest_addoption(parser: argparsing.Parser) -> None:
 def pytest_configure(config: PytestConfig) -> None:
     global DO_RERUN  # noqa: PLW0603
     DO_RERUN = not config.getoption('--no-rerun')
+    # Windows has no signal.SIGUSR1, so without this check pytest_configure() raises AttributeError there.
     if hasattr(signal, 'SIGUSR1'):
         # CI sends SIGUSR1 to the pytest controller and its xdist workers shortly before the test step's timeout, for a
         # stack dump of a hang outside any test, where faulthandler_timeout has no effect. The dump goes to a dup of
         # stderr, as with pytest's faulthandler plugin, since output capture redirects fd 2 during a test.
-        faulthandler.register(signal.SIGUSR1, file=os.dup(2), all_threads=True)
+        fd = os.dup(2)
+        signal.signal(signal.SIGUSR1, lambda signum, frame: _dump_asyncio_tasks(fd))
+        faulthandler.register(signal.SIGUSR1, file=fd, all_threads=True, chain=True)
 
 
 # Fixtures that download a Hugging Face model. Any test requesting one of these is implicitly a
-# Hugging Face test and is marked 'skip_merge_queue', in the 'large_model' xdist group.
+# Hugging Face test, in the 'large_model' xdist group.
 _HF_FIXTURES = frozenset({'clip_embed', 'e5_embed', 'all_mpnet_embed'})
+
+
+def _xdist_group_names(item: pytest.Item) -> set[str]:
+    return {str(m.args[0] if m.args else m.kwargs.get('name', 'default')) for m in item.iter_markers('xdist_group')}
+
+
+def _xdist_group(item: pytest.Item) -> str | None:
+    """The group --dist loadgroup schedules the item in: its xdist_group names, sorted and joined, as xdist does."""
+    names = _xdist_group_names(item)
+    return '_'.join(sorted(names)) if names else None
+
+
+# the workers that ran each xdist group's tests, as the xdist controller sees them
+_GROUP_WORKERS: dict[str, set[str]] = {}
 
 
 # tryfirst: xdist's worker reads the xdist_group marks in its own pytest_collection_modifyitems, which is registered
 # after this conftest and so otherwise runs first
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: PytestConfig, items: list[pytest.Item]) -> None:
     for item in items:
         if _HF_FIXTURES.intersection(getattr(item, 'fixturenames', ())):
-            item.add_marker(pytest.mark.skip_merge_queue)
             item.add_marker(pytest.mark.xdist_group('large_model'))
 
     for item in items:
@@ -104,17 +124,60 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             for marker_name in marker_names:
                 item.add_marker(marker_name if reason is None else getattr(pytest.mark, marker_name)(reason=reason))
 
+    # an xdist worker gets dist='no', with loadgroup set to whether the controller runs --dist loadgroup
+    if getattr(config.option, 'loadgroup', False):
+        # each report carries its item's group to the controller, which checks that the group stayed on one worker
+        for item in items:
+            group = _xdist_group(item)
+            if group is not None:
+                item.user_properties.append(('xdist_group', group))
+
     offenders: list[str] = []
     for item in items:
         if 'uses_db' in getattr(item, 'fixturenames', ()):
             marker = item.get_closest_marker('db_roots')
             if marker is None or marker.args != ('local',):
                 offenders.append(item.nodeid)
-    if offenders:
+    if len(offenders) > 0:
         raise pytest.UsageError(
             "tests using the 'uses_db' fixture must be marked @pytest.mark.db_roots('local', reason='...'):\n  "
             + '\n  '.join(offenders)
         )
+
+    offenders = [
+        item.nodeid
+        for item in items
+        if 'large_model' in _xdist_group_names(item) and item.get_closest_marker('resource_intensive') is None
+    ]
+    if len(offenders) > 0:
+        raise pytest.UsageError(
+            "tests in the 'large_model' xdist group must be marked @pytest.mark.resource_intensive, so that they run "
+            'only on the large runner:\n  ' + '\n  '.join(offenders)
+        )
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # the xdist controller sets report.node to the worker that sent the report
+    node = getattr(report, 'node', None)
+    if node is None:
+        return
+    for name, value in report.user_properties:
+        if name == 'xdist_group':
+            _GROUP_WORKERS.setdefault(str(value), set()).add(node.gateway.id)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    split = {group: sorted(workers) for group, workers in _GROUP_WORKERS.items() if len(workers) > 1}
+    if len(split) == 0:
+        return
+    # pytest-xdist 3.8.0 marks a group through Node._nodeid, gone in pytest 9.2
+    lines = [f'  {group}: {", ".join(workers)}' for group, workers in sorted(split.items())]
+    reporter = session.config.pluginmanager.get_plugin('terminalreporter')
+    if reporter is not None:
+        reporter.write_sep('=', 'xdist groups split across workers', red=True)
+        reporter.write_line('--dist loadgroup ran these groups on more than one worker:\n' + '\n'.join(lines))
+    if session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 @contextlib.contextmanager
@@ -182,16 +245,18 @@ def _clear_model_caches() -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object]:
-    """At faulthandler_timeout, after pytest's stack dump, a dump of this process's child processes.
+    """At faulthandler_timeout, after pytest's stack dump, a dump of this process's child processes and pending asyncio
+    tasks.
 
     A main thread blocked on a subprocess looks the same in the stack dump whether the child is spinning, blocked, or
-    gone while another process holds its pipes. The SIGUSR1 dump in CI also skips Windows.
+    gone while another process holds its pipes. A main thread in an event loop shows only select() in the stack dump.
+    The SIGUSR1 dump in CI also skips Windows.
     """
     timer: threading.Timer | None = None
     timeout = float(item.config.getini('faulthandler_timeout') or 0)
     if timeout > 0:
         fd = item.config.stash[fault_handler_stderr_fd_key]
-        timer = threading.Timer(timeout, _dump_child_processes, args=(item, fd))
+        timer = threading.Timer(timeout, _dump_on_timeout, args=(item, fd))
         timer.daemon = True
         timer.start()
     try:
@@ -199,6 +264,65 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     finally:
         if timer is not None:
             timer.cancel()
+
+
+def _dump_on_timeout(item: pytest.Item, fd: int) -> None:
+    try:
+        _dump_child_processes(item, fd)
+    finally:
+        _dump_asyncio_tasks(fd)
+
+
+_MAX_DUMPED_TASKS = 50
+
+
+def _dump_asyncio_tasks(fd: int) -> None:
+    """Write the await chain of each pending task of each running event loop in this process to fd.
+
+    Task.print_stack() shows only a suspended task's outermost coroutine; the await chain shows where the task waits,
+    eg in an HTTP client's connect or read. A link without a frame, such as the async_generator_asend object of
+    ExecNode.__iter__()'s step, exposes the generator it wraps only to gc.get_referents(). Safe to call from any thread:
+    it only reads the tasks' state. The scan checks each object's type rather than isinstance(), which raises
+    ReferenceError for a dead weakref.proxy.
+    """
+    lines = [f'Pending asyncio tasks of pid {os.getpid()}:']
+    try:
+        loops = [o for o in gc.get_objects() if issubclass(type(o), asyncio.AbstractEventLoop) and o.is_running()]
+        tasks = [task for loop in loops for task in asyncio.all_tasks(loop)]
+        for task in tasks[:_MAX_DUMPED_TASKS]:
+            lines.append(f'  {task!r}')
+            frames: list[tuple[FrameType, int]] = []
+            awaitable: Any = task.get_coro()
+            visited: set[int] = set()
+            while awaitable is not None and id(awaitable) not in visited:
+                visited.add(id(awaitable))
+                frame = getattr(awaitable, 'cr_frame', None) or getattr(awaitable, 'ag_frame', None)
+                frame = frame or getattr(awaitable, 'gi_frame', None)
+                if frame is None:
+                    wrapped = [
+                        r for r in gc.get_referents(awaitable) if inspect.isasyncgen(r) or inspect.iscoroutine(r)
+                    ]
+                    if len(wrapped) != 1:
+                        break
+                    awaitable = wrapped[0]
+                    continue
+                frames.append((frame, frame.f_lineno))
+                next_awaitable = getattr(awaitable, 'cr_await', None) or getattr(awaitable, 'ag_await', None)
+                awaitable = next_awaitable or getattr(awaitable, 'gi_yieldfrom', None)
+            lines.extend(
+                '    ' + line for s in traceback.StackSummary.extract(frames).format() for line in s.splitlines()
+            )
+            waiter = getattr(task, '_fut_waiter', None)
+            if waiter is not None or awaitable is not None:
+                lines.append(f'    awaiting {waiter if waiter is not None else awaitable!r}')
+        if len(tasks) > _MAX_DUMPED_TASKS:
+            lines.append(f'  ... and {len(tasks) - _MAX_DUMPED_TASKS} more')
+        if len(tasks) == 0:
+            lines.append('  none')
+    except Exception as e:
+        lines.append(f'  {e!r}')
+    with contextlib.suppress(OSError):
+        os.write(fd, ('\n'.join(lines) + '\n').encode(errors='backslashreplace'))
 
 
 def _dump_child_processes(item: pytest.Item, fd: int) -> None:
@@ -909,13 +1033,13 @@ def local_embed() -> pxt.Function:
 
 # Parametrized embedding selectors for tests that assert real-model semantics:
 # - the 'local_embed' param runs the full test body against the download-free embedding
-# - the real-model param is marked 'skip_merge_queue', in the 'large_model' xdist group
+# - the real-model param is marked 'resource_intensive', in the 'large_model' xdist group
 # Each fixture returns (embedding, is_dummy_model); skip model-dependent assertions when is_dummy_model.
 @pytest.fixture(
     params=[
         pytest.param(False, id='local_embed'),
         pytest.param(
-            True, id='clip_embed', marks=[pytest.mark.skip_merge_queue, pytest.mark.xdist_group('large_model')]
+            True, id='clip_embed', marks=[pytest.mark.resource_intensive, pytest.mark.xdist_group('large_model')]
         ),
     ]
 )
@@ -929,7 +1053,7 @@ def clip_or_local(request: pytest.FixtureRequest) -> tuple[pxt.Function, bool]:
     params=[
         pytest.param(False, id='local_embed'),
         pytest.param(
-            True, id='mpnet_embed', marks=[pytest.mark.skip_merge_queue, pytest.mark.xdist_group('large_model')]
+            True, id='mpnet_embed', marks=[pytest.mark.resource_intensive, pytest.mark.xdist_group('large_model')]
         ),
     ]
 )

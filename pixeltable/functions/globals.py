@@ -299,7 +299,10 @@ def _(values: exprs.Expr) -> ts.ColumnType:
     if supertype is None:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_TYPE,
-            f'coalesce(): the argument types have no common supertype: {", ".join(str(t) for t in types)}',
+            f'coalesce(): the argument types have no common supertype: {", ".join(str(t) for t in types)}. '
+            'Pass arguments of one type, such as a `datetime` default for a Timestamp column, or convert an argument '
+            'first, as in `t.created_at.isoformat()` or `pxtf.uuid.to_string(t.id)`.',
+            guide='expressions',
         )
     return supertype.copy(nullable=all(t.nullable for t in types))
 
@@ -330,6 +333,22 @@ def _validate_mapper_fn_expr(mapper_name: str, fn_expr: exprs.Expr) -> None:
                 excs.ErrorCode.INVALID_EXPRESSION,
                 f'{mapper_name}(): aggregate function applied to the lambda parameter: {e!s}',
             )
+
+
+def _element_fn_error(what: str, param_name: str, e: Exception) -> excs.RequestError:
+    cause = str(e)
+    guide: excs.GuideTopic = 'json'
+    if isinstance(e, excs.Error):
+        cause = e.message
+        if e.guide is not None:
+            guide = e.guide
+    return excs.RequestError(
+        excs.ErrorCode.UNSUPPORTED_OPERATION,
+        f'Failed to evaluate {what}: {cause}\n`{param_name}` receives a Pixeltable expression for one list element: '
+        'apply Pixeltable operators and methods to it, such as `&`, `|`, `~` and `x.len()`, not Python `and`, `or`, '
+        '`not` or `len(x)`.',
+        guide=guide,
+    )
 
 
 def map(expr: exprs.Expr, fn: Callable[[exprs.Expr], Any]) -> exprs.Expr:
@@ -371,11 +390,7 @@ def map(expr: exprs.Expr, fn: Callable[[exprs.Expr], Any]) -> exprs.Expr:
     try:
         target_expr = exprs.Expr.from_object(fn(_relative_path_root(expr)))
     except Exception as e:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'Failed to evaluate map function. '
-            '(The `fn` argument to `map()` must produce a valid Pixeltable expression.)',
-        ) from e
+        raise _element_fn_error('map function', 'fn', e) from e
     _validate_mapper_fn_expr('map', target_expr)
     return exprs.JsonMapper(expr, target_expr, exprs.JsonMapper.Operator.MAP)
 
@@ -420,11 +435,7 @@ def filter(expr: exprs.Expr, predicate: Callable[[exprs.Expr], Any]) -> exprs.Ex
     try:
         filter_expr = exprs.Expr.from_object(predicate(_relative_path_root(expr)))
     except Exception as e:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'Failed to evaluate filter predicate. '
-            '(The `predicate` argument to `filter()` must produce a valid Pixeltable expression.)',
-        ) from e
+        raise _element_fn_error('filter predicate', 'predicate', e) from e
     _validate_mapper_fn_expr('filter', filter_expr)
     return exprs.JsonMapper(expr, filter_expr, exprs.JsonMapper.Operator.FILTER)
 
@@ -478,10 +489,7 @@ def sort(expr: exprs.Expr, key: Callable[[exprs.Expr], Any] | None = None, *, as
     try:
         key_expr = exprs.Expr.from_object(key(_relative_path_root(expr)))
     except Exception as e:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'Failed to evaluate sort key. (The `key` argument to `sort()` must produce a valid Pixeltable expression.)',
-        ) from e
+        raise _element_fn_error('sort key', 'key', e) from e
     _validate_mapper_fn_expr('sort', key_expr)
     return exprs.JsonMapper(expr, key_expr, exprs.JsonMapper.Operator.SORT, asc=asc)
 

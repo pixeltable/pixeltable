@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import queue
 import shutil
 from concurrent import futures
@@ -19,7 +20,7 @@ _END = object()
 
 def export_lancedb(
     table_or_query: pxt.Table | pxt.Query,
-    db_uri: Path,
+    db_uri: str | os.PathLike,
     table_name: str,
     batch_size_bytes: int = 128 * 2**20,
     if_exists: Literal['error', 'overwrite', 'append'] = 'error',
@@ -36,7 +37,7 @@ def export_lancedb(
 
     Args:
         table_or_query : Table or Query to export.
-        db_uri: Local Path to the LanceDB database.
+        db_uri: Local path to the LanceDB database.
         table_name : Name of the table in the LanceDB database.
         batch_size_bytes : Maximum size in bytes for each batch.
         if_exists: Determines the behavior if the table already exists. Must be one of the following:
@@ -62,6 +63,7 @@ def export_lancedb(
     else:
         query = table_or_query
 
+    db_uri = Path(db_uri)
     db_exists = False
     if db_uri.exists():
         if not db_uri.is_dir():
@@ -102,16 +104,25 @@ def _write_batches(query: pxt.Query, batch_size_bytes: int, write: Callable[[Ite
 
     lancedb advances the iterator on its own threads, so the query runs on the calling thread instead.
     """
-    from pixeltable.utils.arrow import to_record_batches
+    import pyarrow as pa
+
+    from pixeltable.utils.arrow import to_arrow_schema, to_record_batches
 
     # maxsize=2: overlap computing the next batch with lancedb's processing of the current one
     batches: queue.Queue = queue.Queue(maxsize=2)
 
     def queued_batches() -> Iterator[pa.RecordBatch]:
+        empty = True
         while (batch := batches.get()) is not _END:
             if batch is None:
                 raise RuntimeError('export_lancedb() stopped')
+            empty = False
             yield batch
+        if empty:
+            # no rows: still hand lancedb the query's schema. JSON columns have no values to infer a type from,
+            # so they use the null type
+            json_types = {name: pa.null() for name, col_type in query.schema.items() if col_type.is_json_type()}
+            yield pa.RecordBatch.from_pylist([], schema=to_arrow_schema(query.schema, json_types))
 
     def drain(_: futures.Future) -> None:
         # write() no longer reads the queue; unblock put()

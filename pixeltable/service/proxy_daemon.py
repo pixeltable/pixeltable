@@ -218,11 +218,15 @@ def reinitialize(db: str) -> None:
 
 
 def delete(db: str) -> None:
-    """Stop the daemon, drop its database, and remove its home directory."""
-    stop(db)
-    _drop_database(db)
+    """Stop the daemon, drop its database, and remove its home directory.
+
+    Does nothing if the home directory doesn't exist: a database of that name in the shared postmaster belongs to
+    something else.
+    """
     home = proxy_home(db)
     if home.exists():
+        stop(db)
+        _drop_database(db)
         shutil.rmtree(home)
 
 

@@ -58,7 +58,7 @@ dependencies = [
     "beautifulsoup4>=4.10",
     "lxml>=5.1",
     "requests>=2.31.0",
-    "httpx>=0.27",
+    "httpx[http2]>=0.27",  # http2: the calls to Modal Servers
     "httpcore>=1.0.3",
     "pyyaml>=6.0.1",
     "jinja2>=3.1.5",
@@ -81,7 +81,10 @@ dependencies = [
 [project.optional-dependencies]
 # `pxt service` hosts a user-defined FastAPI app and shells out to uvicorn; the daemon
 # behind `pxt ls`/`pxt describe`/etc. is stdlib-only and does not need this extra.
-serve = ["fastapi[standard]>=0.120.0,!=0.137.0,!=0.137.1"]
+serve = [
+    "fastapi[standard]>=0.120.0,!=0.137.0,!=0.137.1",
+    "hypercorn>=0.17",  # the HTTP server of the Modal containers that run UDF calls
+]
 # OpenTelemetry instrumentation. Core pixeltable carries no OTEL dependency; the instrumentation is a
 # separate distribution, opt-in via opentelemetry.instrumentation.pixeltable. The SDK and exporters live
 # here rather than in that package so it stays api-only, per contrib convention.
@@ -227,7 +230,9 @@ dev = [
     "scipy>=1.17",
 ]
 test = [
-    "pytest>=9.0.3",
+    # pytest 9.2 derives nodeid from Node._id, so pytest-xdist 3.8's item._nodeid suffix is lost and
+    # --dist loadgroup ignores xdist_group; lift when pytest-xdist supports pytest 9.2
+    "pytest>=9.0.3,<9.2",
     "pytest-xdist[psutil]>=3.8",
     "pytest-rerunfailures>=15.1",
     "pytest-benchmark>=5.3.1",

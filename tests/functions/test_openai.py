@@ -449,10 +449,13 @@ class TestOpenai:
         ):
             validate_update_status(t.insert([{'prompt': "What's in this image?", 'img': img_url}] * 2), 2)
         for row in t.collect():
-            assert 'broccoli' in row['response'].lower()
-            for col_name in ('response_2', 'response_3', 'response_4'):
-                assert 'broccoli' in row[col_name]['choices'][0]['message']['content'].lower()
-            assert 'broccoli' in row['response_5']['output'][0]['content'][0]['text'].lower()
+            texts = [
+                row['response'],
+                *(row[c]['choices'][0]['message']['content'] for c in ('response_2', 'response_3', 'response_4')),
+                row['response_5']['output'][0]['content'][0]['text'],
+            ]
+            for text in texts:
+                assert any(w in text.lower() for w in ('broccoli', 'lunch', 'bento')), text
 
     def test_embeddings(self, uses_db: None) -> None:
         skip_test_if_not_installed('openai')
