@@ -6,7 +6,7 @@ import subprocess
 import uuid
 import warnings
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 import pixeltable_pgserver
@@ -39,6 +39,17 @@ from .utils import (
 )
 
 _logger = logging.getLogger('pixeltable_test')
+
+
+@pytest.fixture
+def fresh_db_after(init_env: None) -> Iterator[None]:
+    """Leave the worker an empty database and a connected Env after the test.
+
+    A dump whose upgrade fails in Env._init_env() leaves the process without a connected Env and the worker's
+    database partly migrated; every later test on the worker would then fail in its setup.
+    """
+    yield
+    Env._init_env(reinit_db=True)
 
 
 class TestMigration:
@@ -93,6 +104,7 @@ class TestMigration:
         _normalize(md)
         assert md['fn'] == already
 
+    @pytest.mark.usefixtures('fresh_db_after')
     @rerun(reruns=3, reruns_delay=8)  # Deal with occasional concurrency issues
     @pytest.mark.skipif(platform.system() == 'Windows', reason='Does not run on Windows')
     @pytest.mark.skipif('t4' in os.environ.get('PXTTEST_CI_OS', ''), reason='Too slow on t4 CI instances')

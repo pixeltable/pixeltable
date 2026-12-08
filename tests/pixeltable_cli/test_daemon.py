@@ -65,6 +65,15 @@ def _pxt(port: int, cwd: pathlib.Path, env_overrides: dict[str, str], *args: str
     )
 
 
+def _pxt_ok(
+    port: int, cwd: pathlib.Path, env_overrides: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run pxt with args against the daemon on port, and assert that it succeeded."""
+    r = _pxt(port, cwd, env_overrides, *args)
+    assert r.returncode == 0, f'pxt {" ".join(args)} exited with {r.returncode}: {r.stderr}'
+    return r
+
+
 def _replacement_pid(port: int, cwd: pathlib.Path, env_overrides: dict[str, str], daemon: psutil.Process) -> int:
     """Run `pxt health`, check that a new daemon replaced `daemon`, and return the new daemon's pid.
 
@@ -115,7 +124,7 @@ def _busy_daemon(port: int, project: pathlib.Path, env_overrides: dict[str, str]
 
 def _create_catalog_dir(port: int, project: pathlib.Path, name: str) -> None:
     """Create the catalog directory name with the example application's table in it."""
-    assert _pxt(port, project, {}, 'service', 'example', '--out', 'app.py').returncode == 0
+    _pxt_ok(port, project, {}, 'service', 'example', '--out', 'app.py')
     r = _pxt(port, project, {}, 'schema', 'update', 'app.py', name)
     assert r.returncode == 0, r.stderr
 
@@ -232,11 +241,11 @@ class TestDaemon:
         project = tmp_path / 'project'
         _create_pxt_project(project)
         config_file = project / 'pixeltable.toml'
-        assert _pxt(daemon_port, project, {}, 'service', 'example', '--out', 'docs_app.py').returncode == 0
+        _pxt_ok(daemon_port, project, {}, 'service', 'example', '--out', 'docs_app.py')
         # the daemon checks its config for this command
         check = ('schema', 'check', 'docs_app.py', '--json')
         pid = _pxt_health(daemon_port, cwd=project)['pid']
-        assert _pxt(daemon_port, project, {}, *check).returncode == 0
+        _pxt_ok(daemon_port, project, {}, *check)
         assert _pxt_health(daemon_port, cwd=project)['pid'] == pid
 
         config_file.write_text("[pixeltable]\ntime_zone = 'America/Anchorage'\n", encoding='utf-8')
@@ -249,7 +258,7 @@ class TestDaemon:
         assert 'America/Anchorage' in r.stdout
 
         # an unchanged config keeps the daemon
-        assert _pxt(daemon_port, project, {}, *check).returncode == 0
+        _pxt_ok(daemon_port, project, {}, *check)
         assert _pxt_health(daemon_port, cwd=project)['pid'] == pid
 
         with _busy_daemon(daemon_port, project, {}):
@@ -265,7 +274,7 @@ class TestDaemon:
             assert psutil.pid_exists(pid)
 
         daemon = psutil.Process(pid)
-        assert _pxt(daemon_port, project, {}, *check).returncode == 0
+        _pxt_ok(daemon_port, project, {}, *check)
         pid = _replacement_pid(daemon_port, project, {}, daemon)
 
         # the same for a caller whose environment differs from the daemon's
@@ -281,7 +290,7 @@ class TestDaemon:
         # an edit of pixeltable.udf replaces the daemon too
         config_file.write_text("[pixeltable.udf.'pixeltable.functions.string.format']\n", encoding='utf-8')
         daemon = psutil.Process(pid)
-        assert _pxt(daemon_port, project, {}, *check).returncode == 0
+        _pxt_ok(daemon_port, project, {}, *check)
         _replacement_pid(daemon_port, project, {}, daemon)
 
     def test_service_without_fastapi(self, daemon_port: int, tmp_path: pathlib.Path) -> None:
@@ -295,7 +304,7 @@ class TestDaemon:
         )
         env = {'PYTHONPATH': str(no_fastapi)}
 
-        assert _pxt(daemon_port, project, env, 'service', 'example', '--out', 'app.py').returncode == 0
+        _pxt_ok(daemon_port, project, env, 'service', 'example', '--out', 'app.py')
         r = _pxt(daemon_port, project, env, 'schema', 'update', 'app.py', 'no_fastapi')
         assert r.returncode == 0, r.stderr
 
@@ -321,18 +330,18 @@ class TestDaemon:
         pid = _pxt_health(daemon_port, cwd=project)['pid']
 
         _replacement_pid(daemon_port, project, drift_env, psutil.Process(pid))
-        assert 'restart_wd' in _pxt(daemon_port, project, drift_env, 'pwd').stdout
+        assert 'restart_wd' in _pxt_ok(daemon_port, project, drift_env, 'pwd').stdout
 
-        assert _pxt(daemon_port, project, drift_env, 'daemon', 'restart').returncode == 0
-        assert 'restart_wd' in _pxt(daemon_port, project, drift_env, 'pwd').stdout
+        _pxt_ok(daemon_port, project, drift_env, 'daemon', 'restart')
+        assert 'restart_wd' in _pxt_ok(daemon_port, project, drift_env, 'pwd').stdout
 
-        assert _pxt(daemon_port, project, drift_env, 'daemon', 'stop').returncode == 0
-        assert _pxt(daemon_port, project, drift_env, 'pwd').stdout == '(no working directory)\n'
+        _pxt_ok(daemon_port, project, drift_env, 'daemon', 'stop')
+        assert _pxt_ok(daemon_port, project, drift_env, 'pwd').stdout == '(no working directory)\n'
 
         r = _pxt(daemon_port, project, drift_env, 'cd', 'restart_wd')
         assert r.returncode == 0, r.stderr
-        assert _pxt(daemon_port, other_project, drift_env, 'pwd').stdout == '(no working directory)\n'
-        assert _pxt(daemon_port, project, drift_env, 'pwd').stdout == '(no working directory)\n'
+        assert _pxt_ok(daemon_port, other_project, drift_env, 'pwd').stdout == '(no working directory)\n'
+        assert _pxt_ok(daemon_port, project, drift_env, 'pwd').stdout == '(no working directory)\n'
 
     def test_replace_hung_daemon(self, daemon_port: int, tmp_path: pathlib.Path) -> None:
         project = tmp_path / 'project'
@@ -451,7 +460,7 @@ class TestDaemon:
 
         pathlib.Path(working_dirs_path(daemon_port)).write_text(content, encoding='utf-8')
 
-        assert _pxt(daemon_port, project, {}, 'pwd').stdout == '(no working directory)\n'
+        assert _pxt_ok(daemon_port, project, {}, 'pwd').stdout == '(no working directory)\n'
 
     def test_unwritable_working_dirs_file(self, daemon_port: int, tmp_path: pathlib.Path) -> None:
         """The daemon, pxt cd and pxt daemon stop work when the working directories' file cannot be written."""
@@ -463,11 +472,11 @@ class TestDaemon:
             _create_catalog_dir(daemon_port, project, 'unwritable_wd')
             r = _pxt(daemon_port, project, {}, 'cd', 'unwritable_wd')
             assert r.returncode == 0, r.stderr
-            assert 'unwritable_wd' in _pxt(daemon_port, project, {}, 'pwd').stdout
+            assert 'unwritable_wd' in _pxt_ok(daemon_port, project, {}, 'pwd').stdout
 
             r = _pxt(daemon_port, project, {}, 'cd')
             assert r.returncode == 0, r.stderr
-            assert _pxt(daemon_port, project, {}, 'pwd').stdout == '(no working directory)\n'
+            assert _pxt_ok(daemon_port, project, {}, 'pwd').stdout == '(no working directory)\n'
 
             r = _pxt(daemon_port, project, {}, 'daemon', 'stop')
             assert r.returncode == 0, r.stderr
