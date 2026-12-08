@@ -10,7 +10,7 @@ UDFs).
 import itertools
 import threading
 from functools import lru_cache
-from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar, cast
+from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar
 
 import av
 import numpy as np
@@ -205,7 +205,15 @@ def _(image: Batch[PIL.Image.Image], *, model_id: str) -> Batch[pxt.Array[(None,
 def _clip_projection_dim(model_id: str) -> int:
     from transformers import CLIPConfig
 
-    return cast(int, CLIPConfig.from_pretrained(model_id).projection_dim)
+    config, _ = CLIPConfig.get_config_dict(model_id)
+    projection_dim = config.get('projection_dim', CLIPConfig().projection_dim)
+    if config.get('model_type') != 'clip' or type(projection_dim) is not int or projection_dim <= 0:
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_ARGUMENT,
+            '`clip()` requires `model_id` to point to a CLIP configuration with a positive embedding dimension. '
+            'Pass a CLIP model such as `openai/clip-vit-base-patch32`.',
+        )
+    return projection_dim
 
 
 @clip.conditional_return_type

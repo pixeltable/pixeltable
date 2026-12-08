@@ -133,8 +133,10 @@ These paths select the text of a reply:
   `output_dimension=` for `voyageai.embeddings()`.
 - In `.using()` or in a call, binding `model_id` of `huggingface.sentence_transformer()` loads the model to find
   the embedding's length and downloads the model if needed.
-- Binding `model_id` of `huggingface.clip()` reads the model configuration to find the embedding's length.
-  Pixeltable loads the weights on the first call that computes an embedding.
+- Binding `model_id` of `huggingface.clip()` reads the CLIP configuration to find the embedding's length and
+  downloads the configuration if needed. Pixeltable loads the weights on the first call that computes an embedding.
+- CLIP binding raises `RequestError` when the configuration lacks the `clip` model type or has an invalid projection
+  dimension.
 
 ## Throttling and retries
 
