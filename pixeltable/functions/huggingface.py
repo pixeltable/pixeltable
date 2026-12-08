@@ -9,7 +9,6 @@ UDFs).
 
 import itertools
 import threading
-from functools import lru_cache
 from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar
 
 import av
@@ -202,24 +201,13 @@ def _(image: Batch[PIL.Image.Image], *, model_id: str) -> Batch[pxt.Array[(None,
     return [embeddings[i] for i in range(embeddings.shape[0])]
 
 
-@lru_cache
-def _clip_projection_dim(model_id: str) -> int:
-    from transformers import CLIPConfig
-
-    config, _ = CLIPConfig.get_config_dict(model_id)
-    projection_dim = config.get('projection_dim', CLIPConfig().projection_dim)
-    if config.get('model_type') != 'clip' or type(projection_dim) is not int or projection_dim <= 0:
-        raise excs.RequestError(
-            excs.ErrorCode.INVALID_ARGUMENT,
-            '`clip()` requires `model_id` to point to a CLIP configuration with a positive embedding dimension. '
-            'Pass a CLIP model such as `openai/clip-vit-base-patch32`.',
-        )
-    return projection_dim
-
-
 @clip.conditional_return_type
 def _(model_id: str) -> ts.ArrayType:
-    return ts.ArrayType((_clip_projection_dim(model_id),), dtype=ts.FloatType(), nullable=False)
+    device = resolve_torch_device('auto', allow_mps=False)
+    from transformers import CLIPModel
+
+    model = _lookup_model(model_id, CLIPModel.from_pretrained, device=device)
+    return ts.ArrayType((model.config.projection_dim,), dtype=ts.FloatType(), nullable=False)
 
 
 class DetrForObjectDetectionResponse(TypedDict):
