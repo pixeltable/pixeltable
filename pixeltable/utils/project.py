@@ -437,6 +437,10 @@ _DISTRIBUTION_NAME = r'[A-Za-z0-9][A-Za-z0-9._-]*'
 # a PEP 508 name, optionally with extras: the text before a direct reference's '@'
 _REQUIREMENT_NAME = re.compile(rf'{_DISTRIBUTION_NAME}(\[[^\]]*\])?$')
 
+# a requirement from an index: a name and optional extras, then whitespace, a version, a marker or the end, so that
+# the path 'openai/client-1.0-py3-none-any.whl' does not read as the package 'openai'
+_INDEX_REQUIREMENT = re.compile(rf'({_DISTRIBUTION_NAME})(?:\s*\[[^\]]*\])?(?=[\s<>=!~;(]|$)')
+
 
 def _direct_reference(requirement: str) -> str | None:
     """The target of a 'name @ target' requirement, or None if requirement names a package from an index.
@@ -506,10 +510,10 @@ def requirement_name(entry: str) -> str | None:
     """
     if entry.startswith('-') or _direct_reference(entry) is not None:
         return None
-    match = re.match(_DISTRIBUTION_NAME, entry)
+    match = _INDEX_REQUIREMENT.match(entry)
     if match is None:
         return None
-    return _normalized_name(match.group(0))
+    return _normalized_name(match.group(1))
 
 
 def _normalized_name(name: str) -> str:

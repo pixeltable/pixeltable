@@ -661,7 +661,8 @@ class TestDefaultImage:
         """What the project declares is checked by name against what the image installs."""
         (project / 'requirements.txt').write_text(
             '# providers\nOpenAI>=2  # any version\nsentence_transformers\npixeltable[serve]==0.7.15\n'
-            'torch\n--extra-index-url https://example.com/simple\nlocal-lib @ file:///tmp/local-lib\n',
+            'torch\n--extra-index-url https://example.com/simple\nlocal-lib @ file:///tmp/local-lib\n'
+            'openai/private_client-1.0-py3-none-any.whl\n',
             encoding='utf-8',
         )
         (project / 'pyproject.toml').write_text(
@@ -682,6 +683,8 @@ class TestDefaultImage:
             'torch (requirements.txt)',
             "'--extra-index-url https://example.com/simple' in requirements.txt",
             "'local-lib @ file:///tmp/local-lib' in requirements.txt",
+            # a path, not the package openai
+            "'openai/private_client-1.0-py3-none-any.whl' in requirements.txt",
             'spacy (pyproject.toml)',
             'setting openai.base_url',
             "system dependency 'poppler'",
@@ -749,6 +752,14 @@ class TestDefaultImage:
         assert op.severity == 'blocked'
         assert 'torch (requirements.txt)' in op.description
         assert (op.details.command, op.details.missing) == (f'pxt db update {_DB_URI}', 'torch (requirements.txt)')
+
+        # the database already has the udf sources: a column can still call a built-in udf that needs the package
+        deployed = DbRelease(
+            fingerprint=schema_module.project_fingerprint(project, None), image='default', default_image=self._IMAGE
+        )
+        monkeypatch.setattr(schema_module, 'db_release', lambda db_path: deployed)
+        [op] = schema_module._project_ops(CliPath(_DB_URI), [])
+        assert (op.severity, op.details.missing) == ('blocked', 'torch (requirements.txt)')
 
     @pytest.mark.db_roots('local', reason='the hosted catalog is faked by the local one')
     def test_schema_update(self, uses_db: None, project_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

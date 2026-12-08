@@ -159,10 +159,17 @@ def _project_ops(catalog_dir: PxtPath, bases: list[TableModelMeta]) -> list[Sche
     if release.fingerprint is None and not on_default:
         # the database runs the base image of a control plane that does not report the image
         return []
-    deployed = release.fingerprint.files if release.fingerprint is not None else {}
     project_root = Config.get().project_root
     assert project_root is not None
     config = Config.get().get_database_config(db_path)
+    command = f'pxt db update {db_path.uri_str}'
+    if on_default and release.default_image is not None:
+        # a declared package that the image lacks breaks the columns that need it even when no udf source changed,
+        # such as a column that calls the built-in whisperx.transcribe()
+        mismatches = default_image_mismatches(project_root, config, release.default_image)
+        if len(mismatches) > 0:
+            return [SchemaChangeOp.needs_project_image(mismatches, command)]
+    deployed = release.fingerprint.files if release.fingerprint is not None else {}
     local = project_fingerprint(project_root, config)
     stale: list[str] = []
     for path in sorted(udf_source_files(bases)):
@@ -172,15 +179,10 @@ def _project_ops(catalog_dir: PxtPath, bases: list[TableModelMeta]) -> list[Sche
         stale.append(f'{path} changed' if path in deployed else f'{path} added')
     if len(stale) == 0:
         return []
-    command = f'pxt db update {db_path.uri_str}'
     if not on_default:
         return [SchemaChangeOp.needs_db_update(stale, command)]
-    if release.default_image is None:
-        return [SchemaChangeOp.upload_project(stale, None)]
-    mismatches = default_image_mismatches(project_root, config, release.default_image)
-    if len(mismatches) > 0:
-        return [SchemaChangeOp.needs_project_image(mismatches, command)]
-    return [SchemaChangeOp.upload_project(stale, release.default_image.versions)]
+    image_versions = None if release.default_image is None else release.default_image.versions
+    return [SchemaChangeOp.upload_project(stale, image_versions)]
 
 
 def _schema_plan(diffs: list[TableDiff], app_file: str, catalog_dir: PxtPath, ops: list[SchemaChangeOp]) -> SchemaPlan:
