@@ -22,8 +22,9 @@ type Film = pxt.Row<Films>; // { title: string; budget: number | null; ...; prof
 The `pxt` CLI applies a TypeScript schema file the same way it applies a Python one:
 
 ```bash
-pxt schema diff app.tsx pxt://org:db
-pxt schema update app.tsx pxt://org:db
+npm install @pixeltable/sdk
+npx pxt schema diff app.tsx pxt://org:db
+npx pxt schema update app.tsx pxt://org:db
 ```
 
 The CLI runs Node.js once to evaluate the file. `src/export.ts` prints each exported model as data: its columns in
@@ -203,11 +204,31 @@ travels as numpy writes it, an `.npy` file; `pxt.ndarray(values, dtype?)` makes 
 `dtype`, `shape`, its elements in a typed array, and `toList()`. Integers travel exactly, as JSON numbers: a row
 holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
-## Requirements
+## Installing
 
-- Node.js 22.18 or later, on `PATH` where `pxt` runs. The package has no dependencies.
-- The schema file imports `@pixeltable/sdk`, so the project needs it installed, for example with a
-  `"@pixeltable/sdk": "file:..."` dependency and `npm install`.
+`npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.18 or later.
+
+`npx pxt` runs the Pixeltable CLI, which stays in Python, and needs no Python, pip or virtual environment from the
+user. Its first run sets up the environment the CLI runs in:
+1. It downloads micromamba and checks it against a SHA-256 shipped in the package. A `micromamba` on `PATH` is used
+   instead, if there is one.
+2. It creates an environment with Python 3.12 and ffmpeg 7.1.1 from conda-forge, the ffmpeg Pixeltable's tests use.
+3. It installs the Pixeltable release of the SDK's own version: `@pixeltable/sdk` 0.7.27 installs `pixeltable==0.7.27`.
+   The SDK and the CLI are released together, from the same tag.
+
+Later runs start at once. The environment is global, the same in every directory and project, in the user's cache:
+`~/Library/Caches/pixeltable/ts-sdk` on macOS, `~/.cache/pixeltable/ts-sdk` on Linux (or under `$XDG_CACHE_HOME`), and
+`%LOCALAPPDATA%\pixeltable\ts-sdk` on Windows. A new SDK version sets up its own environment beside the old one.
+
+`PIXELTABLE_REQUIREMENT` replaces the Pixeltable it installs with any pip requirement, or with `-e <path>` for a
+pixeltable checkout. An unreleased build of the SDK needs it.
+
+`npx pxt` finds the command in a project that depends on `@pixeltable/sdk`. Outside one, npm's `pxt` package is
+Microsoft MakeCode's CLI, so run `npx -p @pixeltable/sdk pxt ...` instead.
+
+Bun and Deno run the SDK as Node does: `bun main.ts`, or `deno run --allow-all main.ts`. Where the
+`@pixeltable/sdk/register` hook lets Node import `.tsx` files, they import them themselves. `pxt schema` still
+evaluates a schema file with Node.js.
 
 ## Development
 
@@ -218,18 +239,36 @@ wrappers into `src/generated/`, which takes Python with this repository's `pixel
 ```bash
 npm run build        # generate the wrappers, then compile src/ to dist/
 npm run typecheck    # type-check src/, test/types.ts and examples/
-npm test             # encoding tests, run from the sources
+npm test             # encoding and installer tests, run from the sources
 npm run generate     # the wrappers alone, which typecheck and test need
 ```
 
 `test/types.ts` is never run: each `@ts-expect-error` in it must catch a schema mistake at compile time.
 `examples/films/` is a project to apply with `pxt schema update app.tsx <target>`; its `file:` dependency on this
 package takes the built `dist/`. `tests/test_typescript_models.py` checks that every built-in function still has a
-wrapper form, so that a change to one cannot break the build unnoticed.
+wrapper form, and that `src/rpc.ts` speaks this Pixeltable's protocol version.
+
+`.github/workflows/typescript-sdk.yml` runs on every pull request, since a change on the Python side can break the
+SDK:
+- it builds, tests and packs the package, and runs `test/smoke/smoke.mjs` from the packed package under Node, Bun and
+  Deno;
+- it applies `test/e2e/app.tsx` to a local proxy and runs `test/e2e/run.ts` against it:
+
+```bash
+cd test/e2e && pxt localproxy start ts-e2e && pxt schema update app.tsx pxt://local:ts-e2e
+node --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
+```
+
+`typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes, and
+`publish-typescript-sdk.yml` publishes the package on each release tag.
 
 ## Not in the prototype
 
 A streaming cursor, which needs a protocol change; similarity searches by audio, video or document, whose Python
 form keeps a local file path; out-of-band uploads of large media; `json.listIterator()`, whose output columns depend
-on its arguments; the named arguments of `string.format()`; and connection reuse. The client speaks /rpc protocol
-version 12 and must match the daemon's exactly.
+on its arguments; and the named arguments of `string.format()`. The client speaks /rpc protocol version 12 and must
+match the daemon's exactly.
+
+A function that loads a model library to compute its type, such as `huggingface.clip.using({ modelId })`, needs that
+library where `pxt schema` replays the schema. The environment `npx pxt` sets up has Pixeltable's own dependencies
+only, so a schema file with such a function cannot be checked or applied from it yet.

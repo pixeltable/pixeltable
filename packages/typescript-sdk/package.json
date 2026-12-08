@@ -1,10 +1,25 @@
 {
   "name": "@pixeltable/sdk",
   "version": "0.0.0-prototype",
-  "private": true,
   "description": "Pixeltable for TypeScript (prototype): class-based table schemas and typed expressions",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pixeltable/pixeltable.git",
+    "directory": "packages/typescript-sdk"
+  },
+  "homepage": "https://github.com/pixeltable/pixeltable/tree/main/packages/typescript-sdk#readme",
+  "keywords": [
+    "pixeltable",
+    "multimodal",
+    "database",
+    "ai",
+    "embeddings"
+  ],
   "type": "module",
+  "bin": {
+    "pxt": "./bin/pxt.js"
+  },
   "engines": {
     "node": ">=22.18"
   },
@@ -34,9 +49,14 @@
     "test": "node --test test/*.test.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "bin"
   ],
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

@@ -1,0 +1,118 @@
+name: typescript-sdk
+
+# The TypeScript SDK in packages/typescript-sdk speaks the daemon's /rpc protocol with Python's own dict forms, so a
+# change on the Python side can break it: a PROTOCOL_VERSION bump, a change to an Expr.as_dict() form or to table
+# metadata, or a function signature that the generated wrappers cannot type. These jobs run on every pull request and
+# in the merge queue, whatever the change touches.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: 0.12.3
+
+jobs:
+  check:
+    name: check (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22.18', '24']
+    defaults:
+      run:
+        working-directory: packages/typescript-sdk
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # the build computes Pixeltable's version from the git history
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # the repo allows only GitHub-owned actions and an allowlist, so uv comes from PyPI rather than setup-uv
+      - name: Install uv
+        run: python -m pip install "uv==$UV_VERSION"
+      - name: Install Pixeltable from the checkout, which the wrapper generator imports
+        working-directory: .
+        run: |
+          uv venv --python 3.12 .venv
+          ./scripts/retry.sh 3 60 uv pip install --python .venv -e .
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate the wrappers, type-check and test
+        run: npm run generate && npm run typecheck && npm test
+      - name: Build and pack
+        run: npm run build && npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install the packed package in a new project
+        run: |
+          mkdir "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          echo '{"name": "smoke", "private": true, "type": "module"}' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-sdk-*.tgz
+          cp "$GITHUB_WORKSPACE/packages/typescript-sdk/test/smoke/smoke.mjs" .
+      - name: Smoke test under Node
+        working-directory: ${{ runner.temp }}/smoke
+        run: node smoke.mjs
+      # Bun and Deno come from their official npm packages, since their setup actions are not on the allowlist
+      - name: Smoke test under Bun and Deno
+        if: matrix.node-version == '24'
+        working-directory: ${{ runner.temp }}/smoke
+        run: |
+          npx --yes bun@1.4.5 smoke.mjs
+          npx --yes deno@2.9.6 run --allow-all smoke.mjs
+
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      PIXELTABLE_HOME: ${{ github.workspace }}/../pxthome
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install uv
+        run: python -m pip install "uv==$UV_VERSION"
+      - name: Install Pixeltable from the checkout
+        run: |
+          uv venv --python 3.12 .venv
+          ./scripts/retry.sh 3 60 uv pip install --python .venv -e .
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build the SDK
+        working-directory: packages/typescript-sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Start a local proxy and create the schema
+        working-directory: packages/typescript-sdk/test/e2e
+        run: |
+          pxt localproxy start ts-e2e
+          pxt schema update app.tsx pxt://local:ts-e2e
+      - name: Read and write the tables from TypeScript
+        working-directory: packages/typescript-sdk/test/e2e
+        run: node --disable-warning=ExperimentalWarning --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
+      - name: Stop the local proxy
+        if: always()
+        working-directory: packages/typescript-sdk/test/e2e
+        run: pxt localproxy stop ts-e2e || true
