@@ -75,9 +75,10 @@ def sentence_transformer(
 @sentence_transformer.conditional_return_type
 def _(model_id: str) -> ts.ArrayType:
     env.Env.get().require_package('sentence_transformers', min_version=[5, 4])
+    device = resolve_torch_device('auto')
     from sentence_transformers import SentenceTransformer
 
-    model = _lookup_model(model_id, SentenceTransformer)
+    model = _lookup_model(model_id, SentenceTransformer, device=device, pass_device_to_create=True)
     return ts.ArrayType((model.get_embedding_dimension(),), dtype=ts.FloatType(), nullable=False)
 
 
