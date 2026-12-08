@@ -169,7 +169,7 @@ pxt service update app.py pxt://org:main
 
 They send the files alone, the database keeps its size, and each upload restarts the database. Both commands stop and ask for `pxt db update`, which builds an image from the project, in these cases:
 
-- `requirements.txt` or `pyproject.toml` declares a package that the default image does not have.
+- `requirements.txt` or the `[project].dependencies` of `pyproject.toml` declares a package that the default image does not have. Packages are compared by name: a version that the project asks for and the image does not have still uploads, and the image's version runs.
 - The project configuration has settings, such as a provider's `base_url` or the `vars` of the database entry. The default image gets no settings.
 - The database entry sets `uv_options`, a `system_dependencies` package that the default image does not have, or another `python_version`.
 

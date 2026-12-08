@@ -523,6 +523,10 @@ def _update_output(plan: SchemaPlan, *, as_json: bool, error: dict[str, Any] | N
         print('catalog is up to date')
         return
     for op in plan.ops:
+        if op.status == 'applied':
+            # the upload is the only plan op that an update applies, and its description is about the update to come
+            print(f'{"uploaded":9s} project files')
+            continue
         print(f'! {op.description}  {_severity_label(op)}')
     for tbl in plan.tables:
         outcome = 'refused' if tbl.status == 'refused' else _RESOLUTIONS[tbl.resolution].applied

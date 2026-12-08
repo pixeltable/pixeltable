@@ -487,6 +487,8 @@ def declared_requirements(project_dir: Path) -> list[tuple[str, str]]:
     declared: list[tuple[str, str]] = []
     requirements = project_dir / 'requirements.txt'
     if requirements.is_file():
+        # raise on a line that an image build refuses, such as `-e .`: `pxt db update` would refuse the project too
+        _local_requirement_files(project_dir, requirements)
         declared += [
             (requirements.name, entry) for entry in _requirement_lines(requirements.read_text(encoding='utf-8'))
         ]

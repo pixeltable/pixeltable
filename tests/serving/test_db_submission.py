@@ -79,6 +79,7 @@ from pixeltable_cli.types import (
     ResourcePhase,
     SchemaPlan,
 )
+from pixeltable_cli.client.commands import schema as schema_command
 from pixeltable_cli.utils import PxtPath as CliPath
 
 from ..utils import pxt_raises, run_in_new_process
@@ -659,10 +660,12 @@ class TestDefaultImage:
 
     def test_mismatches(self, project: Path) -> None:
         """What the project declares is checked by name against what the image installs."""
+        (project / 'openai').mkdir()
+        (project / 'openai' / 'private_client-1.0-py3-none-any.whl').write_bytes(b'')
         (project / 'requirements.txt').write_text(
             '# providers\nOpenAI>=2  # any version\nsentence_transformers\npixeltable[serve]==0.7.15\n'
-            'torch\n--extra-index-url https://example.com/simple\nlocal-lib @ file:///tmp/local-lib\n'
-            'openai/private_client-1.0-py3-none-any.whl\n',
+            'torch\n--extra-index-url https://example.com/simple\n'
+            'local-lib @ https://example.com/local-lib-1.0.tar.gz\nopenai/private_client-1.0-py3-none-any.whl\n',
             encoding='utf-8',
         )
         (project / 'pyproject.toml').write_text(
@@ -682,7 +685,7 @@ class TestDefaultImage:
         assert default_image_mismatches(project, config, self._IMAGE) == [
             'torch (requirements.txt)',
             "'--extra-index-url https://example.com/simple' in requirements.txt",
-            "'local-lib @ file:///tmp/local-lib' in requirements.txt",
+            "'local-lib @ https://example.com/local-lib-1.0.tar.gz' in requirements.txt",
             # a path, not the package openai
             "'openai/private_client-1.0-py3-none-any.whl' in requirements.txt",
             'spacy (pyproject.toml)',
@@ -696,6 +699,11 @@ class TestDefaultImage:
         (project / 'pixeltable.toml').write_text(f'[[pixeltable.database]]\nname = "{_DB_URI}"\n', encoding='utf-8')
         Config.init(reinit=True, project_root=project)
         assert default_image_mismatches(project, None, self._IMAGE) == []
+
+        # a line that `pxt db update` refuses is refused here too, so that the plan does not send the project there
+        (project / 'requirements.txt').write_text('openai\n-e .\n', encoding='utf-8')
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='an editable install'):
+            default_image_mismatches(project, None, self._IMAGE)
 
     @pytest.mark.parametrize(
         ('image', 'database_files', 'expected'),
@@ -762,7 +770,9 @@ class TestDefaultImage:
         assert (op.severity, op.details.missing) == ('blocked', 'torch (requirements.txt)')
 
     @pytest.mark.db_roots('local', reason='the hosted catalog is faked by the local one')
-    def test_schema_update(self, uses_db: None, project_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_schema_update(
+        self, uses_db: None, project_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """`pxt schema update` uploads the udf sources before it creates the columns that call them."""
         # the local catalog stands in for the hosted one, which this test cannot reach
         (project_env / 'udfs.py').write_text('def f(): ...\n', encoding='utf-8')
@@ -775,14 +785,26 @@ class TestDefaultImage:
         release = DbRelease(fingerprint=None, image='default', default_image=self._IMAGE)
         monkeypatch.setattr(schema_module, 'db_release', lambda db_path: release)
         monkeypatch.setattr(schema_module, 'udf_source_files', lambda bases: {'udfs.py'})
+
+        # the control plane refuses the upload, after a `pxt db update` was accepted: the catalog stays unchanged
+        def refuse(db_uri: str) -> None:
+            raise excs.ConcurrencyError(excs.ErrorCode.CONCURRENT_MODIFICATION, 'Pixeltable Cloud refused this request')
+
+        monkeypatch.setattr(schema_module, 'upload_project', refuse)
+        with pxt_raises(excs.ErrorCode.CONCURRENT_MODIFICATION, match='refused'):
+            schema_module.schema_update(str(schema_file), CliPath('my_app'))
+        assert (pxt.list_dirs(), pxt.list_tables()) == ([], [])
+
+        # the upload succeeds and precedes the migration
         tables_at_upload: list[list[str]] = []
         monkeypatch.setattr(schema_module, 'upload_project', lambda db_uri: tables_at_upload.append(pxt.list_tables()))
-
-        plan = schema_module.schema_update(str(schema_file), CliPath(''))
-        assert tables_at_upload == [[]], 'the upload precedes the migration'
+        plan = schema_module.schema_update(str(schema_file), CliPath('my_app'))
+        assert tables_at_upload == [[]]
         [op] = plan.ops
         assert (op.name, op.status) == ('upload', 'applied')
-        assert pxt.list_tables() == ['docs']
+        assert pxt.list_tables() == ['my_app/docs']
+        schema_command._update_output(plan, as_json=False)
+        assert capsys.readouterr().out.splitlines()[0] == 'uploaded  project files'
 
     def test_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A field that the desired generation leaves unset keeps the current generation's value."""
