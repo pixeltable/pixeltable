@@ -18,9 +18,9 @@ classifiers = [
 # init() convenience path) come with the pixeltable[otel] extra
 dependencies = [
     "pixeltable>=0.7.4",
-    "opentelemetry-api>=1.39.0",
-    "opentelemetry-instrumentation>=0.60b0",
-    "opentelemetry-util-http>=0.60b0",
+    "opentelemetry-api>=1.46.0",
+    "opentelemetry-instrumentation>=0.67b0",
+    "opentelemetry-util-http>=0.67b0",
 ]
 
 [project.urls]
