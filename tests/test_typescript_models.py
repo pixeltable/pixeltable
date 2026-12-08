@@ -7,6 +7,7 @@ CLI reads one.
 import datetime
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 
 import pixeltable as pxt
 from pixeltable.catalog.model import typescript
+from pixeltable.service import proxy_protocol
 
 from .utils import DatabaseRoot, get_image_files, pxt_raises
 
@@ -224,6 +226,15 @@ class TestTypescriptModels:
             check=False,
         )
         assert result.returncode == 0, result.stderr
+
+    def test_sdk_protocol_version(self) -> None:
+        """The TypeScript SDK speaks this Pixeltable's /rpc protocol version, which a daemon requires exactly."""
+        rpc = pathlib.Path(__file__).parent.parent / 'packages' / 'typescript-sdk' / 'src' / 'rpc.ts'
+        m = re.search(r'^export const PROTOCOL_VERSION = (\d+);$', rpc.read_text(encoding='utf-8'), re.MULTILINE)
+        assert m is not None, f'{rpc} declares no PROTOCOL_VERSION'
+        assert int(m[1]) == proxy_protocol.PROTOCOL_VERSION, (
+            f'{rpc} speaks protocol {m[1]}, and Pixeltable {proxy_protocol.PROTOCOL_VERSION}; update the SDK to match'
+        )
 
     def test_media_columns(self, db_root: DatabaseRoot) -> None:
         columns = [

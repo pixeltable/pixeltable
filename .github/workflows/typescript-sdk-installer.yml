@@ -1,0 +1,72 @@
+name: typescript-sdk-installer
+
+# `npx pxt` from @pixeltable/sdk sets up the environment that runs the Pixeltable CLI: micromamba, then Python and
+# ffmpeg from conda-forge, then Pixeltable. This downloads hundreds of megabytes, so it runs only when the installer or
+# the package changes.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - packages/typescript-sdk/src/installer.ts
+      - packages/typescript-sdk/bin/**
+      - packages/typescript-sdk/package.json
+      - .github/workflows/typescript-sdk-installer.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # the wrapper generator imports Pixeltable; the environment that npx pxt sets up is separate
+      - name: Install Pixeltable for the build
+        run: python -m pip install -e .
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build and pack
+        working-directory: packages/typescript-sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install the packed package in a new project
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          echo '{"name": "app", "private": true, "type": "module"}' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-sdk-*.tgz
+      - name: First run of npx pxt, which sets up the environment
+        working-directory: ${{ runner.temp }}/app
+        env:
+          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+        run: npx pxt --version
+      - name: The environment has ffmpeg, and its first daemon start succeeds
+        working-directory: ${{ github.workspace }}/packages/typescript-sdk/test/e2e
+        env:
+          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+          PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
+        run: |
+          case "$RUNNER_OS" in
+            macOS) cache="$HOME/Library/Caches/pixeltable/ts-sdk" ;;
+            *) cache="${XDG_CACHE_HOME:-$HOME/.cache}/pixeltable/ts-sdk" ;;
+          esac
+          "$cache"/envs/custom-*/bin/ffmpeg -version | head -1
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
