@@ -129,15 +129,15 @@ def _topological_sort(graph: dict[int, set[int]]) -> list[int]:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ViewPropagationInput:
-    """The input for the row propagation to the views. Describes how a write operation changed its target table."""
+    """What _propagate_to_views() needs from a write operation: its changed columns and its first inserted rowid."""
 
     # columns that the operation assigned or recomputed in the target table
     modified_cols: list[Column]
     # computed columns of the target table and its views that depend on modified_cols
     recomputed_cols: list[Column]
-    # For data-versioned tables, this is the root table's next_row_id before the insert. rowids are incrementing, thus,
-    # among the rows created in the current version, root rowids that are lower than this indicate an updated row, and
-    # the rest are inserted rows. Views compare their first rowid column, which holds the root rowid, not (rowid, pos).
+    # For data-versioned tables, this is the target table's next_row_id before the insert. rowids are incrementing,
+    # thus, among the rows created in the current version, rowids that are lower than this indicate an updated row,
+    # and the rest are inserted rows. A view row compares its first rowid column, the rowid of its target table row.
     # This is None for operational tables, or if the operation had no insert plan.
     first_inserted_rowid: int | None
 
@@ -1354,9 +1354,11 @@ class TableVersion:
         plan = self._create_insert_plan(source, query, fail_on_exception, skip_existing_keys)
         with get_runtime().report_progress():
             timestamp = time.time()
+            first_inserted_rowid: int | None = None
+            new_rowids: Iterator[int] | None = None
             if self.is_data_versioned:
                 self.bump_version(timestamp, bump_schema_version=False)
-            first_inserted_rowid, new_rowids = self._new_rowids()
+                first_inserted_rowid, new_rowids = self._new_rowids()
             result = self._insert_rows(
                 plan,
                 rowids=new_rowids,
@@ -1397,14 +1399,11 @@ class TableVersion:
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(plan)))
         return plan
 
-    def _new_rowids(self) -> tuple[int, Iterator[int]] | tuple[None, None]:
+    def _new_rowids(self) -> tuple[int, Iterator[int]]:
         """Return the first new rowid of a data-versioned table and a generator of new rowids, starting at it and
         advancing _tbl_md.next_row_id.
-
-        Returns (None, None) for an operational table.
         """
-        if not self.is_data_versioned:
-            return None, None
+        assert self.is_data_versioned
         assert self.effective_version is None
 
         def rowids() -> Iterator[int]:
@@ -1470,7 +1469,17 @@ class TableVersion:
         error_if_not_exists: bool,
         return_rows: bool = False,
     ) -> UpdateStatus:
-        """Update rows in batch.
+        """Update rows in batch, and insert the rows that match no existing row if insert_if_not_exists is True.
+
+        The update and the insert create one version of this table and of each view:
+        - bump the version of a data-versioned table
+        - update the matched rows at that version with _update_rows()
+        - raise if error_if_not_exists is True and a row is unmatched
+        - insert the unmatched rows at the same version with _insert_rows(); their rowids continue from next_row_id,
+          above the rowids of all existing rows
+        - propagate the updated and the inserted rows to the views with _finish_write(); the views tell them apart by
+          comparing the rowid with first_inserted_rowid
+
         Args:
             batch: one dict per row, each mapping Columns to LiteralExprs representing the new values
             rowids: if not empty, one tuple per row, each containing the rowid values for the corresponding row in batch
@@ -1513,7 +1522,9 @@ class TableVersion:
         with get_runtime().report_progress():
             first_inserted_rowid: int | None = None
             if insert_plan is not None:
-                first_inserted_rowid, new_rowids = self._new_rowids()
+                new_rowids: Iterator[int] | None = None
+                if self.is_data_versioned:
+                    first_inserted_rowid, new_rowids = self._new_rowids()
                 result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
             prop_input = ViewPropagationInput(
                 modified_cols=update_plan.updated_cols,
@@ -1826,7 +1837,7 @@ class TableVersion:
                     Planner.create_view_load_plan(
                         view_tv.path,
                         created_at_current_version=updated_bases,
-                        max_root_rowid=prop_input.first_inserted_rowid,
+                        max_rowid=prop_input.first_inserted_rowid,
                     )
                 )
             elif membership_change:
@@ -1843,7 +1854,7 @@ class TableVersion:
                         view_tv.path,
                         created_at_current_version=updated_bases,
                         exclude_existing_rows=True,
-                        max_root_rowid=prop_input.first_inserted_rowid,
+                        max_rowid=prop_input.first_inserted_rowid,
                     )
                 )
             elif len(recomputed_cols) > 0:
@@ -1859,7 +1870,7 @@ class TableVersion:
                     Planner.create_view_load_plan(
                         view_tv.path,
                         created_at_current_version=view_tv.path.get_bases(),
-                        min_root_rowid=prop_input.first_inserted_rowid,
+                        min_rowid=prop_input.first_inserted_rowid,
                     )
                 )
 

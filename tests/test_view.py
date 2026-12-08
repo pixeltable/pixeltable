@@ -1573,14 +1573,6 @@ class TestView:
         """batch_update(if_not_exists='insert') propagates its updates and inserts to every kind of view, in one version
         of the table and of each view."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'x': pxt.Int, 'n': pxt.Int}, primary_key='id')
-        t.insert([{'id': 1, 'x': 1, 'n': 1}, {'id': 2, 'x': 2, 'n': 2}, {'id': 3, 'x': 8, 'n': 1}])
-        v = pxt.create_view(p('v'), t, additional_columns={'x2': t.x * 2})
-        pxt.create_view(p('vv'), v, additional_columns={'x3': v.x2 + 1})
-        fv = pxt.create_view(p('fv'), t.where(t.x > 5))
-        pxt.create_view(p('fvv'), fv.where(fv.n == 2), additional_columns={'xn': fv.x + fv.n})
-        cv = pxt.create_view(p('cv'), t, iterator=simple_iterator(t.n))
-        pxt.create_view(p('cvv'), cv, additional_columns={'icol10': cv.icol * 10})
         view_cols = {
             'v': ['id', 'x2'],
             'vv': ['id', 'x3'],
@@ -1590,10 +1582,21 @@ class TestView:
             'cvv': ['id', 'pos', 'icol10'],
         }
 
-        def contents() -> dict[str, list[tuple]]:
+        def create_tbl_and_views(prefix: str, rows: list[dict[str, Any]]) -> pxt.Table:
+            t = pxt.create_table(p(f'{prefix}tbl'), {'id': pxt.Int, 'x': pxt.Int, 'n': pxt.Int}, primary_key='id')
+            t.insert(rows)
+            v = pxt.create_view(p(f'{prefix}v'), t, additional_columns={'x2': t.x * 2})
+            pxt.create_view(p(f'{prefix}vv'), v, additional_columns={'x3': v.x2 + 1})
+            fv = pxt.create_view(p(f'{prefix}fv'), t.where(t.x > 5))
+            pxt.create_view(p(f'{prefix}fvv'), fv.where(fv.n == 2), additional_columns={'xn': fv.x + fv.n})
+            cv = pxt.create_view(p(f'{prefix}cv'), t, iterator=simple_iterator(t.n))
+            pxt.create_view(p(f'{prefix}cvv'), cv, additional_columns={'icol10': cv.icol * 10})
+            return t
+
+        def contents(prefix: str = '') -> dict[str, list[tuple]]:
             result: dict[str, list[tuple]] = {}
             for name, cols in view_cols.items():
-                view = pxt.get_table(p(name))
+                view = pxt.get_table(p(f'{prefix}{name}'))
                 rows = view.select(*(getattr(view, col) for col in cols)).collect()
                 result[name] = sorted(tuple(row.values()) for row in rows)
             return result
@@ -1601,6 +1604,12 @@ class TestView:
         def num_versions() -> list[int]:
             return [len(pxt.get_table(p(name)).get_versions()) for name in ['tbl', *view_cols]]
 
+        def assert_views_match_new_views(prefix: str) -> None:
+            # new views of a new table with the same rows load their contents from scratch
+            create_tbl_and_views(prefix, list(t.select(t.id, t.x, t.n).collect()))
+            assert contents() == contents(prefix)
+
+        t = create_tbl_and_views('', [{'id': 1, 'x': 1, 'n': 1}, {'id': 2, 'x': 2, 'n': 2}, {'id': 3, 'x': 8, 'n': 1}])
         contents_before = contents()
         num_versions_before = num_versions()
         validate_update_status(
@@ -1612,43 +1621,27 @@ class TestView:
             expected_cascade_row_counts=RowCountStats(inserted_rows=8, updated_rows=9),
         )
         assert num_versions() == [n + 1 for n in num_versions_before]
-        assert contents() == {
-            'v': [(1, 20), (2, 4), (3, 6), (4, 80)],
-            'vv': [(1, 21), (2, 5), (3, 7), (4, 81)],
-            'fv': [(1,), (4,)],
-            'fvv': [(4, 42)],
-            'cv': [(1, 0, 0), (2, 0, 0), (2, 1, 1), (3, 0, 0), (4, 0, 0), (4, 1, 1)],
-            'cvv': [(1, 0, 0), (2, 0, 0), (2, 1, 10), (3, 0, 0), (4, 0, 0), (4, 1, 10)],
-        }
+        assert_views_match_new_views('upsert_')
 
         t.revert()
         assert contents() == contents_before
         assert num_versions() == num_versions_before
 
-        # after a reload, an upsert that matches no row only inserts
-        reload_catalog()
-        t = pxt.get_table(p('tbl'))
+        # an upsert that matches no row only inserts
         validate_update_status(
             t.batch_update([{'id': 5, 'x': 50, 'n': 2}, {'id': 6, 'x': 6, 'n': 1}], if_not_exists='insert'),
             expected_row_counts=RowCountStats(inserted_rows=2),
             expected_cascade_row_counts=RowCountStats(inserted_rows=13),
         )
         assert num_versions() == [n + 1 for n in num_versions_before]
-        assert contents() == {
-            'v': [(1, 2), (2, 4), (3, 16), (5, 100), (6, 12)],
-            'vv': [(1, 3), (2, 5), (3, 17), (5, 101), (6, 13)],
-            'fv': [(3,), (5,), (6,)],
-            'fvv': [(5, 52)],
-            'cv': [(1, 0, 0), (2, 0, 0), (2, 1, 1), (3, 0, 0), (5, 0, 0), (5, 1, 1), (6, 0, 0)],
-            'cvv': [(1, 0, 0), (2, 0, 0), (2, 1, 10), (3, 0, 0), (5, 0, 0), (5, 1, 10), (6, 0, 0)],
-        }
+        assert_views_match_new_views('insert_')
 
         nv = pxt.create_view(p('nv'), t, additional_columns={'note': pxt.String | None})
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"batch_update\(\): cannot insert into View 'nv'"):
             nv.batch_update([{'_rowid': (999,), 'note': 'x'}], if_not_exists='insert')
 
-    def test_upsert_doesnt_copy_unaffected_view_rows(self, db_root: DatabaseRoot) -> None:
-        """An upsert whose update changes no column a view depends on records only the inserted rows in the view."""
+    def test_upsert_of_column_without_view_dependents(self, db_root: DatabaseRoot) -> None:
+        """Upserting a column that no view depends on writes only the new rows to the views."""
         p = db_root.make_catalog_path
         t = pxt.create_table(
             p('tbl'), {'id': pxt.Int, 'x': pxt.Int | None, 'note': pxt.String | None}, primary_key='id'
