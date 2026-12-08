@@ -1733,9 +1733,9 @@ class TableVersion:
         base_membership_change: bool,
         print_stats: bool,
     ) -> UpdateStatus:
-        """Write the rows of the plans at this view's current version, then propagate them to this view's views.
+        """Write the rows of the plans in a new version of this view, then propagate them to this view's views.
 
-        If any plans are given, the caller has bumped this view's version, and this records the new version.
+        Without plans, only propagate to this view's views.
 
         Args:
             replace_plans: plans for rows that replace existing rows of this view
@@ -1746,6 +1746,9 @@ class TableVersion:
             print_stats: if True, print the profile of each of insert_plans
         """
         assert self.is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
+        has_plans = len(replace_plans) > 0 or len(insert_plans) > 0
+        if has_plans:
+            self.bump_version(timestamp, bump_schema_version=False)
         result = self._replace_rows(replace_plans, None, base_versions)
         for p in insert_plans:
             result += self._insert_rows(p)
@@ -1756,7 +1759,7 @@ class TableVersion:
             base_membership_change=base_membership_change,
             print_stats=print_stats,
         )
-        if len(replace_plans) > 0 or len(insert_plans) > 0:
+        if has_plans:
             self._finish_version(result)
         if print_stats:
             for p in insert_plans:
@@ -1889,8 +1892,6 @@ class TableVersion:
             with telemetry.span(
                 'pixeltable.view_load', set_current=telemetry.current_span() is not None, view=view_tv.name
             ):
-                if len(replace_plans) > 0 or len(insert_plans) > 0:
-                    view_tv.bump_version(timestamp, bump_schema_version=False)
                 status = view_tv._apply_view_plans(
                     replace_plans,
                     insert_plans,
