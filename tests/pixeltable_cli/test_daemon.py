@@ -7,6 +7,7 @@ import os
 import pathlib
 import shutil
 import site
+import socket
 import subprocess
 import sys
 import sysconfig
@@ -19,7 +20,7 @@ from typing import Any, Iterator
 import psutil
 import pytest
 
-from pixeltable_cli.client.utils import process_key
+from pixeltable_cli.client.utils import process_key, start_daemon
 from pixeltable_cli.server import http_server
 from pixeltable_cli.utils import pidfile_path, working_dirs_path
 
@@ -127,6 +128,17 @@ def _create_catalog_dir(port: int, project: pathlib.Path, name: str) -> None:
     _pxt_ok(port, project, {}, 'service', 'example', '--out', 'app.py')
     r = _pxt(port, project, {}, 'schema', 'update', 'app.py', name)
     assert r.returncode == 0, r.stderr
+
+
+def _use_stand_in_daemon(monkeypatch: pytest.MonkeyPatch, root: pathlib.Path, script: str) -> None:
+    """Make the daemon that start_daemon() spawns run script, through a pixeltable_cli package on PYTHONPATH in place of
+    the installed one."""
+    server = root / 'pixeltable_cli' / 'server'
+    server.mkdir(parents=True)
+    (root / 'pixeltable_cli' / '__init__.py').write_text('', encoding='utf-8')
+    (server / '__init__.py').write_text('', encoding='utf-8')
+    (server / 'daemon.py').write_text(script, encoding='utf-8')
+    monkeypatch.setenv('PYTHONPATH', str(root))
 
 
 def _install_metadata(path: pathlib.Path) -> None:
@@ -594,3 +606,39 @@ class TestBrowserRequests:
             server.server_close()
 
         assert code == 200
+
+
+class TestStartDaemon:
+    """start_daemon() with a stand-in daemon"""
+
+    @pytest.fixture(autouse=True)
+    def port(self, daemon_port: int, monkeypatch: pytest.MonkeyPatch) -> int:
+        monkeypatch.setenv('PXT_PORT', str(daemon_port))
+        return daemon_port
+
+    def test_a_failed_daemon_ends_the_wait(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _use_stand_in_daemon(monkeypatch, tmp_path, 'raise SystemExit(3)\n')
+        started_at = time.monotonic()
+        with pytest.raises(RuntimeError, match='pxt daemon exited with code 3 before it came up'):
+            start_daemon(timeout=60.0)
+        assert time.monotonic() - started_at < 30.0
+
+    def test_a_silent_daemon_is_reported_as_running(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _use_stand_in_daemon(monkeypatch, tmp_path, 'import time\ntime.sleep(10)\n')
+        with pytest.raises(RuntimeError, match=r'within 2s \(pid \d+ still running; last health check: \S'):
+            start_daemon(timeout=2.0)
+
+    def test_a_listener_on_the_port_keeps_the_wait_going(
+        self, port: int, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A daemon that loses the race for the port exits with an error, and the winner gets until the deadline."""
+        _use_stand_in_daemon(monkeypatch, tmp_path, 'raise SystemExit(1)\n')
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', port))
+            listener.listen()
+            started_at = time.monotonic()
+            with pytest.raises(RuntimeError, match=r'within 2s \(pid \d+ exited \(1\); last health check: \S'):
+                start_daemon(timeout=2.0)
+            assert time.monotonic() - started_at >= 2.0

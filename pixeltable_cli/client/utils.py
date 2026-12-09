@@ -4,6 +4,7 @@ helpers. Kept to the
 stdlib plus psutil, so importing this on every `pxt` invocation stays cheap."""
 
 import contextlib
+import errno
 import http.client
 import io
 import json
@@ -139,8 +140,8 @@ def fetch_health(timeout: float = 0.3) -> dict[str, Any] | None:
     return _probe_health(timeout)[0]
 
 
-def _probe_health(timeout: float) -> tuple[dict[str, Any] | None, str]:
-    """fetch_health(), and the reason nothing usable answered ('' when something did)."""
+def _probe_health(timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+    """fetch_health(), and the reason nothing usable answered (None when something did)."""
     try:
         with urllib.request.urlopen(health_url(), timeout=timeout) as r:
             body = json.loads(r.read())
@@ -158,7 +159,7 @@ def _probe_health(timeout: float) -> tuple[dict[str, Any] | None, str]:
     required = ('pid', 'started_at', *_IDENTITY_KEYS)
     if not all(k in body for k in required):
         return None, 'the responder did not report its identity'
-    return body, ''
+    return body, None
 
 
 def is_running(timeout: float = 0.3) -> bool:
@@ -171,9 +172,14 @@ def port_is_open(timeout: float = 0.3) -> bool:
     A daemon busy with a request answers the connection but not the request, which tells 'still there, working'
     apart from 'gone'.
     """
+    return _connect_error(timeout) == 0
+
+
+def _connect_error(timeout: float) -> int:
+    """The error number of a connection to the daemon's port, 0 if it connects."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
-        return sock.connect_ex(('127.0.0.1', get_port())) == 0
+        return sock.connect_ex(('127.0.0.1', get_port()))
 
 
 def _identity_diff(client: dict[str, Any], daemon: dict[str, Any]) -> list[str]:
@@ -188,41 +194,6 @@ def _serves_another_project(daemon: dict[str, Any]) -> bool:
     """
     root = project_root()
     return root is not None and daemon.get('project_root') != root
-
-
-def spawn_detached() -> subprocess.Popen[bytes]:
-    log_path = _daemon_log_path()
-    try:
-        os.makedirs(os.path.dirname(log_path), exist_ok=True)
-        # POSIX: setsid() detaches from the controlling terminal; Windows: a new process
-        # group + DETACHED_PROCESS gives the same "survive the parent shell" property.
-        popen_kwargs: dict[str, Any] = {'stdin': subprocess.DEVNULL}
-        if _IS_WINDOWS:
-            popen_kwargs['creationflags'] = (
-                subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-            )
-        else:
-            popen_kwargs['start_new_session'] = True
-
-        # `python -m` puts the daemon's working directory at the front of sys.path. If pxt is
-        # invoked from a directory that contains a pixeltable/ or pixeltable_cli/ folder, that
-        # folder shadows the installed package and the daemon imports the wrong code. Anchor the
-        # daemon's cwd to the pixeltable home (which holds no importable packages) and set
-        # PYTHONSAFEPATH so the working directory is not prepended to sys.path at all (3.11+).
-        env = {**os.environ, 'PYTHONSAFEPATH': '1'}
-        # a daemon starts in the Pixeltable home, which marks no project, so its command line carries the
-        # project it serves
-        root = project_root()
-        args = [sys.executable, '-m', 'pixeltable_cli.server.daemon']
-        if root is not None:
-            args += ['--project-root', root]
-        with open(log_path, 'a', encoding='utf-8') as log:
-            return subprocess.Popen(
-                args, stdout=log, stderr=log, cwd=_resolve_pixeltable_home(), env=env, **popen_kwargs
-            )
-    except OSError as e:
-        reason = e.strerror or e.__class__.__name__
-        raise RuntimeError(f'pxt daemon log unavailable ({log_path}): {reason}') from None
 
 
 _TAIL_BYTES = 64 * 1024  # plenty of headroom for n_lines while bounding memory on huge logs
@@ -260,23 +231,61 @@ def _await_health(timeout: float) -> dict[str, Any] | None:
 _STARTUP_HEALTH_TIMEOUT_SECS = 120.0
 
 
-def wait_for_health(daemon: subprocess.Popen[bytes], timeout: float = _STARTUP_HEALTH_TIMEOUT_SECS) -> dict[str, Any]:
-    """Wait for a daemon to serve /api/health, and return what it reported.
+def start_daemon(timeout: float = _STARTUP_HEALTH_TIMEOUT_SECS) -> dict[str, Any]:
+    """Start a daemon, wait for it to serve /api/health, and return what it reported.
 
-    daemon: the process just spawned. It exits instead of serving when another daemon holds the port, which then
-    answers in its place. Raises when daemon fails with nothing else on the port, or when nothing answers within
-    timeout.
+    The new daemon exits instead of serving when another daemon holds the port, which then answers in its place.
+    Raises when the new daemon fails with nothing listening on the port, or when nothing answers within timeout.
     """
-    deadline = time.time() + timeout
+    log_path = _daemon_log_path()
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        # POSIX: setsid() detaches from the controlling terminal; Windows: a new process
+        # group + DETACHED_PROCESS gives the same "survive the parent shell" property.
+        popen_kwargs: dict[str, Any] = {'stdin': subprocess.DEVNULL}
+        if _IS_WINDOWS:
+            popen_kwargs['creationflags'] = (
+                subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+            )
+        else:
+            popen_kwargs['start_new_session'] = True
+
+        # `python -m` puts the daemon's working directory at the front of sys.path. If pxt is
+        # invoked from a directory that contains a pixeltable/ or pixeltable_cli/ folder, that
+        # folder shadows the installed package and the daemon imports the wrong code. Anchor the
+        # daemon's cwd to the pixeltable home (which holds no importable packages) and set
+        # PYTHONSAFEPATH so the working directory is not prepended to sys.path at all (3.11+).
+        env = {**os.environ, 'PYTHONSAFEPATH': '1'}
+        # a daemon starts in the Pixeltable home, which marks no project, so its command line carries the
+        # project it serves
+        root = project_root()
+        args = [sys.executable, '-m', 'pixeltable_cli.server.daemon']
+        if root is not None:
+            args += ['--project-root', root]
+        with open(log_path, 'a', encoding='utf-8') as log:
+            daemon = subprocess.Popen(
+                args, stdout=log, stderr=log, cwd=_resolve_pixeltable_home(), env=env, **popen_kwargs
+            )
+    except OSError as e:
+        reason = e.strerror or e.__class__.__name__
+        raise RuntimeError(f'pxt daemon log unavailable ({log_path}): {reason}') from None
+
+    deadline = time.monotonic() + timeout
+    listening = failed = False
     while True:
         health, failure = _probe_health(0.3)
         if health is not None:
             return health
         exit_code = daemon.poll()
-        # a daemon that loses the race for the port to another one starting at the same time can exit with an error
-        # before the winner's first answer
-        failed = exit_code is not None and exit_code != 0 and not port_is_open()
-        if failed or time.time() >= deadline:
+        if exit_code not in (None, 0) and not listening:
+            # A daemon that loses the race for the port to another one starting at the same time exits with an error,
+            # possibly before the winner's first answer. Only a refused connection shows that nothing holds the port:
+            # one that times out can be waiting in the full accept queue of a winner still in its startup. The timeout
+            # leaves room for Windows, which takes about 2s to report a refused connection.
+            error = _connect_error(3.0)
+            listening = error == 0
+            failed = error == errno.ECONNREFUSED
+        if failed or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     if failed:
@@ -341,7 +350,7 @@ def _replace_daemon(health: dict[str, Any]) -> None:
     daemon = find_process(reported_pid, None)
     if daemon is not None:
         terminate_and_wait(daemon, DAEMON_STOP_TIMEOUT_SECS)
-    new_health = wait_for_health(spawn_detached())
+    new_health = start_daemon()
     # Cross-verify: the new responder must have a fresh PID and an identity that matches the client's.
     # Anything else means the restart did not actually swap in a daemon belonging to this install/env.
     if new_health.get('pid') == reported_pid:
@@ -375,7 +384,7 @@ def ensure_running() -> str:
         if health is None:
             # the daemon we spawn defers to one that already holds the port, so the responder is not
             # necessarily the process we started
-            health = wait_for_health(spawn_detached())
+            health = start_daemon()
     _restart_if_mismatched(health)
     return base_url()
 

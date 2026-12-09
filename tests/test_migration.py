@@ -46,8 +46,11 @@ def fresh_db_after(init_env: None) -> Iterator[None]:
     """Leave the worker an empty database and a connected Env after the test.
 
     A dump whose upgrade fails in Env._init_env() leaves the process without a connected Env and the worker's
-    database partly migrated; every later test on the worker would then fail in its setup.
+    database partly migrated; every later test on the worker would then fail in its setup. The test restores dumps
+    into the embedded Postgres server, absent with an external database.
     """
+    if os.environ.get('PIXELTABLE_DB_CONNECT_STR') is not None:
+        pytest.skip('restores dumps into the embedded Postgres server')
     yield
     Env._init_env(reinit_db=True)
 
