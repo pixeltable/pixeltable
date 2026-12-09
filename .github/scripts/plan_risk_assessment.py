@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 
-from post_risk_assessment import ASSESSED_SHA, COMMENT_AUTHOR, FAILURE_HEADING
+from post_risk_assessment import ASSESSED_SHA, COMMENT_AUTHOR
 
 MAX_PRS = 10
 
@@ -29,12 +29,11 @@ def assessed_shas(repo: str, pr: int) -> dict[str, bool]:
         '--paginate',
         f'repos/{repo}/issues/{pr}/comments?per_page=100',
         '--jq',
-        f'.[] | select(.user.login == "{COMMENT_AUTHOR}") | .body | @json',
-    ).splitlines()
+        f'.[] | select(.user.login == "{COMMENT_AUTHOR}") | .body',
+    )
     shas: dict[str, bool] = {}
-    for body in map(json.loads, bodies):
-        for sha in ASSESSED_SHA.findall(body):
-            shas[sha] = shas.get(sha, True) and FAILURE_HEADING in body
+    for sha, failed in ASSESSED_SHA.findall(bodies):
+        shas[sha] = shas.get(sha, True) and bool(failed)
     return shas
 
 
