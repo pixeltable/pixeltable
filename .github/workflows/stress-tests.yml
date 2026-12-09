@@ -24,7 +24,7 @@ jobs:
       # A failure in one random-ops variant should not cancel the others
       fail-fast: false
       matrix:
-        options: [ '', '--read-only' ]
+        options: [ '', '--read-only', '--operational-only' ]
     runs-on: ubuntu-latest
     defaults:
       run:
