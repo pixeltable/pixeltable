@@ -340,7 +340,8 @@
               "integrations/phoenix",
               "integrations/logfire",
               "integrations/opik",
-              "integrations/signoz"
+              "integrations/signoz",
+              "integrations/cetra"
             ]
           },
           {

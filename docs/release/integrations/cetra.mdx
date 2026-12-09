@@ -1,0 +1,71 @@
+---
+title: 'cetra'
+description: 'Trace Pixeltable operations and LLM calls in cetra with OpenTelemetry'
+---
+
+Pixeltable runs LLM calls inside computed columns and UDFs. [cetra](https://cetra.sh) is an open-source LLM observability and evaluation platform that runs as one binary, self-hosted or on cetra Cloud, and ingests OpenTelemetry traces over OTLP. This page sends Pixeltable's OpenTelemetry spans to cetra. The bridge itself, including metrics, is covered in [Observability](/platform/observability). cetra's side of the same setup is [cetra's Pixeltable integration](https://cetra.sh/docs/integrations/pixeltable/).
+
+One Pixeltable operation (`insert`, `add_computed_column`, `collect`, and the rest) is one trace. With an OpenInference instrumentor, the model request is a span under the UDF span, and cetra reads it as an LLM span with the model, the messages, and the token counts.
+
+## Install
+
+```bash
+pip install 'pixeltable[otel]' openai openinference-instrumentation-openai
+```
+
+`pixeltable[otel]` installs the Pixeltable bridge, the OpenTelemetry SDK, and the OTLP exporters. `openinference-instrumentation-openai` records LLM spans for `pixeltable.functions.openai`. For another provider, install that provider's OpenInference instrumentor instead.
+
+## Set the environment
+
+Create an API key with the `ingest` scope in your cetra project. It starts with `sk-cetra-`. The endpoint is your cetra base URL: `https://eu1.cetra.sh` on cetra Cloud, or `http://localhost:8080` for a self-hosted server. `init()` appends `/v1/traces` itself.
+
+The `Authorization` header is the API key with a `Bearer ` prefix. cetra stores spans only, so pass `metrics=False`.
+
+```bash
+export CETRA_API_KEY="sk-cetra-..."
+export OPENAI_API_KEY="sk-..."
+```
+
+## Export spans to cetra
+
+Call `pxt_otel.init()` once in the process, before the first Pixeltable operation:
+
+```python
+import os
+
+import opentelemetry.instrumentation.pixeltable as pxt_otel
+from openinference.instrumentation.openai import OpenAIInstrumentor
+
+pxt_otel.init(
+    endpoint='https://eu1.cetra.sh',  # or http://localhost:8080; /v1/traces is appended
+    headers=f"Authorization=Bearer {os.environ['CETRA_API_KEY']}",
+    service_name='pixeltable-app',
+    span_level='debug',  # info: operation, catalog, store, SQL; debug adds row, UDF, and file spans
+    metrics=False,
+)
+OpenAIInstrumentor().instrument()
+```
+
+The same settings can go in the `[otel]` section of `~/.pixeltable/config.toml` instead:
+
+```toml
+[otel]
+exporter_otlp_endpoint = "https://eu1.cetra.sh"
+exporter_otlp_headers = "Authorization=Bearer sk-cetra-..."
+metrics = false
+```
+
+[Configuration](/platform/configuration) lists the other keys and the order in which they resolve. Flush before a short-lived script exits: `trace.get_tracer_provider().force_flush()`.
+
+## View the traces
+
+Open your cetra project. Each Pixeltable operation is a trace, such as `pixeltable.insert`. At `span_level='debug'`, the UDF span `pixeltable.udf.chat_completions` holds the OpenInference `ChatCompletion` span, which cetra shows as an LLM span with the model, the prompt, the completion, and the token counts.
+
+<CardGroup cols={2}>
+  <Card title="Observability" icon="chart-line" href="/platform/observability">
+    Span tree, metrics, and a Grafana Cloud export.
+  </Card>
+  <Card title="Configuration" icon="gear" href="/platform/configuration">
+    `OTEL_EXPORTER_OTLP_*` and the `[otel]` section.
+  </Card>
+</CardGroup>
