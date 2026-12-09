@@ -1822,8 +1822,17 @@ class Catalog(CatalogBase):
             self._create_store_tbl(md.tbl_md)
             return tbl_id, True
 
-        tbl_id, is_created = create_fn()
-        self._roll_forward()
+        @retry_md_read_loop()
+        def find_existing_fn() -> UUID | None:
+            obj = self._get_schema_object(path)
+            return obj._id if isinstance(obj, InsertableTable) else None
+
+        existing_id = find_existing_fn() if if_exists == IfExistsParam.IGNORE else None
+        if existing_id is not None:
+            tbl_id, is_created = existing_id, False
+        else:
+            tbl_id, is_created = create_fn()
+            self._roll_forward()
 
         @retry_md_read_loop(tbl_keys=[TableVersionKey(tbl_id, None)])
         def get_tbl_fn() -> LocalTable:
