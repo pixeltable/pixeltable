@@ -149,7 +149,8 @@ class Assistant(TableModel, name='assistant'):
     tool_output = pxtf.openai.invoke_tools(tools, response)
 ```
 
-- A tool's name is the UDF's name, and its description is the UDF's whole docstring; `pxt.tool()` replaces either.
+- A tool's name is the UDF's name, and its description is the UDF's whole docstring (or the tool name if there is
+  none); `pxt.tool()` replaces either.
 - A tool's non-nullable parameters are required.
 - `pxt.tools()` takes UDFs, `@pxt.query` functions and `pxt.retrieval_udf()` results; passing an aggregate raises
   `Aggregator UDFs cannot be used as tools`.

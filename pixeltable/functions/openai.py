@@ -397,11 +397,11 @@ async def transcriptions(
 
     Examples:
         Add a computed column that applies the model `whisper-1` to an existing Pixeltable column `tbl.audio`
-        of the table `tbl`:
+        of the table `tbl`. The optional `language` setting is passed to the API via `model_kwargs`:
 
         >>> tbl.add_computed_column(
         ...     transcription=transcriptions(
-        ...         tbl.audio, model='whisper-1', language='en'
+        ...         tbl.audio, model='whisper-1', model_kwargs={'language': 'en'}
         ...     )
         ... )
     """
@@ -446,7 +446,7 @@ async def translations(
         of the table `tbl`:
 
         >>> tbl.add_computed_column(
-        ...     translation=translations(tbl.audio, model='whisper-1', language='en')
+        ...     translation=translations(tbl.audio, model='whisper-1')
         ... )
     """
     if model_kwargs is None:

@@ -86,6 +86,7 @@ docs.delete(where=docs.id == 3)
 - To insert the rows of a `ResultSet` from `collect()`, pass `list(result_set)`.
 - For a file path or URL, `source_format=` is `'csv'`, `'excel'`, `'parquet'` or `'json'`.
 - For a file path or URL, `schema_overrides=` sets column types.
+- JSON imports recognize `.jsonl` from the filename, including when a URL has a query string or fragment.
 - `pxt.io.import_pandas()` converts integral `Decimal` values in columns declared as `Int` and raises
   `INVALID_TYPE` for fractional `Decimal` values.
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
@@ -101,8 +102,8 @@ docs.delete(where=docs.id == 3)
 - If the expression of a computed column raises, the whole insert fails and stores nothing.
 - With `on_error='ignore'` the row is stored, the failed cell is null, and `col.errortype` and `col.errormsg` record
   the error.
-- `update()` recomputes the computed columns that depend on the updated columns (`cascade=False` keeps their old
-  values).
+- `update()` and `batch_update()` recompute the computed columns that depend on the updated columns, in the table and
+  in its views.
 - `batch_update()` matches rows by primary key.
 - `batch_update(if_not_exists='insert')` inserts the rows with unknown keys; `'ignore'` skips them.
 - Each row inserted by `batch_update()` needs every non-nullable input column; a missing one raises
@@ -145,8 +146,9 @@ docs.delete(where=docs.id == 3)
 - `recompute_columns('summary', errors_only=True)` recomputes the failed cells of `summary`; `errors_only=True` takes
   one column.
 - The `where=` argument of `recompute_columns()` restricts the rows.
-- `recompute_columns()` also recomputes the columns that depend on the recomputed column, unless `cascade=False`.
-- The CLI form is `pxt recompute PATH COLUMN`, with `--errors-only` and `--no-cascade`.
+- `recompute_columns()` also recomputes the columns that depend on the recomputed column, in the table and in its
+  views.
+- The CLI form is `pxt recompute PATH COLUMN`, with `--errors-only`.
 
 ## Media destinations
 

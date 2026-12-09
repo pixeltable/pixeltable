@@ -1280,9 +1280,7 @@ class TableVersion:
                 f'The new value expressions create a circular dependency between columns {names}.',
             ) from exc
 
-    def alter_computed_column(
-        self, col: Column, new_value_expr: exprs.Expr, *, recompute: bool, cascade: bool
-    ) -> UpdateStatus:
+    def alter_computed_column(self, col: Column, new_value_expr: exprs.Expr, *, recompute: bool) -> UpdateStatus:
         """Replace the value expression of a computed column, optionally recomputing its stored values."""
         assert self.is_mutable
         assert col.is_computed
@@ -1305,7 +1303,7 @@ class TableVersion:
         if not recompute:
             self._write_md(new_version=True, new_schema_version=True)
             return UpdateStatus()
-        status = self.recompute_columns([col.name], cascade=cascade, bump_version=False)
+        status = self.recompute_columns([col.name], bump_version=False)
         # recompute_columns on a data-versioned table ends with table md write
         if not self.is_data_versioned:
             self.set_version_update_status(status)
@@ -1429,18 +1427,13 @@ class TableVersion:
         return result
 
     def update(
-        self,
-        value_spec: dict[str, Any],
-        where: exprs.Expr | None = None,
-        cascade: bool = True,
-        return_rows: bool = False,
+        self, value_spec: dict[str, Any], where: exprs.Expr | None = None, return_rows: bool = False
     ) -> UpdateStatus:
-        """Update rows in this TableVersionPath.
+        """Update rows in this TableVersionPath, and all computed columns that transitively depend on the updated
+        columns, including within views.
         Args:
             value_spec: a list of (column, value) pairs specifying the columns to update and their new values.
             where: a predicate to filter rows to update.
-            cascade: if True, also update all computed columns that transitively depend on the updated columns,
-                including within views.
             return_rows: if True, capture the post-update row state in UpdateStatus.rows.
         """
         from pixeltable.plan import Planner
@@ -1453,15 +1446,10 @@ class TableVersion:
 
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
             update_plan = Planner.create_update_plan(
-                self.path,
-                update_targets=update_spec,
-                recompute_targets=[],
-                where=where,
-                cascade=cascade,
-                return_rows=return_rows,
+                self.path, update_targets=update_spec, recompute_targets=[], where=where, return_rows=return_rows
             )
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
-        return self._apply_update_plan(update_plan, list(update_spec.keys()), cascade, return_rows=return_rows)
+        return self._apply_update_plan(update_plan, list(update_spec.keys()), return_rows=return_rows)
 
     def batch_update(
         self,
@@ -1469,7 +1457,6 @@ class TableVersion:
         rowids: list[tuple[int, ...]],
         insert_if_not_exists: bool,
         error_if_not_exists: bool,
-        cascade: bool = True,
         return_rows: bool = False,
     ) -> UpdateStatus:
         """Update rows in batch.
@@ -1484,11 +1471,9 @@ class TableVersion:
         assert len(rowids) == 0 or len(rowids) == len(batch)
 
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
-            update_plan = Planner.create_batch_update_plan(
-                self.path, batch, rowids, cascade=cascade, return_rows=return_rows
-            )
+            update_plan = Planner.create_batch_update_plan(self.path, batch, rowids, return_rows=return_rows)
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
-        result = self._apply_update_plan(update_plan, update_plan.updated_cols, cascade, return_rows=return_rows)
+        result = self._apply_update_plan(update_plan, update_plan.updated_cols, return_rows=return_rows)
 
         assert update_plan.row_update_node is not None
         unmatched_rows = update_plan.row_update_node.unmatched_rows()
@@ -1608,7 +1593,6 @@ class TableVersion:
         col_names: list[str],
         where: exprs.Expr | None = None,
         errors_only: bool = False,
-        cascade: bool = True,
         bump_version: bool = True,
     ) -> UpdateStatus:
         from pixeltable.exprs import CompoundPredicate
@@ -1635,24 +1619,14 @@ class TableVersion:
             where_clause = CompoundPredicate.make_conjunction([where_clause, errortype_pred])
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
             update_plan = Planner.create_update_plan(
-                self.path,
-                update_targets={},
-                recompute_targets=target_columns,
-                where=where_clause,
-                cascade=cascade,
-                return_rows=False,
+                self.path, update_targets={}, recompute_targets=target_columns, where=where_clause, return_rows=False
             )
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
-        return self._apply_update_plan(update_plan, target_columns, cascade, bump_version=bump_version)
+        return self._apply_update_plan(update_plan, target_columns, bump_version=bump_version)
 
     def _apply_update_plan(
-        self,
-        update_plan: UpdatePlan,
-        modified_cols: list[Column],
-        cascade: bool,
-        return_rows: bool = False,
-        bump_version: bool = True,
+        self, update_plan: UpdatePlan, modified_cols: list[Column], return_rows: bool = False, bump_version: bool = True
     ) -> UpdateStatus:
         """Executes update_plan"""
         if self.is_data_versioned:
@@ -1667,7 +1641,6 @@ class TableVersion:
                 modified_cols=modified_cols,
                 base_versions=[],
                 timestamp=timestamp,
-                cascade=cascade,
                 return_rows=return_rows,
             )
         else:
@@ -1682,7 +1655,6 @@ class TableVersion:
         modified_cols: list[Column],
         base_versions: list[int | None],
         timestamp: float,
-        cascade: bool,
         base_membership_change: bool = False,
         return_rows: bool = False,
     ) -> UpdateStatus:
@@ -1726,68 +1698,64 @@ class TableVersion:
                 rows=rows,
             )
 
-        if cascade:
-            base_versions = [None if len(plans) == 0 else self.version, *base_versions]  # don't update in place
-            changed_qids = {c.qid for c in modified_cols} | {c.qid for c in recomputed_view_cols}
-            changed_dependents = self.get_dependent_columns(modified_cols)
+        base_versions = [None if len(plans) == 0 else self.version, *base_versions]  # don't update in place
+        changed_qids = {c.qid for c in modified_cols} | {c.qid for c in recomputed_view_cols}
+        changed_dependents = self.get_dependent_columns(modified_cols)
 
-            # propagate to views
-            for view in self.mutable_views:
-                view_tv = view.get()
-                recomputed_cols = [col for col in recomputed_view_cols if col.get_tbl().id == view.id]
-                # any and all are equivalent since all iterator columns share the same input columns meaning
-                # if one is recomputed they all are. However any is more efficient since it can short circuit.
-                needs_iterator_reload = any(view_tv.is_iterator_column(col) for col in changed_dependents)
+        # propagate to views
+        for view in self.mutable_views:
+            view_tv = view.get()
+            recomputed_cols = [col for col in recomputed_view_cols if col.get_tbl().id == view.id]
+            # any and all are equivalent since all iterator columns share the same input columns meaning
+            # if one is recomputed they all are. However any is more efficient since it can short circuit.
+            needs_iterator_reload = any(view_tv.is_iterator_column(col) for col in changed_dependents)
 
-                membership_change = base_membership_change or (
-                    # an update can move a row in or out of a filtered view, but only if it changed one of the columns
-                    # the filter is evaluated over; a view without a predicate still gains the rows its base gained
-                    view_tv.predicate is not None
-                    and len(exprs.Expr.get_refd_column_ids(view_tv.predicate.as_dict()) & changed_qids) > 0
+            membership_change = base_membership_change or (
+                # an update can move a row in or out of a filtered view, but only if it changed one of the columns
+                # the filter is evaluated over; a view without a predicate still gains the rows its base gained
+                view_tv.predicate is not None
+                and len(exprs.Expr.get_refd_column_ids(view_tv.predicate.as_dict()) & changed_qids) > 0
+            )
+
+            updated_bases = [b for b, v in zip(view_tv.path.get_bases(), base_versions) if v is not None]
+            assert len(updated_bases) > 0  # the table where the update started always has a plan
+
+            view_plans: list[exec.ExecNode] = []
+            if needs_iterator_reload:
+                view_plans.append(Planner.create_view_load_plan(view_tv.path, created_at_current_version=updated_bases))
+            elif membership_change:
+                # rows already in the view that still satisfy the predicate; their stored columns that aren't
+                # recomputed carry over from the row that was just soft-deleted
+                view_plans.append(
+                    Planner.create_view_update_plan(
+                        view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
+                    )
+                )
+                # rows that satisfy the predicate now and weren't in the view; nothing to carry over
+                view_plans.append(
+                    Planner.create_view_load_plan(
+                        view_tv.path, created_at_current_version=updated_bases, exclude_existing_rows=True
+                    )
+                )
+            elif len(recomputed_cols) > 0:
+                view_plans.append(
+                    Planner.create_view_update_plan(
+                        view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
+                    )
                 )
 
-                updated_bases = [b for b, v in zip(view_tv.path.get_bases(), base_versions) if v is not None]
-                assert len(updated_bases) > 0  # the table where the update started always has a plan
-
-                view_plans: list[exec.ExecNode] = []
-                if needs_iterator_reload:
-                    view_plans.append(
-                        Planner.create_view_load_plan(view_tv.path, created_at_current_version=updated_bases)
-                    )
-                elif membership_change:
-                    # rows already in the view that still satisfy the predicate; their stored columns that aren't
-                    # recomputed carry over from the row that was just soft-deleted
-                    view_plans.append(
-                        Planner.create_view_update_plan(
-                            view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
-                        )
-                    )
-                    # rows that satisfy the predicate now and weren't in the view; nothing to carry over
-                    view_plans.append(
-                        Planner.create_view_load_plan(
-                            view_tv.path, created_at_current_version=updated_bases, exclude_existing_rows=True
-                        )
-                    )
-                elif len(recomputed_cols) > 0:
-                    view_plans.append(
-                        Planner.create_view_update_plan(
-                            view_tv.path, recompute_targets=recomputed_cols, created_at_current_version=updated_bases
-                        )
-                    )
-
-                if len(view_plans) > 0:
-                    view_tv.bump_version(timestamp, bump_schema_version=False)
-                status = view_tv._propagate_update(
-                    view_plans,
-                    None,
-                    recomputed_view_cols,
-                    modified_cols,
-                    base_versions=base_versions,
-                    timestamp=timestamp,
-                    cascade=True,
-                    base_membership_change=membership_change,
-                )
-                result += status.to_cascade()
+            if len(view_plans) > 0:
+                view_tv.bump_version(timestamp, bump_schema_version=False)
+            status = view_tv._propagate_update(
+                view_plans,
+                None,
+                recomputed_view_cols,
+                modified_cols,
+                base_versions=base_versions,
+                timestamp=timestamp,
+                base_membership_change=membership_change,
+            )
+            result += status.to_cascade()
 
         if len(plans) > 0:
             self.set_version_update_status(result)

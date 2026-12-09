@@ -123,16 +123,17 @@ async def chat_completions(
     if tool_choice is not None and not tool_choice['parallel_tool_calls']:
         model_kwargs['parallel_tool_calls'] = False
 
-    # Prepare OpenRouter-specific parameters for extra_body
-    extra_body: dict[str, Any] = {}
-    if provider is not None:
-        extra_body['provider'] = provider
-    if transforms is not None:
-        extra_body['transforms'] = transforms
+    extra_body = model_kwargs.pop('extra_body', None)
+    if provider is not None or transforms is not None:
+        extra_body = dict(extra_body or {})
+        if provider is not None:
+            extra_body['provider'] = provider
+        if transforms is not None:
+            extra_body['transforms'] = transforms
 
     # Make the API call
     result = await _openrouter_client().chat.completions.create(
-        messages=messages, model=model, extra_body=extra_body if extra_body else None, **model_kwargs
+        messages=messages, model=model, extra_body=extra_body, **model_kwargs
     )
     return result.model_dump(mode='json')
 
