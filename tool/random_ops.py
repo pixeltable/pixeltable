@@ -19,6 +19,7 @@ import PIL.Image
 
 import pixeltable as pxt
 from pixeltable.config import Config
+from tool.random_ops_udfs import hash_embedding
 from tool.worker_harness import run_workers
 
 
@@ -46,6 +47,9 @@ _EXPECTED_ERROR_PATTERNS = (
     re.compile(r"Cannot use if_exists=.+ with the same name as one of the view's own ancestors"),
     re.compile(r'Column .+ cannot become nullable: non-nullable columns depend on it.+'),
     re.compile(r'Cannot drop base table column .+'),
+    re.compile(r'A schema change is in progress.+'),
+    re.compile(r'No embedding index found for column .+'),
+    re.compile(r'Index .+ not found for column .+'),
 )
 
 
@@ -69,12 +73,17 @@ def is_expected(e: Exception) -> tuple[bool, str]:
 # with is_read_op=True are considered.
 TABLE_OPS = (
     ('query', 100, True),
+    ('similarity_query', 20, True),
     ('insert_rows', 30, False),
     ('update_rows', 15, False),
+    ('update_hot_row', 15, False),
     ('delete_rows', 15, False),
+    ('reinsert_hot_row', 5, False),
     ('add_data_column', 5, False),
     ('add_computed_column', 5, False),
     ('drop_column', 3, False),
+    ('add_embedding_index', 2, False),
+    ('drop_embedding_index', 1, False),
     ('create_view', 5, False),
     ('rename_view', 5, False),
     ('alter_column_nullable', 1, False),
@@ -119,11 +128,15 @@ INITIAL_ROWS: list[dict[str, Any]] = [
 # of filters that are overlapping but not nested.
 PRIMES = (23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
 
+EMBEDDING_IDX_NAME = 'bc_string_idx'
+
 
 # Configuration options with reasonable default values; they can be tuned via -D commandline parameters.
 @dataclasses.dataclass
 class RandomTableOpsConfig:
-    num_base_tables: int = 4  # number of base tables to maintain (they will be occasionally dropped and recreated)
+    # number of base tables of each kind to maintain (they will be occasionally dropped and recreated)
+    num_versioned_base_tables: int = 4
+    num_operational_base_tables: int = 4
     num_column_names: int = 100  # number of possible column names (c0 ... c{n-1})
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
@@ -136,7 +149,10 @@ class RandomTableOps:
     Runs random table operations on a single worker.
 
     The operations will run over a configurable number of base table names. The base tables will be created and dropped
-    from time to time, but always using the same fixed pool of names, 'tbl_0' ... 'tbl_{n-1}'.
+    from time to time, but always using the same fixed pool of names: 'tbl_0' ... 'tbl_{n-1}' for data-versioned
+    tables and 'op_tbl_0' ... 'op_tbl_{m-1}' for operational tables. Operational tables have no views, since views of
+    operational tables are not supported yet.
+    TODO(PXT-1277): create views of operational tables once they are supported.
 
     Optionally, the worker can be configured to be read-only, in which case it will be limited to running queries (no
     operations that modify table data or schemas).
@@ -156,7 +172,8 @@ class RandomTableOps:
     logger = logging.getLogger('pixeltable.random_ops')
 
     config: RandomTableOpsConfig
-    base_table_names: tuple[str, ...]
+    versioned_base_table_names: tuple[str, ...]
+    operational_base_table_names: tuple[str, ...]
     random_ops: list[tuple[float, Callable]]
 
     worker_id: int
@@ -178,7 +195,8 @@ class RandomTableOps:
         self._op_counts: dict[str, int] = {name: 0 for name, *_ in TABLE_OPS}
         self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
         self._last_flush_ts: float = 0.0
-        self.base_table_names = tuple(f'tbl_{i}' for i in range(config.num_base_tables))
+        self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
+        self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
 
         selected_ops: set[str]
         if include_only_ops:
@@ -255,16 +273,32 @@ class RandomTableOps:
             schema[col_name] = col_type | None if random.random() < 0.2 else col_type
         return schema
 
-    def get_random_tbl(self, allow_base_tbl: bool = True, allow_view: bool = True) -> pxt.Table | None:
+    def get_random_tbl(
+        self, allow_base_tbl: bool = True, allow_view: bool = True, allow_operational: bool = True
+    ) -> pxt.Table | None:
+        names = self.versioned_base_table_names
+        if allow_operational:
+            names += self.operational_base_table_names
+        if len(names) == 0:
+            return None
         # Occasionally it happens that we get a list of views, but by the time we try to get one of them, it has been
         # dropped by another process. So we wrap the whole operation in a while loop and keep trying until it succeeds.
         # (At least 99% of the time it succeeds on the first try.)
         while True:
-            name = random.choice(self.base_table_names)
+            name = random.choice(names)
+            is_operational = name in self.operational_base_table_names
             # If the table does not already exist, create it and populate with some initial data
-            t = pxt.create_table(name, source=INITIAL_ROWS, schema_overrides=self.make_schema(), if_exists='ignore')
+            t = pxt.create_table(
+                name,
+                source=INITIAL_ROWS,
+                schema_overrides=self.make_schema(),
+                if_exists='ignore',
+                _is_data_versioned=not is_operational,
+            )
             if not allow_view:
                 return t  # View not allowed
+            if is_operational:
+                return t if allow_base_tbl else None
             if allow_base_tbl and random.uniform(0, 1) < 0.5:
                 return t  # Return base table 50% of the time
             view_names = t.list_views()
@@ -280,6 +314,15 @@ class RandomTableOps:
         num_rows = int(random.uniform(50, 100))
         res = t.sample(n=num_rows).collect()
         return success(f'Collected {len(res)} rows from {self.tbl_descr(t)}.')
+
+    def similarity_query(self) -> OpResult:
+        t = self.get_random_tbl()
+        if EMBEDDING_IDX_NAME not in t.get_metadata()['indexes']:
+            return success(f'No embedding index in {self.tbl_descr(t)}.')
+        # the bc_string of an INITIAL_ROWS row, so an exact match is likely present unless updated or deleted
+        sim = t.bc_string.similarity(string=f'str_{random.randrange(len(INITIAL_ROWS))}', idx=EMBEDDING_IDX_NAME)
+        res = t.select(t.bc_string, sim=sim).order_by(sim, asc=False).limit(10).collect()
+        return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
 
     def insert_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
@@ -346,16 +389,23 @@ class RandomTableOps:
             random_data = np.random.randint(0, 16, size=(128, 128, 4), dtype=np.uint8)
             return PIL.Image.fromarray(random_data, 'RGBA')
 
+    @staticmethod
+    def update_values(t: pxt.Table) -> dict[str, Any]:
+        return {'bc_string': t.bc_string + '_u', 'bc_float': t.bc_float + 1.9, 'bc_bool': ~t.bc_bool}
+
     def update_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
-        # TODO: We should also do updates/deletes that can be carried out without a full table scan.
-        us = t.where(t.bc_int % p == 0).update(
-            {'bc_string': t.bc_string + '_u', 'bc_float': t.bc_float + 1.9, 'bc_bool': ~t.bc_bool}
-        )
+        us = t.where(t.bc_int % p == 0).update(self.update_values(t))
         return success(
             f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
         )
+
+    def update_hot_row(self) -> OpResult:
+        t = self.get_random_tbl(allow_view=False)
+        key = random.randrange(len(INITIAL_ROWS))
+        us = t.where(t.bc_int == key).update(self.update_values(t))
+        return success(f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.')
 
     def delete_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
@@ -364,6 +414,14 @@ class RandomTableOps:
         n_del = us.row_count_stats.deleted_rows
         tbl = self.tbl_descr(t)
         return success(f'Deleted {n_del} rows from {tbl} where bc_int % {p} == 0.')
+
+    def reinsert_hot_row(self) -> OpResult:
+        t = self.get_random_tbl(allow_view=False)
+        key = random.randrange(len(INITIAL_ROWS))
+        us = t.where(t.bc_int == key).delete()
+        n_del = us.row_count_stats.deleted_rows
+        t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
+        return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
 
     def add_data_column(self) -> OpResult:
         t = self.get_random_tbl()
@@ -392,8 +450,30 @@ class RandomTableOps:
         t.drop_column(cname, if_not_exists='ignore')
         return success(f'Dropped column {cname!r} from {self.tbl_descr(t)}.')
 
+    def add_embedding_index(self) -> OpResult:
+        t = self.get_random_tbl()
+        try:
+            t.add_embedding_index(t.bc_string, idx_name=EMBEDDING_IDX_NAME, embedding=hash_embedding)
+        except pxt.AlreadyExistsError as e:
+            if e.error_code != pxt.ErrorCode.INDEX_ALREADY_EXISTS:
+                raise
+            return success(f'Embedding index {EMBEDDING_IDX_NAME!r} already exists in {self.tbl_descr(t)}.')
+        return success(f'Added embedding index {EMBEDDING_IDX_NAME!r} to {self.tbl_descr(t)}.')
+
+    def drop_embedding_index(self) -> OpResult:
+        t = self.get_random_tbl()
+        try:
+            t.drop_embedding_index(idx_name=EMBEDDING_IDX_NAME)
+        except pxt.NotFoundError as e:
+            if e.error_code != pxt.ErrorCode.INDEX_NOT_FOUND:
+                raise
+            return success(f'No embedding index {EMBEDDING_IDX_NAME!r} to drop in {self.tbl_descr(t)}.')
+        return success(f'Dropped embedding index {EMBEDDING_IDX_NAME!r} from {self.tbl_descr(t)}.')
+
     def create_view(self) -> OpResult:
-        t = self.get_random_tbl()  # Allows views on views
+        t = self.get_random_tbl(allow_operational=False)  # Allows views on views
+        if t is None:
+            return success('No data-versioned tables to create a view on.')
         n = int(random.uniform(0, self.config.num_view_names))
         vname = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
         p = random.choice(PRIMES)
@@ -401,7 +481,7 @@ class RandomTableOps:
         return success(f'Created view {vname!r} on {self.tbl_descr(t)}.')
 
     def rename_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False)  # Must be a view
+        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)  # Must be a view
         if t is None:
             return success('No views to rename.')
         n = int(random.uniform(0, self.config.num_view_names))
@@ -413,7 +493,7 @@ class RandomTableOps:
         return success(f'Renamed view {old_descr} to {new_name!r}.')
 
     def drop_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False)
+        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)
         if t is None:
             return success('No views to drop.')
         descr = self.tbl_descr(t)  # a dropped handle can't describe itself
@@ -614,6 +694,13 @@ def main() -> None:
                     f'(of type `{type(field).__name__}`) to value {value!r}: {e}'
                 )
                 sys.exit(1)
+
+    if config.num_versioned_base_tables < 0 or config.num_operational_base_tables < 0:
+        print('-D: num_versioned_base_tables and num_operational_base_tables must be non-negative')
+        sys.exit(1)
+    if config.num_versioned_base_tables + config.num_operational_base_tables == 0:
+        print('-D: at least one of num_versioned_base_tables and num_operational_base_tables must be positive')
+        sys.exit(1)
 
     config_dict = dataclasses.asdict(config)
     print(json.dumps(config_dict, indent=4))
