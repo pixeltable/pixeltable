@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Number of the PR to assess; leave empty to choose PRs as the hourly run does
+        description: Number of the PR to assess; leave empty to assess the PRs that have no assessment yet, up to a limit
         required: false
       retry_failed:
         description: Without a PR number, also reassess PRs whose assessment did not complete
