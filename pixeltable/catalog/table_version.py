@@ -136,8 +136,8 @@ class ViewPropagationInput:
     # computed columns of the target table and its views that depend on modified_cols
     recomputed_cols: list[Column]
     # the target table's next_row_id before the insert; among the rows created at the current version, a lower rowid
-    # means an updated row; the first rowid column of every view row contains its target table rowid, so this boundary
-    # applies at every level of views; None for an operational table or an operation without inserts
+    # means an updated row, and a greater or equal rowid means an inserted row. Views inherit rowids from their bases,
+    # so the same logic applies to views at every level. None for an operational table or an operation without inserts
     first_inserted_rowid: int | None
 
 

@@ -1628,7 +1628,7 @@ class TestView:
         assert contents() == contents_before
         assert num_versions() == num_versions_before
 
-        # an upsert that matches no row only inserts
+        # an upsert that matches no existing row and only inserts
         validate_update_status(
             t.batch_update([{'id': 5, 'x': 50, 'n': 2}, {'id': 6, 'x': 6, 'n': 1}], if_not_exists='insert'),
             expected_row_counts=RowCountStats(inserted_rows=2),
@@ -1643,7 +1643,8 @@ class TestView:
             nv.batch_update([{'_rowid': (999,), 'note': 'x'}], if_not_exists='insert')
 
     def test_upsert_of_column_without_view_dependents(self, db_root: DatabaseRoot) -> None:
-        """Upserting a column that no view depends on writes only the new rows to the views."""
+        """batch_update with insert that updates only the column that no view depends on. Only the new rows should be
+        propagated to the views."""
         p = db_root.make_catalog_path
         t = pxt.create_table(
             p('tbl'), {'id': pxt.Int, 'x': pxt.Int | None, 'note': pxt.String | None}, primary_key='id'
