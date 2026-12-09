@@ -340,6 +340,22 @@ class TestTable:
         tbl = pxt.get_table(p('test'))
         assert tbl._id == id_before
 
+    @pytest.mark.db_roots('local', reason='monkeypatches the in-process catalog')
+    def test_create_if_exists_ignore_skips_dir_lock(
+        self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p = db_root.make_catalog_path
+        schema = {'c1': pxt.Int}
+        tbl = pxt.create_table(p('test'), schema)
+
+        def fail_dir_xlock(**kwargs: Any) -> None:
+            raise AssertionError('directory X-lock')
+
+        monkeypatch.setattr(get_runtime().catalog, '_acquire_dir_xlock', fail_dir_xlock)
+        assert pxt.create_table(p('test'), schema, if_exists='ignore')._id == tbl._id
+        with pytest.raises(AssertionError, match='directory X-lock'):
+            pxt.create_table(p('test2'), schema, if_exists='ignore')
+
     def test_move(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         pxt.create_table(p('tbl1'), {'c1': pxt.Int | None})
