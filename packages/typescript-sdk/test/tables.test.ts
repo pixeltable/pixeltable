@@ -233,6 +233,9 @@ test('cursor() pages in insertion order until a short page', async () => {
   assert.deepEqual(seen, [1, 2, 3, 4, 5]);
   const offsets = requests.slice(1).map((r) => queryOf(r.head)['offset_val']['val']);
   assert.deepEqual(offsets, [0, 2, 4]);
+  for (const batchSize of [0, -1, 1.5]) {
+    await assert.rejects(t.cursor({ batchSize }).next(), /cursor\(\) takes a batchSize of 1 or more/);
+  }
 });
 
 test("an iterator view's insertion order has a rowid component for itself and one for its base", async () => {
@@ -304,4 +307,37 @@ test("a view made from a select list has only its own columns, as Python's Table
   // distinct() without a select list groups by the visible columns, as in Query.distinct()
   await tableOf(handle).distinct().collect();
   assert.deepEqual(queryOf(daemon.requests.at(-1)!.head)['group_by_clause'], [{ ...ref(0), tbl_id: 'v1', col_tbl_id: 'v1' }]);
+});
+
+test('a write that the daemon withholds for stale metadata goes again, encoded against the refreshed metadata', async () => {
+  // the refreshed metadata has title under a new column id, as after it was dropped and added again elsewhere
+  const refreshed = [
+    tableMd('t1', {
+      '0': col('id', { _classname: 'IntType', nullable: false }),
+      '7': col('title', { _classname: 'StringType', nullable: false }),
+    }),
+  ];
+  const requests: Head[] = [];
+  const transport: Transport = {
+    async post(_path, body) {
+      const req = unframe(body).head;
+      requests.push(req);
+      if (req['method'] === 'get_table') {
+        return frame({ result: ITEMS, error: null, current_md: null, is_stale_md: false }, []);
+      }
+      const stale = requests.filter((r) => r['method'] === 'delete').length === 1;
+      return frame(
+        { result: STATUS(), error: null, current_md: stale ? refreshed : null, is_stale_md: stale },
+        [],
+      );
+    },
+    async get() {
+      throw new Error('no media here');
+    },
+  };
+  const t = tableOf(await TableHandle.open('pxt://local:db/items', transport));
+  await t.delete(t.title.eq('Heat'));
+  const deletes = requests.filter((r) => r['method'] === 'delete');
+  const titleId = (r: Head) => r['args']['where']['v']['components'][0]['col_id'];
+  assert.deepEqual(deletes.map(titleId), [1, 7]);
 });

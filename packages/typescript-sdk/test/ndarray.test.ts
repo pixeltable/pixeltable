@@ -22,6 +22,9 @@ const NUMPY = {
   // [0.5, -2], float16
   float16:
     'k05VTVBZAQB2AHsnZGVzY3InOiAnPGYyJywgJ2ZvcnRyYW5fb3JkZXInOiBGYWxzZSwgJ3NoYXBlJzogKDIsKSwgfSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAoAOADA',
+  // ['a\x00b', 'cd'], whose second string numpy pads with a NUL
+  strNul:
+    'k05VTVBZAQB2AHsnZGVzY3InOiAnPFUzJywgJ2ZvcnRyYW5fb3JkZXInOiBGYWxzZSwgJ3NoYXBlJzogKDIsKSwgfSAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAphAAAAAAAAAGIAAABjAAAAZAAAAAAAAAA=',
   // np.arange(6, dtype=np.int32).reshape(2, 3).T, which np.save() writes in Fortran order
   fortran:
     'k05VTVBZAQB2AHsnZGVzY3InOiAnPGk0JywgJ2ZvcnRyYW5fb3JkZXInOiBUcnVlLCAnc2hhcGUnOiAoMywgMiksIH0gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAoAAAAAAQAAAAIAAAADAAAABAAAAAUAAAA=',
@@ -50,6 +53,11 @@ test('an array written here is the file numpy writes', () => {
   assert.deepEqual(ndarray(['ab', 'çd']).toNpy(), bytes(NUMPY.str));
   assert.deepEqual(ndarray([0.5, -2], 'float16').toNpy(), bytes(NUMPY.float16));
   assert.deepEqual(new NDArray('int32', [], new Int32Array([7])).toNpy(), bytes(NUMPY.scalar));
+});
+
+test('a string keeps a NUL inside it, and loses the NULs that pad it, as in numpy', () => {
+  assert.deepEqual(NDArray.fromNpy(bytes(NUMPY.strNul)).toList(), ['a\u0000b', 'cd']);
+  assert.deepEqual(NDArray.fromNpy(ndarray(['a\u0000b', 'cd']).toNpy()).toList(), ['a\u0000b', 'cd']);
 });
 
 test('an array in Fortran order reads back in C order, and a Buffer reads as its own bytes', () => {

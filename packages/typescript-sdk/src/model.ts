@@ -128,6 +128,21 @@ function nameBase(model: DefinedModel): object {
   return cls ?? model;
 }
 
+// the base class that each TableModel(name) call of a model base returned, by folded table name
+const baseModels = new WeakMap<object, ReadonlyMap<string, ModelClass>>();
+
+/**
+ * The tables that a model base among values defines with no model class among values, by name: a schema file's
+ * exports, where such a table would otherwise drop out of the schema unnoticed.
+ */
+export function unexportedTables(values: readonly unknown[]): string[] {
+  const exported = new Set(values.filter(isModelClass).map(nameBase));
+  return values
+    .flatMap((value) => [...(baseModels.get(value as object)?.values() ?? [])])
+    .filter((base) => !exported.has(base))
+    .map((base) => base[MODEL_INFO].name);
+}
+
 /** What `pxt.modelBase()` returns: `TableModel(name)` for each model's base class, and `TableModel.bindAll(dir)`. */
 export interface ModelBaseFactory {
   (name: string, options?: ModelOptions): ModelClass;
@@ -184,7 +199,9 @@ export function modelBase(): ModelBaseFactory {
       boundHandles.set(base, handle);
     }
   };
-  return Object.assign(factory, { bindAll });
+  const modelBaseFactory = Object.assign(factory, { bindAll });
+  baseModels.set(modelBaseFactory, registered);
+  return modelBaseFactory;
 }
 
 /** The columns a view inherits, with the expression class of each: its base's, then its iterator's outputs. */

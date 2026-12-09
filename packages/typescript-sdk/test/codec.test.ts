@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { modelSpec } from '../src/codec.ts';
+import { unexportedTables } from '../src/model.ts';
 import { json, string } from '../src/generated/functions/index.ts';
 import * as pxt from '../src/index.ts';
 
@@ -144,4 +145,18 @@ test('a model base refuses a second model with the same table name', () => {
   Base('films');
   assert.throws(() => Base('Films'), /two models on one model base have the table name 'Films'/);
   pxt.modelBase()('films'); // another base may reuse it
+});
+
+test('a table the model base defines with no exported class is found, so that it cannot drop out of the schema', () => {
+  const Base = pxt.modelBase();
+  class Shown extends Base('shown') {
+    title = pxt.string();
+  }
+  class Hidden extends Base('hidden') {
+    title = pxt.string();
+  }
+  assert.deepEqual(unexportedTables([Base, Shown]), ['hidden']);
+  assert.deepEqual(unexportedTables([Base, Shown, Hidden]), []);
+  // without its model base, a file's exports give no way to see what it defines
+  assert.deepEqual(unexportedTables([Shown]), []);
 });

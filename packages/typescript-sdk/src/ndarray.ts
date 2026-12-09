@@ -180,13 +180,13 @@ export class NDArray<D extends DType = DType> {
       const width = Number(unicode[1]);
       const chars = new DataView(body.buffer);
       const strings = Array.from({ length: size }, (_, i) => {
-        const codes: number[] = [];
-        for (let j = 0; j < width; j++) {
-          const c = chars.getUint32((i * width + j) * 4, true);
-          if (c === 0) break;
-          codes.push(c);
+        const codes = Array.from({ length: width }, (_, j) => chars.getUint32((i * width + j) * 4, true));
+        // a string shorter than the width is padded with NULs, which numpy strips; it keeps a NUL inside the string
+        let end = width;
+        while (end > 0 && codes[end - 1] === 0) {
+          end--;
         }
-        return String.fromCodePoint(...codes);
+        return String.fromCodePoint(...codes.slice(0, end));
       });
       return new NDArray('str', shape, ordered(strings));
     }

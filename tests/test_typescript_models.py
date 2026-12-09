@@ -378,6 +378,39 @@ class TestTypescriptModels:
         with pxt_raises(pxt.ErrorCode.INVALID_SCHEMA, match=match):
             typescript.models_from_export({'v': 1, 'models': [films, view]}, module='app')
 
+    def test_positional_and_keyword_arguments(self, db_root: DatabaseRoot) -> None:
+        """An argument passed by position and the same argument passed by name diff as equal: the TypeScript wrappers
+        pass every optional parameter by name, so `round({ digits: 1 })` and Python's `round(1)` define one column."""
+        root = db_root.make_catalog_path('')
+
+        def python_model(by_name: bool) -> Any:
+            TableModel = pxt.model_base()  # noqa: N806
+
+            class Films(TableModel, name='films'):
+                margin: pxt.Float | None
+                # the method form, as the TypeScript replay makes it
+                roi_pct = (margin * 100).round(digits=1) if by_name else (margin * 100).round(1)  # type: ignore[attr-defined]  # noqa: F821
+
+            return TableModel
+
+        mul = {'op': 'mul', 'args': [{'col': 'margin'}, 100]}
+        ts_model = typescript.models_from_export(
+            _export(
+                [
+                    ['margin', {'type': {'type': 'float', 'nullable': True}}],
+                    ['roi_pct', {'value': {'method': 'round', 'on': mul, 'args': [], 'kwargs': {'digits': 1}}}],
+                ]
+            ),
+            module='app',
+        )
+        python_model(by_name=False).update_all(root)
+        assert ts_model.get_model_diff(root)['films'].resolution == 'up_to_date'
+        assert python_model(by_name=True).get_model_diff(root)['films'].resolution == 'up_to_date'
+
+        pxt.drop_table(db_root.make_catalog_path('films'))
+        ts_model.update_all(root)
+        assert python_model(by_name=False).get_model_diff(root)['films'].resolution == 'up_to_date'
+
     def test_schema_changes(self, db_root: DatabaseRoot) -> None:
         root = db_root.make_catalog_path('')
         typescript.models_from_export(_export(_FILMS_COLUMNS), module='app').update_all(root)

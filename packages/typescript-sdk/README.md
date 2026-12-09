@@ -31,6 +31,10 @@ order, with each computed value as a tree of names (`{"method": "upper", "on": {
 that tree through the Python expression DSL, so types, function signatures and error messages are Python's own, and
 then reconciles the tables as it does for a Python schema.
 
+The schema is the models the file exports. A file that exports its model base must export a class for each of the
+base's tables, so that a table cannot drop out of the schema because its `export` went missing; to take a table out,
+delete its class, and `pxt schema prune` then drops it.
+
 ## Functions
 
 Every function in `pixeltable.functions` has a wrapper, generated from its Python signature. A function that Python

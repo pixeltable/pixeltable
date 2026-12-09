@@ -29,15 +29,39 @@ interface ColumnMd {
   readonly colId: number;
   readonly type: TypeSpec | undefined;
   readonly isComputed: boolean;
+  /** The version its table is pinned at, or null for the live table. */
+  readonly tblEffectiveVersion: number | null;
+}
+
+interface ChainEntry {
+  readonly id: string;
+  readonly version: number;
+  /** The version a snapshot pins this table at, or null for the live table. */
+  readonly effectiveVersion: number | null;
+  readonly isComponentView: boolean;
 }
 
 interface TableMd {
-  /** The table and its bases, the table first: each one's id and version, and whether it is an iterator view. */
-  readonly chain: readonly { readonly id: string; readonly version: number; readonly isComponentView: boolean }[];
+  /** The table opened: for a pure snapshot, a table outside the chain. */
+  readonly tableId: string;
+  /** The tables a query reads, the table first, as Python's TableMdPath has them. */
+  readonly chain: readonly ChainEntry[];
   readonly columns: ReadonlyMap<string, ColumnMd>;
   /** The names of the embedding indexes on each column, by `<table id>/<column id>`. */
   readonly embeddingIndexes: ReadonlyMap<string, readonly string[]>;
 }
+
+interface ViewMd {
+  readonly is_snapshot?: boolean;
+  readonly predicate?: unknown;
+  readonly sample_clause?: unknown;
+  readonly iterator_call?: unknown;
+  readonly include_base_columns?: boolean;
+  /** Each base's id and the version the view pins it at, or null for the live base. */
+  readonly base_versions?: readonly (readonly [string, number | null])[];
+}
+
+type VersionMd = Record<string, Record<string, unknown>>;
 
 const TYPE_NAMES: Record<string, TypeName> = {
   StringType: 'string',
@@ -68,18 +92,49 @@ function typeSpec(colType: { _classname: string; nullable: boolean; numpy_dtype?
   return type === 'array' && dtype != null ? { type, nullable: colType.nullable, dtype: dtype as DType } : { type, nullable: colType.nullable };
 }
 
+/**
+ * The tables a query reads and the version each is pinned at, as Python's TableMdPath.from_md() works them out. A pure
+ * snapshot (a snapshot with no filter, sample or columns of its own) has no table of its own, so it reads its bases
+ * at the versions it pins. Another snapshot pins itself and every base at the versions the metadata holds. A live view
+ * pins a base only where its base_versions pins it.
+ */
+function pinnedChain(mds: readonly VersionMd[]): { levels: readonly VersionMd[]; versions: (number | null)[] } {
+  const tblMd = mds[0]!['tbl_md']!;
+  const viewMd = tblMd['view_md'] as ViewMd | null | undefined;
+  const baseVersions = (viewMd?.base_versions ?? []).map(([, version]) => version);
+  const pure =
+    viewMd?.is_snapshot === true &&
+    viewMd.predicate == null &&
+    viewMd.sample_clause == null &&
+    Object.keys((tblMd['column_md'] ?? {}) as object).length === 0;
+  if (pure) {
+    return { levels: mds.slice(1), versions: baseVersions };
+  }
+  if (viewMd?.is_snapshot === true) {
+    return { levels: mds, versions: mds.map((md) => Number(md['version_md']!['version'])) };
+  }
+  return { levels: mds, versions: [null, ...baseVersions] };
+}
+
 function parseMd(mdList: unknown[]): TableMd {
-  const chain: { id: string; version: number; isComponentView: boolean }[] = [];
+  const mds = mdList.map((tagged) => (tagged as { v: VersionMd }).v);
+  const { levels, versions } = pinnedChain(mds);
+  const chain: ChainEntry[] = [];
   const columns = new Map<string, ColumnMd>();
   const embeddingIndexes = new Map<string, string[]>();
   // a view made from a select list hides its base's columns, and so every level below, as in TablePath.column_md()
   let visible = true;
-  for (const tagged of mdList) {
-    const md = (tagged as { v: Record<string, Record<string, unknown>> }).v;
+  for (const [level, md] of levels.entries()) {
     const tblMd = md['tbl_md']!;
     const tblId = String(tblMd['tbl_id']);
-    const viewMd = tblMd['view_md'] as { iterator_call?: unknown; include_base_columns?: boolean } | null | undefined;
-    chain.push({ id: tblId, version: Number(md['version_md']!['version']), isComponentView: viewMd?.iterator_call != null });
+    const viewMd = tblMd['view_md'] as ViewMd | null | undefined;
+    const effectiveVersion = versions[level] ?? null;
+    chain.push({
+      id: tblId,
+      version: Number(md['version_md']!['version']),
+      effectiveVersion,
+      isComponentView: viewMd?.iterator_call != null,
+    });
     const columnMd = tblMd['column_md'] as Record<string, { schema_version_drop: number | null }>;
     const indexMd = (tblMd['index_md'] ?? {}) as Record<
       string,
@@ -105,11 +160,12 @@ function parseMd(mdList: unknown[]): TableMd {
         colId: Number(id),
         type: typeSpec(col.col_type),
         isComputed: col.value_expr !== null,
+        tblEffectiveVersion: effectiveVersion,
       });
     }
     visible &&= viewMd?.include_base_columns !== false;
   }
-  return { chain, columns, embeddingIndexes };
+  return { tableId: String(mds[0]!['tbl_md']!['tbl_id']), chain, columns, embeddingIndexes };
 }
 
 /** The result of a write: the rows it touched, and the cells that failed to compute. */
@@ -220,9 +276,9 @@ export class TableHandle {
     return {
       _classname: 'ColumnRef',
       tbl_id: this.#md.chain[0]!.id,
-      effective_version: null,
+      effective_version: this.#md.chain[0]!.effectiveVersion,
       col_tbl_id: col.tblId,
-      col_tbl_effective_version: null,
+      col_tbl_effective_version: col.tblEffectiveVersion,
       col_id: col.colId,
       perform_validation: false,
     };
@@ -242,9 +298,9 @@ export class TableHandle {
       return {
         _classname: 'RowidRef',
         tbl_id: chain[0]!.id,
-        effective_version: null,
+        effective_version: chain[0]!.effectiveVersion,
         normalized_base_id: chain[level]!.id,
-        normalized_base_effective_version: null,
+        normalized_base_effective_version: chain[level]!.effectiveVersion,
         idx,
       };
     });
@@ -270,26 +326,48 @@ export class TableHandle {
     }
     return {
       idx_name: idx ?? names[0],
-      table_version_key: { id: this.#md.chain[0]!.id, effective_version: null },
+      table_version_key: { id: this.#md.chain[0]!.id, effective_version: this.#md.chain[0]!.effectiveVersion },
       qcol_id: { tbl_id: col.tblId, col_id: col.colId },
     };
   }
 
-  /** TablePathKey.as_dict(): the live table, or the versions this client last read. */
-  pathKey(snapshot: boolean): PyDict | null {
+  /** TablePathKey.as_dict() of the tables a query reads, each at the version it is pinned at, or live. */
+  pathKey(): PyDict | null {
+    return this.#chainKey((entry) => entry.effectiveVersion);
+  }
+
+  /** The versions of the tables that this client last read, which the daemon checks a write against. */
+  snapshotKey(): PyDict | null {
+    return this.#chainKey((entry) => entry.version);
+  }
+
+  #chainKey(version: (entry: ChainEntry) => number | null): PyDict | null {
     let key: PyDict | null = null;
     for (const entry of [...this.#md.chain].reverse()) {
-      key = { tbl_version: { id: entry.id, effective_version: snapshot ? entry.version : null }, base: key };
+      key = { tbl_version: { id: entry.id, effective_version: version(entry) }, base: key };
     }
     return key;
   }
 
-  /** A table method, retried against refreshed metadata when the daemon reports that this client's is behind. */
-  async mutate(method: string, args: Record<string, unknown>, parts: readonly Uint8Array[] = []): Promise<RpcResponse> {
+  /**
+   * A table method, retried against refreshed metadata when the daemon reports that this client's is behind. build
+   * encodes its arguments, with their binary parts appended to parts, against the metadata of each attempt, since a
+   * column's id or type can differ in the refreshed metadata.
+   */
+  async mutate(method: string, build: (parts: Uint8Array[]) => Promise<Record<string, unknown>>): Promise<RpcResponse> {
     for (;;) {
+      const parts: Uint8Array[] = [];
+      const args = await build(parts);
       const response = await call(
         this.#transport,
-        { class_name: 'Table', method, args, path_key: this.pathKey(false), snapshot_path_key: this.pathKey(true) },
+        {
+          class_name: 'Table',
+          method,
+          args,
+          // the table this handle opened, as Python's TableProxy names it
+          path_key: { tbl_version: { id: this.#md.tableId, effective_version: null }, base: null },
+          snapshot_path_key: this.snapshotKey(),
+        },
         parts,
       );
       if (response.current_md != null) {
@@ -336,56 +414,64 @@ export class TableHandle {
   }
 
   async insert(rows: readonly object[], options: InsertOptions = {}): Promise<UpdateStatus> {
-    const parts: Uint8Array[] = [];
-    const response = await this.mutate(
-      'insert',
-      {
-        rows: await this.#encodeRows(rows, parts),
-        on_error: options.onError ?? 'abort',
-        if_exists: options.ifExists ?? 'error',
-        print_stats: false,
-        return_rows: options.returnRows ?? false,
-      },
-      parts,
-    );
+    const response = await this.mutate('insert', async (parts) => ({
+      rows: await this.#encodeRows(rows, parts),
+      on_error: options.onError ?? 'abort',
+      if_exists: options.ifExists ?? 'error',
+      print_stats: false,
+      return_rows: options.returnRows ?? false,
+    }));
     return this.#status(response);
   }
 
+  /** The Expr argument of a filter, or null for every row. */
+  #where(where: AnyExpr | undefined, columnNames: ColumnNames): PyDict | null {
+    return where === undefined ? null : { $pxt: 'Expr', v: encodeFor(this, columnNames, where) };
+  }
+
   /** Sets columns to values, or to expressions over the row, where `where` holds; values maps column to value. */
-  async update(values: object, where: PyDict | null, options: { returnRows?: boolean } = {}): Promise<UpdateStatus> {
-    const parts: Uint8Array[] = [];
-    const response = await this.mutate(
-      'update',
-      {
-        value_spec: await this.encodeRow(values, parts),
-        where: where === null ? null : { $pxt: 'Expr', v: where },
+  async update(
+    values: object,
+    where: AnyExpr | undefined,
+    columnNames: ColumnNames,
+    options: { returnRows?: boolean } = {},
+  ): Promise<UpdateStatus> {
+    const response = await this.mutate('update', async (parts) => {
+      const spec = Object.fromEntries(
+        Object.entries(values).map(([name, value]) => [
+          name,
+          value instanceof Expr ? encodedExpr(encodeFor(this, columnNames, value as AnyExpr)) : value,
+        ]),
+      );
+      return {
+        value_spec: await this.encodeRow(spec, parts),
+        where: this.#where(where, columnNames),
         return_rows: options.returnRows ?? false,
-      },
-      parts,
-    );
+      };
+    });
     return this.#status(response);
   }
 
   async batchUpdate(rows: readonly object[], options: BatchUpdateOptions = {}): Promise<UpdateStatus> {
-    const parts: Uint8Array[] = [];
-    const response = await this.mutate(
-      'batch_update',
-      {
-        rows: await this.#encodeRows(rows, parts),
-        if_not_exists: options.ifNotExists ?? 'error',
-        return_rows: options.returnRows ?? false,
-      },
-      parts,
-    );
+    const response = await this.mutate('batch_update', async (parts) => ({
+      rows: await this.#encodeRows(rows, parts),
+      if_not_exists: options.ifNotExists ?? 'error',
+      return_rows: options.returnRows ?? false,
+    }));
     return this.#status(response);
   }
 
-  async recomputeColumns(columns: readonly string[], where: PyDict | null, errorsOnly: boolean): Promise<UpdateStatus> {
-    const response = await this.mutate('recompute_columns', {
+  async recomputeColumns(
+    columns: readonly string[],
+    where: AnyExpr | undefined,
+    columnNames: ColumnNames,
+    errorsOnly: boolean,
+  ): Promise<UpdateStatus> {
+    const response = await this.mutate('recompute_columns', async () => ({
       columns: [...columns],
-      where: where === null ? null : { $pxt: 'Expr', v: where },
+      where: this.#where(where, columnNames),
       errors_only: errorsOnly,
-    });
+    }));
     return this.#status(response);
   }
 
@@ -395,12 +481,11 @@ export class TableHandle {
     outputs: readonly string[] | undefined,
     onError: 'abort' | 'ignore',
   ): Promise<Computed<Record<string, unknown>>[]> {
-    const parts: Uint8Array[] = [];
-    const response = await this.mutate(
-      'compute',
-      { rows: await this.#encodeRows(rows, parts), outputs: outputs === undefined ? null : [...outputs], on_error: onError },
-      parts,
-    );
+    const response = await this.mutate('compute', async (parts) => ({
+      rows: await this.#encodeRows(rows, parts),
+      outputs: outputs === undefined ? null : [...outputs],
+      on_error: onError,
+    }));
     const batch = (
       response.result as {
         v: {
@@ -424,8 +509,8 @@ export class TableHandle {
     });
   }
 
-  async delete(where: PyDict | null): Promise<UpdateStatus> {
-    return this.#status(await this.mutate('delete', { where: where === null ? null : { $pxt: 'Expr', v: where } }));
+  async delete(where: AnyExpr | undefined, columnNames: ColumnNames): Promise<UpdateStatus> {
+    return this.#status(await this.mutate('delete', async () => ({ where: this.#where(where, columnNames) })));
   }
 
   async count(query: PyDict, parts: readonly Uint8Array[] = []): Promise<number> {
@@ -645,6 +730,9 @@ export class Query<R> {
    */
   async *cursor(options: { batchSize?: number } = {}): AsyncGenerator<R> {
     const batchSize = options.batchSize ?? 1000;
+    if (!Number.isInteger(batchSize) || batchSize < 1) {
+      throw new PixeltableError('INVALID_ARGUMENT', `cursor() takes a batchSize of 1 or more, not ${batchSize}`);
+    }
     const c = this.#clauses;
     if (c.groupBy !== undefined || c.distinct === true || c.sample !== undefined || c.limit !== undefined || c.offset !== undefined) {
       yield* await this.collect();
@@ -690,7 +778,7 @@ export class Query<R> {
     const strata = sample?.stratifyBy === undefined ? [] : [sample.stratifyBy].flat();
     return {
       _classname: 'Query',
-      from_clause: { tbls: [this.#table.pathKey(false)], join_clauses: [] },
+      from_clause: { tbls: [this.#table.pathKey()], join_clauses: [] },
       select_list: c.select?.map(([e, name]) => tuple([enc(e), name])) ?? null,
       where_clause: c.where === undefined ? null : enc(c.where),
       group_by_clause: groupBy ?? null,
@@ -790,10 +878,6 @@ export class Table<R = Record<string, unknown>, I = Record<string, unknown>> {
     return new Query<R>(this.#handle, this.#columnNames);
   }
 
-  #encode(expr: AnyExpr): PyDict {
-    return encodeFor(this.#handle, this.#columnNames, expr);
-  }
-
   insert(rows: readonly I[], options?: InsertOptions): Promise<UpdateStatus<R>> {
     return this.#handle.insert(rows as readonly object[], options) as Promise<UpdateStatus<R>>;
   }
@@ -803,11 +887,7 @@ export class Table<R = Record<string, unknown>, I = Record<string, unknown>> {
    * `t.update({ budget: t.budget.mul(1.1) }, t.year.lt(2000))`.
    */
   update(values: UpdateValues<I>, where?: Expr<boolean, boolean>, options?: { returnRows?: boolean }): Promise<UpdateStatus<R>> {
-    const encoded = Object.fromEntries(
-      Object.entries(values).map(([name, value]) => [name, value instanceof Expr ? encodedExpr(this.#encode(value as AnyExpr)) : value]),
-    );
-    const condition = where === undefined ? null : this.#encode(where);
-    return this.#handle.update(encoded, condition, options) as Promise<UpdateStatus<R>>;
+    return this.#handle.update(values, where, this.#columnNames, options) as Promise<UpdateStatus<R>>;
   }
 
   /** Updates each row by its primary key, which each row includes, to the other values it gives. */
@@ -827,8 +907,9 @@ export class Table<R = Record<string, unknown>, I = Record<string, unknown>> {
       }
       return name;
     });
-    const where = options.where === undefined ? null : this.#encode(options.where);
-    return this.#handle.recomputeColumns(names, where, options.errorsOnly ?? false) as Promise<UpdateStatus<R>>;
+    return this.#handle.recomputeColumns(names, options.where, this.#columnNames, options.errorsOnly ?? false) as Promise<
+      UpdateStatus<R>
+    >;
   }
 
   /**
@@ -845,7 +926,7 @@ export class Table<R = Record<string, unknown>, I = Record<string, unknown>> {
   }
 
   delete(where?: Expr<boolean, boolean>): Promise<UpdateStatus<R>> {
-    return this.#handle.delete(where === undefined ? null : this.#encode(where)) as Promise<UpdateStatus<R>>;
+    return this.#handle.delete(where, this.#columnNames) as Promise<UpdateStatus<R>>;
   }
 
   where(predicate: Expr<boolean, boolean>): Query<R> {
