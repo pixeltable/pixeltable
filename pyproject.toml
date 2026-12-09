@@ -128,6 +128,8 @@ constraint-dependencies = [
 
 [tool.uv.workspace]
 members = ["packages/*"]
+# an npm package, not a Python project
+exclude = ["packages/typescript-sdk"]
 
 [tool.uv.sources]
 opentelemetry-instrumentation-pixeltable = { workspace = true }
@@ -272,6 +274,7 @@ exclude = [
     "/docs",
     "/local",
     "/modal-poc",
+    "/packages/typescript-sdk",
     "/tests",
     "/tool",
 ]

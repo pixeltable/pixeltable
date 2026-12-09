@@ -1,0 +1,2 @@
+# The project of the end-to-end test: `pxt schema update app.tsx pxt://local:<db>` creates its tables in a local
+# proxy, and `run.ts` reads and writes them.
