@@ -131,6 +131,20 @@ class TestMath:
             else:
                 raise AssertionError()
 
+    def test_exp_underflow(self, uses_db: None) -> None:
+        """exp() of a very negative number is 0.0 in SQL as well as in Python (Postgres raises on underflow)."""
+        t = pxt.create_table('test_tbl', {'x': pxt.Float})
+        cutoff = -1075 * math.log(2.0)  # exp() rounds to 0.0 at and below this input
+        above = math.nextafter(cutoff, 0.0)  # smallest input with a nonzero result (5e-324)
+        values = [-math.inf, -5000.0, -1000.0, -746.0, cutoff, above, -745.1, -745.0, -1.0, 0.0, 1.0, math.nan]
+        t.insert({'x': x} for x in values)
+        expected = [math.exp(x) if math.isfinite(x) else (0.0 if x < 0 else x) for x in values]
+        actual_db = list(t.select(out=t.x.exp()).collect()['out'])
+        # the same expression, forced into Python by a non-SQLizable identity function
+        actual_py = list(t.select(out=t.x.apply(lambda x: x, col_type=pxt.Float).exp()).collect()['out'])
+        assert np.array_equal(actual_py, expected, equal_nan=True)
+        assert np.array_equal(actual_db, expected, equal_nan=True)
+
     def test_trig_and_sign(self, uses_db: None) -> None:
         """Domain errors, and sign(), trig and conversion functions in where(), update() and delete() filters."""
         t = pxt.create_table('test_tbl', {'id': pxt.Int, 'x': pxt.Float})
