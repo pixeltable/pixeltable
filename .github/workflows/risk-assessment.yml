@@ -26,8 +26,12 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Number of the PR to assess
-        required: true
+        description: Number of the PR to assess; leave empty to choose PRs as the hourly run does
+        required: false
+      retry_failed:
+        description: Without a PR number, also reassess PRs whose assessment did not complete
+        type: boolean
+        default: false
 
 concurrency:
   group: risk-assessment
@@ -161,6 +165,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: github-merge-queue
           settings: >-
             {"permissions": {"additionalDirectories": ["${{ env.BASE }}", "${{ env.PR_DATA }}"],
             "blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//**/.git/**)", "Read(//proc/**)"]}}
