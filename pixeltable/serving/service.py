@@ -145,7 +145,7 @@ def service_update(
             pin = 'submission'
         # one submission for the set, which the control plane accepts or refuses as a whole: a refusal (a plan
         # limit) leaves every service as it was
-        hosted = manager.start_set(
+        hosted, plan.database_receipt = manager.start_set(
             app_file,
             {d.name: (expected_generations or {}).get(d.name, d.generation) for d in to_apply},
             _base_path(target),

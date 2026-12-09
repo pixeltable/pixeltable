@@ -86,7 +86,8 @@ class ServiceManagerProxy(ServiceManagerBase):
         self, app_file: str, name: str, base_path: str = '', *, otel: bool = False, port: int | None = None
     ) -> ServiceInstance:
         """start_set() for the named service alone, against the generation read here."""
-        return self.start_set(app_file, {name: None}, base_path, otel=otel, port=port)[name]
+        instances, _ = self.start_set(app_file, {name: None}, base_path, otel=otel, port=port)
+        return instances[name]
 
     def start_set(
         self,
@@ -98,7 +99,7 @@ class ServiceManagerProxy(ServiceManagerBase):
         port: int | None = None,
         pin: ReleasePin = 'latest',
         wait: bool = True,
-    ) -> dict[str, ServiceInstance]:
+    ) -> tuple[dict[str, ServiceInstance], GenerationReceipt | None]:
         """Submit the named services in app_file as the desired specs of their instances at base_path, in one
         submission, which the control plane accepts or refuses as a whole.
 
@@ -118,6 +119,9 @@ class ServiceManagerProxy(ServiceManagerBase):
             project's files on it, and every instance runs the release of that submission.
         wait: wait until every generation finishes, the database's included, and raise for the first that fails or
             is superseded. Otherwise each returned instance carries its generation's receipt.
+
+        Returns the instances by name, and the receipt of the database generation that puts this project's files on
+        the default image: None unless pin is 'submission'.
         """
         if port is not None:
             raise excs.RequestError(
@@ -216,9 +220,10 @@ class ServiceManagerProxy(ServiceManagerBase):
         if wait:
             # the database's receipt too: a service on new project files needs the database to run them
             settled = self._await(accepted)
-            return {
+            instances = {
                 name: self._after(name, base_path, [self._receipt_of(name, base_path, settled)]) for name in mutations
             }
+            return instances, next((r for r in settled if r.kind == 'database'), None)
         submitted = {i.service_name: i for i in self.list(base_path)}
         for name, receipt in by_name.items():
             if name not in submitted:
@@ -227,7 +232,7 @@ class ServiceManagerProxy(ServiceManagerBase):
                     f'Service {name!r} is not in {self.catalog_uri.uri_str} after its submission',
                 )
             submitted[name].record = submitted[name].record.model_copy(update={'receipt': receipt})
-        return {name: submitted[name] for name in mutations}
+        return {name: submitted[name] for name in mutations}, next((r for r in accepted if r.kind == 'database'), None)
 
     def _receipt_of(self, name: str, base_path: str, accepted: Sequence[GenerationReceipt]) -> GenerationReceipt:
         """The receipt of the named service's change among a submission's receipts."""

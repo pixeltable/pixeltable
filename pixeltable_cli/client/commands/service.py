@@ -550,6 +550,9 @@ def _update(
             [op.description for op in blocked], [op.details['command'] for op in blocked if 'command' in op.details]
         )
     _print_plan(applied, as_json=as_json, applied=True, error=error)
+    if db_uri is not None and applied.database_receipt is not None:
+        # a service on the project's new files cannot start while the database that runs them failed
+        exit_unless_observed([applied.database_receipt], retry_command=f'pxt db retry {db_uri}')
     for d in applied.services:
         if db_uri is not None and d.receipt is not None and d.status in ('accepted', 'applied'):
             service_uri = _service_uri(db_uri, d.receipt)
@@ -574,14 +577,20 @@ def _service_uri(db_uri: str, receipt: GenerationReceipt) -> str:
 
 
 def _await_hosted(plan: ServicePlan, db_uri: str) -> None:
-    """Wait on the receipts of the plan's hosted services, then until their endpoints answer."""
+    """Wait on the receipts of the plan's hosted services and of the database generation submitted with them, then
+    until the services' endpoints answer."""
     accepted = [d.receipt for d in plan.services if d.receipt is not None and d.status == 'accepted']
     if len(accepted) == 0:
         return
+    # a service pinned to the database generation waits for it: when that generation fails, the service stays pending,
+    # and only the database's receipt says so
+    database = [] if plan.database_receipt is None else [plan.database_receipt]
     settled = {
         (r.resource_id, r.generation): r
-        for r in await_receipts(db_uri, accepted, status_command=f'pxt service list {db_uri}')
+        for r in await_receipts(db_uri, [*database, *accepted], status_command=f'pxt service list {db_uri}')
     }
+    if plan.database_receipt is not None:
+        plan.database_receipt = settled[plan.database_receipt.resource_id, plan.database_receipt.generation]
     running = {(str(i.catalog_path), i.name): i for i in _running(db_uri)}
     for d in plan.services:
         if d.receipt is None or d.status != 'accepted':

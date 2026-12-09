@@ -70,6 +70,7 @@ from pixeltable.service.management_protocol import (
 )
 from pixeltable.utils.app_module import evict_modules
 from pixeltable.utils.project import ProjectFingerprint
+from pixeltable_cli.client.commands import schema as schema_command
 from pixeltable_cli.types import (
     DbPlan,
     DbState,
@@ -79,7 +80,6 @@ from pixeltable_cli.types import (
     ResourcePhase,
     SchemaPlan,
 )
-from pixeltable_cli.client.commands import schema as schema_command
 from pixeltable_cli.utils import PxtPath as CliPath
 
 from ..utils import pxt_raises, run_in_new_process

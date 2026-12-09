@@ -2091,6 +2091,35 @@ class TestServiceUpdateRunning:
             'next: pxt service retry pxt://acme:main/ingest  # tries it again as it is',
         ]
 
+    def test_hosted_failed_database_next_lines(self, capsys: pytest.CaptureFixture[str], app_file: str) -> None:
+        """`pxt service update` ends with `pxt db retry` when the database generation that it submitted with the
+        services fails, while the service's receipt is still pending on it."""
+        plan = _plan(app_file, 'pxt://acme:main', ServiceState.AVAILABLE, ServiceChangeOp.upload_project(None, None))
+        applied = plan.model_copy(deep=True)
+        applied.services[0].status = 'accepted'
+        applied.services[0].receipt = GenerationReceipt(
+            kind='service', resource_id='svc-uuid', generation=4, db='main', service_name='ingest'
+        )
+        applied.database_receipt = GenerationReceipt(kind='database', resource_id='db-uuid', generation=6, db='main')
+        responses = iter([plan.model_dump(mode='json'), applied.model_dump(mode='json')])
+
+        def settle(db_uri: str, receipts: list[GenerationReceipt], *, status_command: str) -> list[GenerationReceipt]:
+            failed = ReceiptError(message='the pods did not become ready within 10 minutes', retryable=False)
+            return [r.model_copy(update={'error': failed}) if r.kind == 'database' else r for r in receipts]
+
+        with (
+            patch.object(service_cmd, 'post_request', side_effect=lambda *args, **kwargs: next(responses)),
+            patch.object(service_cmd, 'await_receipts', side_effect=settle),
+            patch.object(service_cmd, '_running', return_value=[]),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            service_cmd.run(['update', app_file, 'pxt://acme:main', '-f'])
+        assert exit_info.value.code == 1
+        assert capsys.readouterr().err.splitlines()[-2:] == [
+            'pxt: main generation 6 failed: the pods did not become ready within 10 minutes',
+            'next: pxt db retry pxt://acme:main  # tries it again as it is',
+        ]
+
     def test_local(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A running local instance is stopped and started again on its port: binding happens once per process."""
         manager = Mock(spec=ServiceManager)
@@ -2294,11 +2323,13 @@ class TestServiceUpdateHostedSet:
             ('reports', 0),
         ]
 
+    @pytest.mark.parametrize('wait', [True, False])
     def test_a_set_carries_the_project_to_the_default_image(
-        self, monkeypatch: pytest.MonkeyPatch, app_file: str
+        self, monkeypatch: pytest.MonkeyPatch, app_file: str, wait: bool
     ) -> None:
         """On the default image, the project's files go in the services' submission, and every service in it runs the
-        release that makes; the update waits for the database too."""
+        release that makes; the update waits for the database too, and the CLI, which does not wait here, gets the
+        database's receipt on the plan."""
         control_plane = self._set(monkeypatch, app_file)
         plan = serving_service.service_diff(app_file, PxtPath('pxt://acme:main'))
         plan.services[1].ops = [ServiceChangeOp.upload_project(None, None)]
@@ -2308,10 +2339,10 @@ class TestServiceUpdateHostedSet:
             return Mock()
 
         monkeypatch.setattr('urllib.request.urlopen', put)
-        serving_service.service_update(app_file, PxtPath('pxt://acme:main'))
+        plan = serving_service.service_update(app_file, PxtPath('pxt://acme:main'), wait=wait)
 
         # the first prepare reads the services, the second gets the archive's upload url
-        prepared, prepared_upload, submitted, awaited = control_plane.sent
+        prepared, prepared_upload, submitted, *awaited = control_plane.sent
         assert isinstance(prepared, PrepareUpdateRequest) and isinstance(prepared_upload, PrepareUpdateRequest)
         assert isinstance(submitted, SubmitUpdateRequest)
         target = submitted.database_target
@@ -2325,8 +2356,11 @@ class TestServiceUpdateHostedSet:
             'reports': 'submission',
         }
         assert submitted.expected_generations.database == 5
-        assert isinstance(awaited, GetReceiptsRequest)
-        assert {r.kind for r in awaited.receipts} == {'service', 'database'}
+        assert plan.database_receipt is not None and plan.database_receipt.kind == 'database'
+        if wait:
+            [receipts_request] = awaited
+            assert isinstance(receipts_request, GetReceiptsRequest)
+            assert {r.kind for r in receipts_request.receipts} == {'service', 'database'}
 
     def test_a_set_submits_only_the_services_it_applies(self, monkeypatch: pytest.MonkeyPatch, app_file: str) -> None:
         control_plane = self._set(

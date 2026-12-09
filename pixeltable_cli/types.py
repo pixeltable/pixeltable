@@ -901,6 +901,11 @@ class ServicePlan(pydantic.BaseModel):
     extras: list[str] = pydantic.Field(default_factory=list)  # services at the target the file does not declare
 
     ops: list[ServiceChangeOp] = pydantic.Field(default_factory=list)  # on whole services, unlike ServiceDiff.ops
+    database_receipt: GenerationReceipt | None = pydantic.Field(
+        default=None,
+        description='the receipt of the database generation that the update submitted with the services, which puts '
+        "the project's files on the default image",
+    )
     status: OpStatus | None = None
 
     @pydantic.computed_field  # type: ignore[prop-decorator]

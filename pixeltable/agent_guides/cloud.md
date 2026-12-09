@@ -73,7 +73,7 @@ image needs only the last two.
 - `pxt db update` rebuilds the image when `uv.lock`, `requirements.txt`, `pyproject.toml`, the Python version, the
   system packages or the Pixeltable version has changed.
 - `pxt db update` creates no tables and starts no services.
-- The first `pxt db update` for a URI creates the database.
+- The first `pxt db update` for a URI that names no database creates the database.
 - The upload contains `uv.lock`, `requirements.txt`, `pyproject.toml`, and the project files not excluded by
   `.gitignore`.
 - The entry's `include` and `exclude` keys adjust the selection by `.gitignore`.

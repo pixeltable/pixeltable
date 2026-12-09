@@ -152,7 +152,8 @@ A hosted database runs three things that come from your project, and they move i
   rebuild, and the database restarts with them.
 
 So editing a UDF costs an upload, adding a dependency to `pyproject.toml` costs a build, and a settings change costs
-only a restart. All three are `pxt db update`. It works out which happened.
+only a restart. After the first `pxt db update`, all three are `pxt db update`, and it works out which happened. Before
+it, `pxt schema update` and `pxt service update` upload an edited UDF themselves ([Before the first `pxt db update`](#before-the-first-pxt-db-update)).
 
 The image gets its packages from `uv.lock` or `requirements.txt`. Without either, `pxt db update` warns, and the image has Pixeltable only. That is enough for the generated `app.py`. List anything else `app.py` imports in one of those files.
 
