@@ -3,10 +3,10 @@
 On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment
 yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses that PR
 whatever its author and state, even when its head commit was already assessed. On workflow_dispatch without one,
-chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only an assessment
-that did not complete. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and AUTHORS (logins separated
-by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of PR numbers, to
-GITHUB_OUTPUT.
+chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only a failed
+assessment, one whose comment says "not available". Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO
+and AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON
+list of PR numbers, to GITHUB_OUTPUT.
 """
 
 import json

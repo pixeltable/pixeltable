@@ -29,7 +29,7 @@ on:
         description: Number of the PR to assess; leave empty to assess the PRs that have no assessment yet, up to a limit
         required: false
       retry_failed:
-        description: Without a PR number, also reassess PRs whose assessment did not complete
+        description: Without a PR number, also reassess PRs whose assessment comment says "not available"
         type: boolean
         default: false
 
@@ -60,7 +60,7 @@ jobs:
           REPO: ${{ github.repository }}
           # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
           # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
-          # untrusted PR content, and set the action's allowed_non_write_users and allowed_bots to match.
+          # untrusted PR content, and set the action's allowed_non_write_users to match.
           AUTHORS: sergey-mkhitaryan
         run: python3 .github/scripts/plan_risk_assessment.py
 
