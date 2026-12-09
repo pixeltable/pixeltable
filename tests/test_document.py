@@ -88,8 +88,12 @@ class TestDocument:
         for ext in ('docx', 'pptx', 'xlsx'):
             path = str(tmp_path / f'bad.{ext}')
             with zipfile.ZipFile(path, 'w') as zf:
-                zf.writestr('[Content_Types].xml', '<not valid')
+                zf.writestr(zipfile.ZipInfo('[Content_Types].xml'), '<not valid')
             expected[path] = 'Office'
+            text_path = str(tmp_path / f'text.{ext}')
+            with open(text_path, 'w', encoding='utf-8') as fp:
+                fp.write('Quarterly report\n\nRevenue grew in every region this quarter.\n')
+            expected[text_path] = 'Office'
         for ext in ('doc', 'ppt'):
             path = str(tmp_path / f'bad.{ext}')
             with open(path, 'wb') as fp:
@@ -545,6 +549,26 @@ class TestDocument:
         assert len(chunks) == 5
         assert chunks[-1].startswith(', vector search, prompt management, and chain')
         assert chunks[-1].endswith('enhancing productivity.\n')
+
+    def test_doc_splitter_token_limit_overlap_multibyte(self, uses_db: None, tmp_path: Path) -> None:
+        skip_test_if_not_installed('tiktoken')
+        import tiktoken
+
+        # each emoji takes more than one token, so an overlap can start inside one
+        text = 'Launch day 🚀🚀 went well 🎉 and the team 👩‍💻 shipped it ✅. ' * 3
+        path = tmp_path / 'emoji.txt'
+        path.write_text(text, encoding='utf-8')
+        doc_t = pxt.create_table('docs', {'doc': pxt.Document | None})
+        doc_t.insert(doc=str(path))
+
+        encoding = tiktoken.get_encoding('cl100k_base')
+        for limit, overlap in [(8, 2), (10, 3), (16, 4)]:
+            chunks = self._split(doc_t, separators='token_limit', limit=limit, overlap=overlap)
+            for chunk in chunks:
+                assert chunk in text, chunk
+                assert len(encoding.encode(chunk)) <= limit, chunk
+            assert chunks[0].startswith('Launch day')
+            assert chunks[-1].endswith('✅. ')
 
     def test_doc_splitter_images(self, uses_db: None, tmp_path: Path) -> None:
         file_paths = [p for p in get_documents() if p.endswith('.pdf')]
