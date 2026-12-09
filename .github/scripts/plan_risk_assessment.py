@@ -1,17 +1,17 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
 On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment
-yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses that PR if its
-author is in AUTHORS, even when its head commit was already assessed. On workflow_dispatch without one, chooses PRs as
-a schedule does, and with the retry_failed input also those whose head commit has only an assessment that did not
-complete. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and AUTHORS (logins separated by spaces)
-from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of PR numbers, to GITHUB_OUTPUT.
+yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses that PR
+whatever its author and state, even when its head commit was already assessed. On workflow_dispatch without one,
+chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only an assessment
+that did not complete. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and AUTHORS (logins separated
+by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of PR numbers, to
+GITHUB_OUTPUT.
 """
 
 import json
 import os
 import subprocess
-import sys
 
 from post_risk_assessment import ASSESSED_SHA, COMMENT_AUTHOR
 
@@ -66,12 +66,7 @@ def dispatched_prs(repo: str, authors: set[str]) -> list[int]:
         inputs = json.load(f)['inputs']
     if not str(inputs.get('pr') or '').strip():
         return scheduled_prs(repo, authors, retry_failed=str(inputs.get('retry_failed')).lower() == 'true')
-    pr = int(inputs['pr'])
-    author = gh('api', f'repos/{repo}/pulls/{pr}', '--jq', '.user.login').strip()
-    if author not in authors:
-        print(f'::error::PR #{pr} is by {author}; the check runs only on PRs by {", ".join(sorted(authors))}.')
-        sys.exit(1)
-    return [pr]
+    return [int(inputs['pr'])]
 
 
 def main() -> None:

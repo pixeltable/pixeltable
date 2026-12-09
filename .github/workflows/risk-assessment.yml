@@ -58,9 +58,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # TODO: the check runs only for sergey-mkhitaryan while we test it. Before opening it up to authors without
-          # write access, decide how to handle untrusted PR content, and set the action's allowed_non_write_users and
-          # allowed_bots to match.
+          # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
+          # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
+          # untrusted PR content, and set the action's allowed_non_write_users and allowed_bots to match.
           AUTHORS: sergey-mkhitaryan
         run: python3 .github/scripts/plan_risk_assessment.py
 
