@@ -235,6 +235,9 @@ jobs:
           # request never needs this: the plan job already refused a commenter without write access. Naming a bot
           # turns off the action's default auto permission mode, so claude_args sets it.
           allowed_bots: ${{ github.event_name == 'workflow_run' && 'github-merge-queue' || '' }}
+          # The action skips a PR from a fork unless this is 'true', and the team opens its PRs from forks. With a
+          # prompt, the action runs in agent mode, which checks out nothing. Claude sees the PR only in the copy above.
+          allow_fork_prs: 'true'
           settings: '{"permissions": {"additionalDirectories": ["${{ runner.temp }}/pr-head"]}}'
           prompt: >-
             /pxt-review https://github.com/${{ github.repository }}/pull/${{ env.PR_NUMBER }}
