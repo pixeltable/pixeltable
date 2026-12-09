@@ -1746,9 +1746,12 @@ class TableVersion:
         has_plans = len(replace_plans) > 0 or len(insert_plans) > 0
         if has_plans:
             self.bump_version(timestamp, bump_schema_version=False)
+        # These plans were built before the version bump, but read their inputs when executed. _replace_rows() retires
+        # the old view rows first; update plans read those rows to preserve unchanged stored values.
         result = self._replace_rows(replace_plans, None, base_versions)
         for p in insert_plans:
             result += self._insert_rows(p)
+        # A descendant can depend on changed base columns even when this view has no rows to rewrite.
         result += self._propagate_to_views(
             [None if len(replace_plans) == 0 else self.version, *base_versions],
             propagation_input,
@@ -1843,6 +1846,8 @@ class TableVersion:
             updated_bases = [b for b, v in zip(view_tv.path.get_bases(), base_versions) if v is not None]
             assert len(updated_bases) > 0  # the table where the update started always has a plan
 
+            # Replacement load plans exclude new base-table rows, which the insert plan below handles separately.
+            # Update plans already exclude them by reading only the just-retired view rows.
             replace_plans: list[exec.ExecNode] = []
             if needs_iterator_reload:
                 replace_plans.append(
