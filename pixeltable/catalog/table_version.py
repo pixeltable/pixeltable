@@ -136,8 +136,8 @@ class ViewPropagationInput:
     # computed columns of the target table and its views that depend on modified_cols
     recomputed_cols: list[Column]
     # the target table's next_row_id before the insert; among the rows created at the current version, a lower rowid
-    # means an updated row (in a view, compared with the first rowid column); None for an operational table or an
-    # operation without inserts
+    # means an updated row; the first rowid column of every view row contains its target table rowid, so this boundary
+    # applies at every level of views; None for an operational table or an operation without inserts
     first_inserted_rowid: int | None
 
 
@@ -1475,14 +1475,10 @@ class TableVersion:
     ) -> UpdateStatus:
         """Update rows in batch, and insert the rows that match no existing row if insert_if_not_exists is True.
 
-        The update and the insert create one version of this table and of each view:
-        - bump the version of a data-versioned table
-        - update the matched rows at that version with _update_rows()
-        - raise if error_if_not_exists is True and a row is unmatched
-        - insert the unmatched rows at the same version with _insert_rows(); their rowids continue from next_row_id,
-          above the rowids of all existing rows
-        - propagate the updated and the inserted rows to the views with _finish_write(); the views tell them apart by
-          comparing the rowid with first_inserted_rowid
+        The matched rows are updated first, then the unmatched rows are inserted at the same version, and both
+        propagate to the views together, so the operation creates one version of this table and of each affected view.
+        The inserted rows get rowids from next_row_id onwards, above the rowids of all existing rows; the views tell
+        them apart from the updated rows by comparing the rowid with first_inserted_rowid.
 
         Args:
             batch: one dict per row, each mapping Columns to LiteralExprs representing the new values
@@ -1740,8 +1736,9 @@ class TableVersion:
         Args:
             replace_plans: plans for rows that replace existing rows of this view
             insert_plans: plans for new rows of this view, derived from rows that the target table inserted
-            base_versions: the new version of each base, nearest first, or None for a base without a new version; ends
-                at the target table
+            base_versions: one entry per base, nearest first, ending at the target table: the base's current version,
+                so that the replacement reads only its rows created at that version, or None, so that it reads the
+                base's visible rows; the target table always has its version, a view only if it replaced rows
             base_membership_change: see _propagate_to_views()
             print_stats: if True, print the profile of each of insert_plans
         """
@@ -1814,8 +1811,9 @@ class TableVersion:
         """Propagate this table's rows created at its current version to its views.
 
         Args:
-            base_versions: the new version of this table and of each of its bases, nearest first; None for a table
-                that replaced no rows
+            base_versions: one entry for this table and for each of its bases, nearest first: the table's current
+                version, so that the views' replacement reads only its rows created at that version, or None, so that
+                it reads its visible rows; the target table always has its version, a view only if it replaced rows
             base_membership_change: True if the update may have added rows to this table's base; a row appearing in the
                 base is a row a view needs to add, whether or not it has a predicate of its own
             print_stats: if True, print the profile of each plan that loads new rows into a view
