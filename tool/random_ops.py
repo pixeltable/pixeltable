@@ -139,6 +139,7 @@ class RandomTableOpsConfig:
     num_operational_base_tables: int = 4
     num_column_names: int = 100  # number of possible column names (c0 ... c{n-1})
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
+    num_hot_rows: int = 5  # number of INITIAL_ROWS keys (0 ... n-1) that the *_hot_row ops write to
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
     random_json_freq: float = 0.1  # probability of including a JSON object when inserting a row
     random_img_freq: float = 0.1  # probability of including an image when inserting a row
@@ -403,7 +404,7 @@ class RandomTableOps:
 
     def update_hot_row(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
-        key = random.randrange(len(INITIAL_ROWS))
+        key = random.randrange(self.config.num_hot_rows)
         us = t.where(t.bc_int == key).update(self.update_values(t))
         return success(f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.')
 
@@ -417,7 +418,7 @@ class RandomTableOps:
 
     def reinsert_hot_row(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
-        key = random.randrange(len(INITIAL_ROWS))
+        key = random.randrange(self.config.num_hot_rows)
         us = t.where(t.bc_int == key).delete()
         n_del = us.row_count_stats.deleted_rows
         t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
@@ -700,6 +701,9 @@ def main() -> None:
         sys.exit(1)
     if config.num_versioned_base_tables + config.num_operational_base_tables == 0:
         print('-D: at least one of num_versioned_base_tables and num_operational_base_tables must be positive')
+        sys.exit(1)
+    if not 1 <= config.num_hot_rows <= len(INITIAL_ROWS):
+        print(f'-D: num_hot_rows must be between 1 and {len(INITIAL_ROWS)}')
         sys.exit(1)
 
     config_dict = dataclasses.asdict(config)
