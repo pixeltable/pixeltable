@@ -227,6 +227,12 @@ Later runs start at once. The environment is global, the same in every directory
 `PIXELTABLE_REQUIREMENT` replaces the Pixeltable it installs with any pip requirement, or with `-e <path>` for a
 pixeltable checkout. An unreleased build of the SDK needs it.
 
+A few of Pixeltable's functions need an optional package to work out their type, which `pxt schema` does as it reads
+the schema: `huggingface.clip` needs `transformers`, `huggingface.sentence_transformer` needs `sentence-transformers`,
+and `gemini.embedContent` needs `google-genai`. The first time a schema calls one, `npx pxt` installs the package into
+its environment, with `torch` from PyTorch's CPU builds where the package needs it, and then carries on. It installs
+only Pixeltable's own optional packages: a project's own Python functions bring their own Python environment.
+
 `npx pxt` finds the command in a project that depends on `@pixeltable/sdk`. Outside one, npm's `pxt` package is
 Microsoft MakeCode's CLI, so run `npx -p @pixeltable/sdk pxt ...` instead.
 
@@ -273,6 +279,3 @@ form keeps a local file path; out-of-band uploads of large media; `json.listIter
 on its arguments; and the named arguments of `string.format()`. The client speaks /rpc protocol version 12 and must
 match the daemon's exactly.
 
-A function that loads a model library to compute its type, such as `huggingface.clip.using({ modelId })`, needs that
-library where `pxt schema` replays the schema. The environment `npx pxt` sets up has Pixeltable's own dependencies
-only, so a schema file with such a function cannot be checked or applied from it yet.

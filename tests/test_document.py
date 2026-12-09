@@ -1,4 +1,5 @@
 import difflib
+import importlib.util
 import itertools
 import json
 import os
@@ -228,11 +229,12 @@ class TestDocument:
             t.insert([{'doc': html_file}, {'doc': pdf_file}], on_error='ignore')
         assert t.count() == 0
 
-        # RequestError message will depend on which dependencies are installed.
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"This feature requires the `spacy` package|Failed to locate spaCy model 'not_a_spacy_model'",
-        ):
+        # the error depends on whether spaCy is installed
+        if importlib.util.find_spec('spacy') is None:
+            code, match = pxt.ErrorCode.PACKAGE_NOT_INSTALLED, r'This feature requires the `spacy` package'
+        else:
+            code, match = pxt.ErrorCode.UNSUPPORTED_OPERATION, r"Failed to locate spaCy model 'not_a_spacy_model'"
+        with pxt_raises(code, match=match):
             _ = pxt.create_view(
                 'chunks', t, iterator=document_splitter(t.doc, separators='sentence', spacy_model='not_a_spacy_model')
             )

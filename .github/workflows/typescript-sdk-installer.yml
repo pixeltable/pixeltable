@@ -13,6 +13,8 @@ on:
     branches: [main]
     paths:
       - packages/typescript-sdk/src/installer.ts
+      - pixeltable_cli/client/utils.py
+      - pixeltable/catalog/model/schema.py
       - packages/typescript-sdk/bin/**
       - packages/typescript-sdk/package.json
       - .github/workflows/typescript-sdk-installer.yml
@@ -69,4 +71,15 @@ jobs:
           esac
           "$cache"/envs/custom-*/bin/ffmpeg -version | head -1
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
+      - name: A schema whose functions need an optional package installs it, the first time only
+        working-directory: ${{ github.workspace }}/packages/typescript-sdk/examples/films
+        env:
+          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+          PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
+        run: |
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2> first.err
+          grep 'installing `transformers`' first.err
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2> second.err
+          ! grep 'installing' second.err
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop

@@ -76,6 +76,7 @@ class ErrorCode(enum.Enum):
     SCHEMA_MISMATCH = 3016, 422, False
     FILE_CACHE_FULL = 3017, 507, False
     DESTRUCTIVE_SCHEMA_CHANGE = 3018, 422, False
+    PACKAGE_NOT_INSTALLED = 3019, 400, False
 
     # AuthorizationError (4xxx)
     INSUFFICIENT_PRIVILEGES = 4000, 403, False

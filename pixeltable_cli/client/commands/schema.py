@@ -322,7 +322,14 @@ def run(argv: list[str]) -> None:
         ap.add_argument('schema', help='path to a Python or TypeScript file defining a class-based schema')
         ap.add_argument('--json', action='store_true', dest='as_json')
         args = ap.parse_args(argv[1:])
-        check_file('/api/schema/check', 'app_file', args.schema, verb='schema check', as_json=args.as_json)
+        check_file(
+            '/api/schema/check',
+            'app_file',
+            args.schema,
+            verb='schema check',
+            as_json=args.as_json,
+            install_packages=True,
+        )
         return
 
     if verb == 'diff' and argv[1:] == ['--json-schema']:
@@ -389,7 +396,7 @@ def _diff(app_file: str, catalog_dir: PxtPath, *, as_json: bool) -> None:
 
 def _plan_for(app_file: str, catalog_dir: PxtPath) -> SchemaPlan:
     return SchemaPlan.model_validate(
-        post_request('/api/schema/diff', {'app_file': app_file, 'catalog_dir': catalog_dir})
+        post_request('/api/schema/diff', {'app_file': app_file, 'catalog_dir': catalog_dir}, install_packages=True)
     )
 
 
@@ -445,7 +452,7 @@ def _prune(app_file: str, catalog_dir: PxtPath, *, as_json: bool, force: bool, d
     confirm_or_exit(f'drop {len(extras)} table(s) not defined by the schema?', force, on_refusal=report_refusal)
 
     pruned = SchemaPlan.model_validate(
-        post_request('/api/schema/prune', {'app_file': app_file, 'catalog_dir': catalog_dir})
+        post_request('/api/schema/prune', {'app_file': app_file, 'catalog_dir': catalog_dir}, install_packages=True)
     )
     _prune_output(pruned, as_json=as_json, verb='dropped')
 
@@ -476,6 +483,7 @@ def _update(
         post_request(
             '/api/schema/update',
             {'app_file': app_file, 'catalog_dir': catalog_dir, 'allow_destructive': allow_destructive},
+            install_packages=True,
         )
     )
     blocked = [op for op in applied.ops if op.severity == 'blocked']

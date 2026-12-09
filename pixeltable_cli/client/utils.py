@@ -10,6 +10,7 @@ import io
 import json
 import os
 import platform
+import re
 import shlex
 import socket
 import subprocess
@@ -565,17 +566,78 @@ def get_request(path: str, params: dict[str, Any] | None = None, *, raise_on_err
     return _request('GET', path, params=params)
 
 
-def post_request(path: str, body: dict[str, Any], *, raise_on_error: bool = False) -> Any:
+def post_request(
+    path: str, body: dict[str, Any], *, raise_on_error: bool = False, install_packages: bool = False
+) -> Any:
     """POST body to the daemon and return its response; on an error, exit 1 unless raise_on_error is set.
 
     raise_on_error: raise RequestFailedError instead of exiting.
+    install_packages: in the environment that @pixeltable/sdk set up, install a Pixeltable optional package that the
+        daemon reports missing, then send the request again.
     """
-    if raise_on_error:
-        return _send('POST', path, body, None)
-    return _request('POST', path, body=body)
+    installs = _MAX_PACKAGE_INSTALLS if install_packages and in_ts_sdk_environment() else 0
+    for attempt in range(installs + 1):
+        try:
+            return _send('POST', path, body, None)
+        except RequestFailedError as e:
+            package = missing_package(e) if attempt < installs else None
+            if package is None:
+                if raise_on_error:
+                    raise
+                e.report()
+                sys.exit(1)
+        install_into_ts_sdk_environment(package)
+    raise AssertionError('unreachable')
 
 
-def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool) -> None:
+# written by @pixeltable/sdk's `npx pxt` into the environment it sets up: the one environment that pxt installs packages
+# into on its own
+_TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
+# a schema can need several packages, which the daemon reports one at a time
+_MAX_PACKAGE_INSTALLS = 5
+# torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
+# for CUDA that PyPI serves on Linux
+_TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
+
+
+def in_ts_sdk_environment() -> bool:
+    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt` set up."""
+    return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
+
+
+def missing_package(e: RequestFailedError) -> str | None:
+    """The pip name of the Pixeltable optional package that e reports missing, or None for any other error."""
+    if e.error_code != 'PACKAGE_NOT_INSTALLED':
+        return None
+    m = re.search(r'`pip install -U ([^`\s]+)`', e.detail)
+    if m is None:
+        return None
+    # imported only here, since it loads Pixeltable
+    from pixeltable.env import OPTIONAL_PACKAGES
+
+    return m[1] if m[1] in OPTIONAL_PACKAGES.values() else None
+
+
+def install_into_ts_sdk_environment(package: str) -> None:
+    """pip-installs package into this environment, with pip's output on stderr, and restarts the daemon to import it."""
+    print(
+        f"pxt: installing `{package}` into the TypeScript SDK's environment, for this schema's functions "
+        '(the first time only)',
+        file=sys.stderr,
+    )
+    pip = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
+    if subprocess.run(
+        [*pip, '--extra-index-url', _TORCH_CPU_INDEX, package], stdout=sys.stderr, check=False
+    ).returncode:
+        print(f'pxt: installing `{package}` failed; see the pip output above', file=sys.stderr)
+        sys.exit(1)
+    health = fetch_health()
+    if health is not None:
+        with _daemon_failures():
+            _replace_daemon(health)
+
+
+def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool, install_packages: bool = False) -> None:
     """Print what the daemon at route reports about file, and exit 0 when it reports the file valid.
 
     Sends the absolute path under field, since the daemon reads the file itself. Exit 1 is the error status
@@ -585,7 +647,9 @@ def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool) -
     if not path.is_file():
         print(f'pxt {verb}: file not found: {file}', file=sys.stderr)
         sys.exit(1)
-    report = types.CheckReport.model_validate(post_request(route, {field: str(path.resolve())}))
+    report = types.CheckReport.model_validate(
+        post_request(route, {field: str(path.resolve())}, install_packages=install_packages)
+    )
     if as_json:
         print(report.model_dump_json(indent=2))
     else:

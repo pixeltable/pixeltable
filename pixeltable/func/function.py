@@ -422,7 +422,10 @@ class Function(ABC):
                 try:
                     template = self._resolved_fns[i]._bind_and_create_template(kwargs)
                     templates.append(template)
-                except (TypeError, excs.Error):
+                except (TypeError, excs.Error) as e:
+                    # a package that the return type needs is missing for every signature, not a mismatch of this one
+                    if isinstance(e, excs.Error) and e.error_code is excs.ErrorCode.PACKAGE_NOT_INSTALLED:
+                        raise
                     continue
             if len(templates) == 0:
                 arg_names = ', '.join(kwargs)
