@@ -26,6 +26,7 @@ from post_claude_review import final_message, review_json
 MARKER = '<!-- pxt-risk-assessment -->'
 ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
 COMMENT_AUTHOR = 'github-actions[bot]'
+REGISTER_URL = 'https://github.com/{repo}/blob/HEAD/docs/design/critical-components.md'
 # GitHub rejects comment bodies over 65536 characters.
 MAX_BODY_CHARS = 60000
 EVIDENCE_PATH = re.compile(r'(?!\.{1,2}(/|#|$))[\w.\-]+(/(?!\.{1,2}(/|#|$))[\w.\-]+)*(#L\d+(-L\d+)?)?', re.ASCII)
@@ -130,15 +131,15 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
         gap_lines += [f'- {g}' for g in gaps]
         gap_lines += ['', '</details>', '']
 
-    body = '\n'.join([*lines, *gap_lines, footer(run_url)])
+    body = '\n'.join([*lines, *gap_lines, footer(repo, run_url)])
     if len(body) <= MAX_BODY_CHARS:
         return body
     omitted = f' The {len(gaps)} risks the register does not cover yet are omitted.' if gaps else ''
-    tail = f'\n\n(Truncated.{omitted} The run log has the full assessment.)\n\n{footer(run_url)}'
+    tail = f'\n\n(Truncated.{omitted} The run log has the full assessment.)\n\n{footer(repo, run_url)}'
     return '\n'.join(lines)[: MAX_BODY_CHARS - len(tail)] + tail
 
 
-def render_too_large(run_url: str, reason: str) -> str:
+def render_too_large(repo: str, run_url: str, reason: str) -> str:
     return '\n'.join(
         [
             MARKER,
@@ -146,7 +147,7 @@ def render_too_large(run_url: str, reason: str) -> str:
             '',
             f'{reason} A change too large to assess needs 2 humans.',
             '',
-            footer(run_url),
+            footer(repo, run_url),
         ]
     )
 
@@ -188,16 +189,16 @@ def render_failure(repo: str, head_sha: str, run_url: str, problems: list[str]) 
             f'The assessment of {commit_link(repo, head_sha)} did not complete: {detail}. '
             'An earlier verdict no longer applies.',
             '',
-            footer(run_url),
+            footer(repo, run_url),
         ]
     )
 
 
-def footer(run_url: str) -> str:
+def footer(repo: str, run_url: str) -> str:
     run = f' [Run]({run_url}).' if run_url else ''
     return (
         '<sub>Advisory: this check does not block merging. A human author counts as one of the required humans. '
-        f'The assessment uses `docs/design/critical-components.md`.{run}</sub>'
+        f'The assessment uses [`docs/design/critical-components.md`]({REGISTER_URL.format(repo=repo)}).{run}</sub>'
     )
 
 
@@ -258,7 +259,7 @@ def main() -> int:
         reason = f'The assessment of {commit} did not finish within {limit}.'
     if reason is not None:
         print('Verdict: 2 humans; the change is too large to assess.')
-        return 0 if upsert(repo, pr, with_assessed_sha(render_too_large(run_url, reason), head_sha)) else 1
+        return 0 if upsert(repo, pr, with_assessed_sha(render_too_large(repo, run_url, reason), head_sha)) else 1
 
     data = None
     if os.environ.get('OUTCOME') != 'success':
