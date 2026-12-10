@@ -269,8 +269,11 @@ cd test/e2e && pxt localproxy start ts-e2e && pxt schema update app.tsx pxt://lo
 node --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
 ```
 
-`typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes, and
-`publish-typescript-sdk.yml` publishes the package on each release tag.
+`typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes.
+
+`make release` publishes the package to npm right after it publishes Pixeltable to PyPI, at the same version, by
+running `scripts/release-typescript-sdk.sh <version>`. That script needs an `npm login` with the right to publish
+`@pixeltable/sdk`.
 
 ## Not in the prototype
 
