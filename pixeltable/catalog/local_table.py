@@ -821,9 +821,7 @@ class LocalTable(Table):
         do_alter_column()
 
     @telemetry.spanned('pixeltable.alter_computed_column', set_current=True)
-    def alter_computed_column(
-        self, *, recompute: bool = True, cascade: bool = True, **kwargs: 'exprs.Expr'
-    ) -> UpdateStatus:
+    def alter_computed_column(self, *, recompute: bool = True, **kwargs: 'exprs.Expr') -> UpdateStatus:
         from pixeltable.catalog import retry_md_write_loop
 
         self._check_single_column_kwarg('alter_computed_column', '`col_name=expression`', kwargs)
@@ -857,7 +855,7 @@ class LocalTable(Table):
             self._verify_computed_col_value(col.name, new_value_expr)
 
             tv = self._tbl_version.get()
-            result = tv.alter_computed_column(col, new_value_expr, recompute=recompute, cascade=cascade)
+            result = tv.alter_computed_column(col, new_value_expr, recompute=recompute)
             FileCache.get().emit_eviction_warnings()
             return result
 
@@ -1167,11 +1165,7 @@ class LocalTable(Table):
 
     @telemetry.spanned('pixeltable.update', set_current=True)
     def update(
-        self,
-        value_spec: dict[str, Any],
-        where: 'exprs.Expr' | None = None,
-        cascade: bool = True,
-        return_rows: bool = False,
+        self, value_spec: dict[str, Any], where: 'exprs.Expr' | None = None, *, return_rows: bool = False
     ) -> UpdateStatus:
         self._validate_update_value_spec(value_spec)
         self._validate_where(where)
@@ -1179,7 +1173,7 @@ class LocalTable(Table):
         with get_runtime().catalog.begin_data_write_xact(tvps=[self._tbl_version_path]):
             self._check_mutable('update')
             tv = self._tbl_version.get()
-            result = tv.update(value_spec, where, cascade, return_rows=return_rows)
+            result = tv.update(value_spec, where, return_rows=return_rows)
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.op_attrs_from_update_status(result))
             FileCache.get().emit_eviction_warnings()
@@ -1190,7 +1184,6 @@ class LocalTable(Table):
         self,
         rows: Iterable[dict[str, Any]],
         *,
-        cascade: bool = True,
         if_not_exists: Literal['error', 'ignore', 'insert'] = 'error',
         return_rows: bool = False,
     ) -> UpdateStatus:
@@ -1247,7 +1240,6 @@ class LocalTable(Table):
                 rowids,
                 error_if_not_exists=if_not_exists == 'error',
                 insert_if_not_exists=if_not_exists == 'insert',
-                cascade=cascade,
                 return_rows=return_rows,
             )
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
@@ -1257,11 +1249,7 @@ class LocalTable(Table):
 
     @telemetry.spanned('pixeltable.recompute_columns', set_current=True)
     def recompute_columns(
-        self,
-        *columns: str | ColumnRef,
-        where: 'exprs.Expr' | None = None,
-        errors_only: bool = False,
-        cascade: bool = True,
+        self, *columns: str | ColumnRef, where: 'exprs.Expr' | None = None, errors_only: bool = False
     ) -> UpdateStatus:
         cat = get_runtime().catalog
         telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table_id=str(self._id)))
@@ -1274,7 +1262,7 @@ class LocalTable(Table):
                 )
 
             tv = self._tbl_version.get()
-            result = tv.recompute_columns(col_names, where=where, errors_only=errors_only, cascade=cascade)
+            result = tv.recompute_columns(col_names, where=where, errors_only=errors_only)
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.op_attrs_from_update_status(result))
             FileCache.get().emit_eviction_warnings()

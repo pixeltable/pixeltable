@@ -6,6 +6,7 @@ import pytest
 
 import pixeltable as pxt
 from pixeltable.config import Config
+from pixeltable.utils.object_stores import ObjectOps
 
 from ..utils import (
     ALL_DATATYPES_SCHEMA,
@@ -149,6 +150,18 @@ class TestJson:
         reimported = t2.order_by(t2.c_int).collect()
 
         assert original == reimported
+
+    def test_import_remote_jsonl_with_query(self, db_root: DatabaseRoot, monkeypatch: pytest.MonkeyPatch) -> None:
+        url = 'https://example.com/data.jsonl?download=1'
+
+        def copy_object_to_local_file(src_uri: str, dest_path: pathlib.Path) -> None:
+            assert src_uri == url
+            assert dest_path.suffix == '.jsonl'
+            dest_path.write_text('{"value": 1}\n{"value": 2}\n', encoding='utf-8')
+
+        monkeypatch.setattr(ObjectOps, 'copy_object_to_local_file', copy_object_to_local_file)
+        table = pxt.io.import_json(db_root.make_catalog_path('remote_jsonl'), url)
+        assert list(table.order_by(table.value).collect()) == [{'value': 1}, {'value': 2}]
 
     def test_round_trip_media(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         """Export JSONL with media columns, re-import, and verify file URLs survive the round-trip."""

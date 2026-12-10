@@ -64,7 +64,8 @@ class Tool(pydantic.BaseModel):
     def ser_model(self) -> dict[str, Any]:
         return {
             'name': self.name or self.fn.name,
-            'description': self.description or self.fn.comment(),
+            # providers reject a null or empty description, so fall back to the tool name
+            'description': self.description or self.fn.comment() or self.name or self.fn.name,
             'parameters': {
                 'type': 'object',
                 'properties': {param.name: param.col_type._to_json_schema() for param in self.parameters.values()},
@@ -192,6 +193,6 @@ T = TypeVar('T')
 
 
 def _extract_arg(eval_fn: Callable[[Any], T], kwargs: dict[str, Any], param_name: str) -> T | None:
-    if param_name in kwargs:
-        return eval_fn(kwargs[param_name])
-    return None
+    val = kwargs.get(param_name)
+    # models can send an explicit null for an optional argument; converting it would yield e.g. the string 'None'
+    return None if val is None else eval_fn(val)

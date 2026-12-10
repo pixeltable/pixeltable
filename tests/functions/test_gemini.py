@@ -13,10 +13,12 @@ import pytest
 
 import pixeltable as pxt
 import pixeltable.type_system as ts
+from pixeltable import telemetry_schemas
 from pixeltable.runtime import get_runtime, reset_runtime
 
 from ..utils import (
     DatabaseRoot,
+    RecordingSubscriber,
     ensure_s3_pytest_resources_access,
     get_audio_files,
     get_image_files,
@@ -83,6 +85,35 @@ class TestGeminiLocal:
         if outcome == 'blocked':
             assert result['prompt_feedback']['block_reason'] == types.BlockedReason.SAFETY
 
+    @pytest.mark.parametrize('thoughts', [None, 11])
+    def test_token_usage_counts_thoughts(
+        self,
+        thoughts: int | None,
+        init_env: None,
+        monkeypatch: pytest.MonkeyPatch,
+        telemetry_recorder: RecordingSubscriber,
+    ) -> None:
+        """Gemini reports thinking tokens apart from candidate tokens; both are output tokens."""
+        skip_test_if_not_installed('google.genai')
+        from google.genai import types
+
+        from pixeltable.functions import gemini
+
+        usage = types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=5, candidates_token_count=3, thoughts_token_count=thoughts
+        )
+        response = types.GenerateContentResponse(usage_metadata=usage)
+        client = SimpleNamespace(
+            aio=SimpleNamespace(models=SimpleNamespace(generate_content=AsyncMock(return_value=response)))
+        )
+        monkeypatch.setattr(gemini, '_genai_client', lambda: client)
+        result = gemini.generate_content.exec(['Say something.'], {'model': 'gemini-test'})
+        # the returned usage metadata stays as the API sent it
+        assert result['usage_metadata'] == usage.model_dump()
+        counts = {c: v for c, v, _ in telemetry_recorder.counter_adds}
+        assert counts[telemetry_schemas.udf_input_tokens] == 5
+        assert counts[telemetry_schemas.udf_output_tokens] == 3 + (thoughts or 0)
+
     def test_speech_blocked(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
         skip_test_if_not_installed('google.genai')
         from pixeltable.functions import gemini
@@ -137,6 +168,30 @@ class TestGeminiLocal:
         else:
             with pytest.raises(errors.ClientError, match=token):
                 get_runtime().run_coro(speech)
+
+    def test_file_uploads_deleted_when_one_fails(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """When one of several uploads fails, the ones that completed are still deleted from the server and the
+        original error is raised."""
+        skip_test_if_not_installed('google.genai')
+        from pixeltable.functions import gemini
+
+        def upload(file: str, config: dict) -> SimpleNamespace:
+            if file == 'bad.mp4':
+                raise OSError('upload failed')
+            return SimpleNamespace(name='files/first')
+
+        delete = AsyncMock()
+        files = SimpleNamespace(upload=AsyncMock(side_effect=upload), delete=delete)
+        client = SimpleNamespace(aio=SimpleNamespace(files=files))
+        monkeypatch.setattr(gemini, '_genai_client', lambda: client)
+
+        async def use_uploads() -> None:
+            async with gemini._gemini_file_uploads(['first.mp4', 'bad.mp4']):
+                pass
+
+        with pytest.raises(OSError, match='upload failed'):
+            get_runtime().run_coro(use_uploads())
+        delete.assert_awaited_once_with(name='files/first')
 
     def _mock_response(self, outcome: str, monkeypatch: pytest.MonkeyPatch) -> 'types.GenerateContentResponse':
         """Makes the gemini client return a response of the given shape, and returns that response."""
@@ -372,7 +427,8 @@ class TestGemini:
             )
         )
         t.add_computed_column(metadata=t.output.get_metadata())
-        row = {'prompt': 'A gentle breeze moves through a sunny landscape. Slow cinematic camera pan.'}
+        # Ask for sound: without an audio cue, the model can return a video with no audio track.
+        row = {'prompt': 'Ambient music plays as a breeze moves through a sunny landscape. Slow camera pan.'}
         if with_images:
             row.update(
                 ref1=str(Path('docs/resources/images/000000000025.jpg').resolve()),
