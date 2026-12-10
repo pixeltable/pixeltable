@@ -107,7 +107,10 @@ End your turn with one fenced `json` block and nothing after it:
 
 - `required_humans` is 1 or 2.
 - `reasons` lists each reason for 2 humans; it is empty for 1. Use the invariant's ID from the register, or
-  `UNREGISTERED` for a risk the register misses.
+  `UNREGISTERED` for a risk the register misses. Give each invariant one entry: when the change touches it in several
+  places, name them all in that entry's `why`.
+- `register_gaps` names kinds of risk that no invariant covers, phrased as the guarantee the register lacks. It is not
+  a list of defects in this PR: you do not judge correctness.
 - `affected` lists the components whose invariants the change touches, directly or through callers; a verdict of 1
   leaves it empty.
 - Write for a reviewer: concrete, short sentences, the code's own names, no hedging, and no account of how you
