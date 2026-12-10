@@ -14,6 +14,12 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 
+# the SDK pins only a release's Pixeltable (pixeltableRequirement() in src/installer.ts)
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "$VERSION is a pre-release; @pixeltable/sdk is published for releases only."
+  exit 0
+fi
+
 cd "$(dirname "$0")/../packages/typescript-sdk"
 
 if ! npm whoami > /dev/null 2>&1; then
@@ -26,8 +32,10 @@ if [ -n "$(npm view "@pixeltable/sdk@$VERSION" version 2> /dev/null)" ]; then
   exit 0
 fi
 
-# the version is set for the build only; package.json in git keeps its placeholder
-trap 'git checkout -- package.json package-lock.json' EXIT
+# the version is set for the build only: the files go back as they were, which keeps package.json's placeholder
+saved=$(mktemp -d)
+cp package.json package-lock.json "$saved"
+trap 'cp "$saved/package.json" "$saved/package-lock.json" . && rm -rf "$saved"' EXIT
 npm ci --ignore-scripts --no-audit --no-fund
 npm version "$VERSION" --no-git-tag-version --allow-same-version
 npm run build
