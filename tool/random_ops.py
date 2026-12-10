@@ -401,6 +401,7 @@ class RandomTableOps:
     def update_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
+        # TODO: We should also do updates/deletes that can be carried out without a full table scan.
         us = t.where(t.bc_int % p == 0).update(self.update_values(t))
         return success(
             f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
@@ -477,8 +478,6 @@ class RandomTableOps:
 
     def create_view(self) -> OpResult:
         t = self.get_random_tbl(allow_operational=False)  # Allows views on views
-        if t is None:
-            return success('No data-versioned tables to create a view on.')
         n = int(random.uniform(0, self.config.num_view_names))
         vname = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
         p = random.choice(PRIMES)

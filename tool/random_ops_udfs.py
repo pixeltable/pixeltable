@@ -1,4 +1,4 @@
-"""UDFs for random_ops.py. Separated into a module to satisfy Pixeltable's UDF requirements."""
+"""UDFs for random_ops.py. random_ops.py runs as __main__, so a UDF defined there has no importable module path."""
 
 import zlib
 

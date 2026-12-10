@@ -1824,7 +1824,7 @@ class Catalog(CatalogBase):
 
         tbl_id: UUID | None = None
         is_created = False
-        if if_exists == IfExistsParam.IGNORE:
+        if if_exists == IfExistsParam.IGNORE and not _frozen.get():
             # shortcut for an existing table that avoids locking its directory in create_fn()
             @retry_md_read_loop()
             def find_existing_fn() -> UUID | None:

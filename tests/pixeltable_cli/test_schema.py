@@ -1192,6 +1192,9 @@ class TestSchema:
         statements = {
             'create_at_import.py': f"pxt.create_table({created_path!r}, {{'c': pxt.Int}})",
             'insert_at_import.py': f'pxt.get_table({p("written_at_import")!r}).insert(c=1)',
+            'create_existing_at_import.py': (
+                f"pxt.create_table({p('written_at_import')!r}, {{'c': pxt.Int}}, if_exists='ignore')"
+            ),
         }
         for file_name, statement in statements.items():
             app = project_dir / file_name
