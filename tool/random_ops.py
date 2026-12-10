@@ -86,12 +86,13 @@ TABLE_OPS = (
     ('drop_embedding_index', 1, False),
     ('create_view', 5, False),
     ('rename_view', 5, False),
-    ('alter_column_nullable', 1, False),
+    ('alter_column_nullable', 0.5, False),
     ('drop_view', 1, False),
     ('drop_table', 0.25, False),
 )
 
 OP_NAMES = {name for name, _, _ in TABLE_OPS}
+VIEW_OP_NAMES = {'create_view', 'rename_view', 'drop_view'}
 
 # Basic schema for all tables created by RandomTableOps. Additional columns may be added or removed as the script
 # progresses, but the basic columns (bc_*) will always be present.
@@ -204,6 +205,9 @@ class RandomTableOps:
             selected_ops = set(include_only_ops)
         else:
             selected_ops = OP_NAMES - set(exclude_ops)
+        if config.num_versioned_base_tables == 0:
+            # TODO(PXT-1277): keep the view ops once views of operational tables are supported
+            selected_ops -= VIEW_OP_NAMES
 
         op_weights = {
             (op_name, weight)
