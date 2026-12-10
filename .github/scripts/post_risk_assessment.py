@@ -27,6 +27,7 @@ MARKER = '<!-- pxt-risk-assessment -->'
 ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
 COMMENT_AUTHOR = 'github-actions[bot]'
 REGISTER_URL = 'https://github.com/{repo}/blob/HEAD/docs/design/critical-components.md'
+INVARIANT_ID = re.compile(r'[A-Z][A-Z_]*-\d+')
 # GitHub rejects comment bodies over 65536 characters.
 MAX_BODY_CHARS = 60000
 EVIDENCE_PATH = re.compile(r'(?!\.{1,2}(/|#|$))[\w.\-]+(/(?!\.{1,2}(/|#|$))[\w.\-]+)*(#L\d+(-L\d+)?)?', re.ASCII)
@@ -106,7 +107,7 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
     if humans == 2:
         lines += ['### Why 2 humans', '']
         for r in reasons:
-            invariant = f'**{clean(r["invariant"])}**: ' if r.get('invariant') else ''
+            invariant = f'**{invariant_link(r["invariant"], repo)}**: ' if r.get('invariant') else ''
             lines.append(f'- {invariant}{clean(r["why"])}{evidence_link(r.get("evidence"), repo, head_sha)}')
         lines.append('')
 
@@ -114,7 +115,7 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
     if affected:
         lines += ['### Affected components', '']
         for a in affected:
-            invariants = [clean(i) for i in a.get('invariants') or []]
+            invariants = [invariant_link(i, repo) for i in a.get('invariants') or []]
             ids = f' ({", ".join(invariants)})' if invariants else ''
             effect = f': {clean(a["effect"])}' if a.get('effect') else ''
             lines.append(f'- **{clean(a["component"])}**{ids}{effect}')
@@ -192,6 +193,14 @@ def render_failure(repo: str, head_sha: str, run_url: str, problems: list[str]) 
             footer(repo, run_url),
         ]
     )
+
+
+def invariant_link(invariant: str, repo: str) -> str:
+    """The invariant's ID, linked to its anchor in the register when it has the form of an ID."""
+    text = clean(invariant)
+    if not INVARIANT_ID.fullmatch(text):
+        return text
+    return f'[{text}]({REGISTER_URL.format(repo=repo)}#{text.lower()})'
 
 
 def footer(repo: str, run_url: str) -> str:

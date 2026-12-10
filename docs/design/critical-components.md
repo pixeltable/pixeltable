@@ -15,6 +15,9 @@ Each component lists the paths it owns and its invariants. Each invariant gives:
 - **Breaks when**: likely ways to violate it, including from outside the component's own files.
 - **Enforced in**: the modules and mechanisms that uphold it.
 
+Each invariant heading starts with an anchor named after its ID in lowercase, such as `<a id="catalog-0"></a>`. Risk
+assessment comments link to invariants by these anchors, so keep an ID's anchor when you reword its title.
+
 Paths are only starting points. A change outside every listed path can still affect a component through its
 callers, its configuration, its dependencies or the data it writes.
 
@@ -25,7 +28,7 @@ callers, its configuration, its dependencies or the data it writes.
 **Paths:** `pixeltable/catalog/**`, `pixeltable/runtime.py` (transactions and their isolation level),
 `pixeltable/metadata/**`, `tests/data/dbdumps/**`, `tool/create_test_db_dump.py`
 
-### CATALOG-0: Every metadata format change is versioned and migrated
+### <a id="catalog-0"></a>CATALOG-0: Every metadata format change is versioned and migrated
 
 Databases created by any earlier release load and upgrade correctly.
 
@@ -37,7 +40,7 @@ Databases created by any earlier release load and upgrade correctly.
   example a pending-op class, a UDF's module path or an expression class).
 - **Enforced in:** `pixeltable/metadata/`: the metadata version and the converters that upgrade older metadata.
 
-### CATALOG-1: Cached metadata matches committed state
+### <a id="catalog-1"></a>CATALOG-1: Cached metadata matches committed state
 
 When a transaction fails, every cached table version it modified is discarded. When a transaction starts, a cached
 live table version is checked against the stored metadata and reloaded if another process changed it. Each table
@@ -53,7 +56,7 @@ version has one cached instance.
 - **Enforced in:** the transaction entry points and cache validation in `pixeltable/catalog/catalog.py`; the
   in-place updates in `pixeltable/catalog/table_version.py`, each of which marks the version as modified.
 
-### CATALOG-2: Locks are taken in a fixed order before the transaction snapshot is set
+### <a id="catalog-2"></a>CATALOG-2: Locks are taken in a fixed order before the transaction snapshot is set
 
 - **Why:** concurrent reads, writes and schema changes must not deadlock, read stale metadata, or write under a
   missing lock. Failures are intermittent and hard to reproduce.
@@ -64,7 +67,7 @@ version has one cached instance.
 - **Enforced in:** lock acquisition in `pixeltable/catalog/locking.py`; lock-set resolution and validation, the
   metadata cache refresh, and the write-lock assertions in `pixeltable/catalog/catalog.py`.
 
-### CATALOG-3: Each user operation is atomic
+### <a id="catalog-3"></a>CATALOG-3: Each user operation is atomic
 
 A data operation runs in one transaction. A schema operation commits its metadata in one transaction and finishes
 or undoes its remaining steps through the pending-op log. Either way the operation takes effect completely or not
@@ -89,7 +92,7 @@ Known exceptions, where a failure can leave part of the operation applied:
 - `revert()` deletes the reverted version's media before its transaction commits; if the commit fails, the media is
   gone.
 
-### CATALOG-4: Snapshots and past versions are immutable
+### <a id="catalog-4"></a>CATALOG-4: Snapshots and past versions are immutable
 
 - **Why:** users rely on snapshots and versioned reads to reproduce results.
 - **Breaks when:** a mutating operation skips the mutability check; revert removes a version that a snapshot still
@@ -97,7 +100,7 @@ Known exceptions, where a failure can leave part of the operation applied:
 - **Enforced in:** the mutability check that every mutating table operation runs (`pixeltable/catalog/`); revert's
   refusal to remove a version that a snapshot references (`pixeltable/catalog/table_version.py`).
 
-### CATALOG-5: Schema reconciliation destroys only what it is authorized and scoped to destroy
+### <a id="catalog-5"></a>CATALOG-5: Schema reconciliation destroys only what it is authorized and scoped to destroy
 
 - **Why:** atomicity does not stop an operation that succeeds from deleting the wrong data. A dropped column, index
   or table loses its data, and reverting the code does not bring it back. A plan applied to a schema that changed
@@ -135,7 +138,7 @@ metadata references by name.
 **Paths:** `pixeltable/catalog/table_version.py`, `pixeltable/catalog/view.py`, `pixeltable/plan.py`,
 `pixeltable/exec/**`, `pixeltable/store.py`
 
-### INCR-0: Every data change propagates to all derived data
+### <a id="incr-0"></a>INCR-0: Every data change propagates to all derived data
 
 Derived data is every dependent view, computed column and index value. Insert, update, batch update, recompute and
 delete cascade recursively to all of it, under one version bump.
@@ -149,7 +152,7 @@ delete cascade recursively to all of it, under one version bump.
   `pixeltable/catalog/table_version.py`; the view load and update plans in `pixeltable/plan.py`; soft deletion in
   `pixeltable/store.py`, which also moves index values to their undo columns so the store index sees only live rows.
 
-### INCR-1: Revert restores the previous version exactly
+### <a id="incr-1"></a>INCR-1: Revert restores the previous version exactly
 
 - **Why:** revert is the user's recovery tool. A partial revert leaves rows, indexes or views in a state that never
   existed.
@@ -167,7 +170,7 @@ membership or iterator views.
 **Paths:** `pixeltable/exprs/**`, `pixeltable/_query.py`, `pixeltable/_query_base.py`, `pixeltable/plan.py`,
 `pixeltable/query_clauses.py`, `pixeltable/exec/**`
 
-### QUERY-0: An expression gives the same result in SQL and in Python
+### <a id="query-0"></a>QUERY-0: An expression gives the same result in SQL and in Python
 
 The planner decides where an expression runs. The user must not be able to tell.
 
@@ -178,7 +181,7 @@ The planner decides where an expression runs. The user must not be able to tell.
   so a new translation without its own comparison test is unverified.
 - **Enforced in:** each expression class's SQL translation and Python evaluation in `pixeltable/exprs/`.
 
-### QUERY-1: Only fully translatable predicates are pushed to SQL
+### <a id="query-1"></a>QUERY-1: Only fully translatable predicates are pushed to SQL
 
 - **Why:** a partially translated filter returns wrong rows.
 - **Breaks when:** only part of a predicate is pushed to SQL and the rest is dropped; an expression counts as
@@ -186,7 +189,7 @@ The planner decides where an expression runs. The user must not be able to tell.
 - **Enforced in:** the analyzer in `pixeltable/plan.py`, which splits where clauses into SQL and Python parts; the
   SQL translation cache in `pixeltable/exprs/`.
 
-### QUERY-2: A query plan preserves the meaning of the query as a whole
+### <a id="query-2"></a>QUERY-2: A query plan preserves the meaning of the query as a whole
 
 The plan keeps which rows the result contains and how many times, the grouping and window partitions, and the
 requested order. Filters, aggregation, limit and offset run at points in the plan where they keep that meaning.
@@ -210,7 +213,7 @@ joins or window functions; changes to batching, scheduling or ordering in expres
 **Paths:** `pixeltable/index/**`, `pixeltable/exprs/comparison.py`, `pixeltable/exprs/similarity_expr.py`,
 `pixeltable/utils/dbms.py`
 
-### INDEX-0: A query that uses an index gets the answer the indexed values would give
+### <a id="index-0"></a>INDEX-0: A query that uses an index gets the answer the indexed values would give
 
 Index data stands in for the values it indexes: comparing, ordering or ranking through an index returns what doing
 the same with the stored values would return. The only exception is that vector search is approximate and may miss
@@ -235,7 +238,7 @@ similarity scoring or ordering, embedding resolution, or vector index parameters
 **Paths:** `pixeltable/type_system.py`, `pixeltable/func/**`, `pixeltable/exprs/function_call.py`,
 `pixeltable/exceptions.py`
 
-### TYPES-0: UDF annotations determine column types
+### <a id="types-0"></a>TYPES-0: UDF annotations determine column types
 
 - **Why:** the type becomes part of the table schema and is persisted; a wrong type corrupts or rejects data.
 - **Breaks when:** a Python type maps to a different column type than before; the supertype rules pick a different
@@ -243,14 +246,14 @@ similarity scoring or ordering, embedding resolution, or vector index parameters
 - **Enforced in:** signature creation and the `@udf` decorator in `pixeltable/func/`; the Python-type mapping and
   supertype rules in `pixeltable/type_system.py`.
 
-### TYPES-1: Null arguments to non-nullable parameters short-circuit to null
+### <a id="types-1"></a>TYPES-1: Null arguments to non-nullable parameters short-circuit to null
 
 A nullable parameter passes null to the UDF; `*args` and `**kwargs` are exempt.
 
 - **Why:** changing this changes the result of every UDF call on nullable data.
 - **Enforced in:** argument binding for function calls in `pixeltable/exprs/function_call.py`.
 
-### TYPES-2: Built-in functions never modify their arguments; user functions get a copy of constants
+### <a id="types-2"></a>TYPES-2: Built-in functions never modify their arguments; user functions get a copy of constants
 
 Built-ins receive the shared value of every argument. User functions receive a deep copy of a constant argument,
 so modifying it does not change the value for later rows.
@@ -262,7 +265,7 @@ so modifying it does not change the value for later rows.
 - **Enforced in:** argument passing in `pixeltable/exprs/function_call.py`; the defensive copy of constants in
   `pixeltable/exprs/`.
 
-### TYPES-3: User errors use a specific `Error` subclass with the matching `ErrorCode`
+### <a id="types-3"></a>TYPES-3: User errors use a specific `Error` subclass with the matching `ErrorCode`
 
 - **Why:** applications and the HTTP layer map error codes to behavior and status codes.
 - **Enforced in:** the `Error` constructor in `pixeltable/exceptions.py`.
@@ -278,7 +281,7 @@ type of an existing built-in (stored columns already use it).
 `pixeltable/utils/filecache.py`, `pixeltable/exec/object_store_save_node.py`,
 `pixeltable/exec/cell_materialization_node.py`
 
-### STORAGE-0: Stored values keep their meaning
+### <a id="storage-0"></a>STORAGE-0: Stored values keep their meaning
 
 - **Why:** stored rows outlive the code that wrote them.
 - **Breaks when:** store column naming (`col_<id>`, `col_<id>_cellmd`), row identity (`rowid`) or the
@@ -286,7 +289,7 @@ type of an existing built-in (stored columns already use it).
 - **Enforced in:** store column naming in `pixeltable/catalog/column.py`; the row identity columns in
   `pixeltable/store.py`; column destinations in `pixeltable/metadata/schema.py`.
 
-### STORAGE-1: Pixeltable deletes only media that a table owns, and only when nothing still needs it
+### <a id="storage-1"></a>STORAGE-1: Pixeltable deletes only media that a table owns, and only when nothing still needs it
 
 - **Why:** deleted media cannot be recovered by a code revert. User files outside a table's prefix must never be
   deleted.
@@ -297,7 +300,7 @@ type of an existing built-in (stored columns already use it).
   deletion in `pixeltable/catalog/table_version.py` and its pending op in `pixeltable/catalog/tbl_ops.py`; table
   drop in `pixeltable/catalog/catalog.py`.
 
-### STORAGE-2: Temporary files reach their destination or are removed; the file cache is advisory
+### <a id="storage-2"></a>STORAGE-2: Temporary files reach their destination or are removed; the file cache is advisory
 
 - **Why:** leaked temp files and an unbounded cache fill users' disks.
 - **Enforced in:** file placement in `pixeltable/utils/object_stores.py`, which moves or deletes only temp-store
@@ -316,7 +319,7 @@ store backend.
 `pixeltable/catalog/`, `pixeltable/functions/**`, `pixeltable/io/**`, `pixeltable_cli/**`, `docs/public_api.opml`,
 `docs/release/docs.json`, `tool/generate_type_stubs.py`
 
-### API-0: Public names and behavior stay compatible
+### <a id="api-0"></a>API-0: Public names and behavior stay compatible
 
 - **Why:** users' code and stored computed columns call these functions. A removed name, a changed signature or a
   changed default breaks them on upgrade.
@@ -325,11 +328,11 @@ store backend.
 - **Enforced in:** module `__all__` lists; `docs/public_api.opml` decides which elements are documented (no
   automated check).
 
-### API-1: CLI commands, flags and output formats stay compatible
+### <a id="api-1"></a>API-1: CLI commands, flags and output formats stay compatible
 
 - **Why:** scripts and CI pipelines parse CLI output.
 
-### API-2: Built-in UDFs are consistent in shape; provider UDFs are unopinionated
+### <a id="api-2"></a>API-2: Built-in UDFs are consistent in shape; provider UDFs are unopinionated
 
 Built-in UDFs, including provider UDFs, follow the same signature and behavior conventions as similar built-ins.
 Provider UDFs expose the provider's API as fully and accurately as possible, with no default model, parameter value
@@ -356,7 +359,7 @@ contract between the two repositories. Behind it, each side may change freely.
 `pixeltable/service/pxtfs_protocol.py`, `pixeltable/utils/cloud_utils.py` (request and response models)
 **Paths (client side):** `pixeltable/service/**`, `pixeltable/utils/pxt_store.py`
 
-### CLOUD-0: Changes to the Cloud boundary are deliberate and coordinated
+### <a id="cloud-0"></a>CLOUD-0: Changes to the Cloud boundary are deliberate and coordinated
 
 The client and Cloud deploy independently, so changing a request or response between them, or what an operation
 does, changes a contract between two systems. Such a change is made on purpose: Cloud supports it through a matching pixeltable-cloud change,
@@ -372,7 +375,7 @@ supporting is a product decision outside this register.
 - **Enforced in:** the pydantic models in the boundary modules, including the management models' tolerance of
   unknown fields; protocol version checking in the proxy daemon and client in `pixeltable/service/`.
 
-### CLOUD-1: Credentials are chosen by a fixed precedence and kept private
+### <a id="cloud-1"></a>CLOUD-1: Credentials are chosen by a fixed precedence and kept private
 
 When an API key is configured, the client uses it and ignores any cached session or trial; the cache holds at most
 one of the two per control plane. Only idempotent operations are retried. The session cache is private to the user
@@ -395,13 +398,13 @@ field that the client ignores when absent.
 **Paths:** `pixeltable/serving/**`, `pixeltable/utils/http_server.py`, `pixeltable_cli/server/**`; rules in
 `.github/instructions/serving.instructions.md`
 
-### SERVE-0: Error responses do not leak diagnostics
+### <a id="serve-0"></a>SERVE-0: Error responses do not leak diagnostics
 
 - **Why:** stack traces, secrets and private paths in responses reach untrusted callers.
 - **Enforced in:** error serialization without detail in `pixeltable/exceptions.py`; HTTP error handling in
   `pixeltable/serving/`.
 
-### SERVE-1: A server reachable beyond the local machine authenticates its callers
+### <a id="serve-1"></a>SERVE-1: A server reachable beyond the local machine authenticates its callers
 
 A server that Pixeltable starts either accepts connections only from the local machine or authenticates every
 caller, itself or through an authenticating proxy in front of it. Exposing a server without authentication beyond
@@ -426,13 +429,13 @@ choice for the CLI daemon.
 **Paths:** `pixeltable/config.py`, `pixeltable/env.py`, `pixeltable/utils/http.py`, `pixeltable/utils/sql.py`,
 `pixeltable/telemetry.py`, `pixeltable/telemetry_schemas.py`, `docs/release/docs.json`
 
-### SECRETS-0: Configuration is resolved in a fixed order and unknown keys are rejected
+### <a id="secrets-0"></a>SECRETS-0: Configuration is resolved in a fixed order and unknown keys are rejected
 
 `pxt.init()` overrides, then environment variables, then the config file.
 
 - **Enforced in:** value lookup and the list of known options in `pixeltable/config.py`.
 
-### SECRETS-1: Secrets are redacted before they are logged, displayed or exported
+### <a id="secrets-1"></a>SECRETS-1: Secrets are redacted before they are logged, displayed or exported
 
 - **Why:** logs, telemetry and CLI output end up in bug reports and third-party systems.
 - **Breaks when:** a URL, connection string, header or config value is logged without redaction; a telemetry
@@ -440,7 +443,7 @@ choice for the CLI daemon.
 - **Enforced in:** the redaction helpers in `pixeltable/utils/http.py` and `pixeltable/utils/sql.py`, and their uses
   in `pixeltable/env.py` and `pixeltable_cli/`.
 
-### SECRETS-2: `integrations.telemetry.enabled` in `docs/release/docs.json` stays `true`
+### <a id="secrets-2"></a>SECRETS-2: `integrations.telemetry.enabled` in `docs/release/docs.json` stays `true`
 
 - **Enforced in:** nothing automated; AGENTS.md states the rule.
 
@@ -450,7 +453,7 @@ choice for the CLI daemon.
 
 **Paths:** `pyproject.toml`, `uv.lock`, `packages/**`, `Makefile`
 
-### RELEASE-0: Dependencies stay installable at their declared minimums, and the lockfile matches
+### <a id="release-0"></a>RELEASE-0: Dependencies stay installable at their declared minimums, and the lockfile matches
 
 - **Why:** users install Pixeltable next to other packages. A raised floor or a new required dependency can break
   their environment, and a bad release cannot be recalled.
@@ -459,7 +462,7 @@ choice for the CLI daemon.
 - **Enforced in:** `.github/workflows/pytest.yml` (`uv lock --check`); `tool/ci_tool.py` (the minimum-dependencies
   configuration installs the lowest direct versions).
 
-### RELEASE-1: The package version comes from git tags
+### <a id="release-1"></a>RELEASE-1: The package version comes from git tags
 
 - **Enforced in:** `pyproject.toml` (a dynamic version from git tags) and the build hook that writes
   `pixeltable/_version.py`.
@@ -479,13 +482,13 @@ These files do not run in production, but they decide what reaches it.
 `.github/instructions/**`, `.claude/**`, `AGENTS.md`, `CLAUDE.md`, `Makefile` (check targets), `pyproject.toml`
 (`[tool.ruff]`, `[tool.mypy]`, `[tool.pytest]`), `tests/conftest.py`, this file
 
-### PROCESS-0: A change that weakens a check needs scrutiny of what the check protected
+### <a id="process-0"></a>PROCESS-0: A change that weakens a check needs scrutiny of what the check protected
 
 - **Why:** a disabled test, a loosened lint rule or a skipped CI job lets later changes break guarantees silently.
 - **Breaks when:** tests are deleted, skipped or marked as expected failures; CI triggers or matrices narrow; lint
   or type-checking rules loosen; a workflow or agent gets wider permissions.
 
-### PROCESS-1: Review policy, agent instructions and this register change only with human judgment
+### <a id="process-1"></a>PROCESS-1: Review policy, agent instructions and this register change only with human judgment
 
 - **Why:** they decide how much human review every later change gets.
 - **Breaks when:** this register, the risk-assessment check, `.claude/` commands and skills, `AGENTS.md` or
