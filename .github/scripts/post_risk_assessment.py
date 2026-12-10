@@ -1,11 +1,11 @@
 """Post the risk assessment in Claude's final message as one PR comment, and update that comment on later runs.
 
 The final message ends with a fenced json block, as `.claude/commands/pxt-risk.md` specifies. The comment carries a
-hidden marker, so each run edits the same comment instead of adding one, and a hidden line naming the assessed commit,
-so that plan_risk_assessment.py assesses each commit once. When the assessment did not complete or its
-JSON is not valid, the comment says so, so that a verdict for an older commit never looks current. A PR whose diff
-is over GitHub's size limit, and an assessment that runs out of turns or time, are too large to assess, which needs
-2 humans.
+hidden marker, so each run edits the same comment instead of adding one, and a hidden line naming the assessed commit
+and whether its assessment failed, so that plan_risk_assessment.py assesses each commit once unless a manual run
+retries failed assessments. When the assessment did not complete or its JSON is not valid, the comment says so, so
+that a verdict for an older commit never looks current. A PR whose diff is over GitHub's size limit, and an assessment
+that runs out of turns or time, are too large to assess, which needs 2 humans.
 
 Reads REPO, PR_NUMBER, HEAD_SHA, DIFF_TOO_LARGE ('true' when GitHub refused the PR's diff), RUN_URL, OUTCOME (the
 Claude step's outcome), EXECUTION_FILE (the claude-code-action execution file), ASSESS_MAX_TURNS and ASSESS_MINUTES
@@ -24,7 +24,7 @@ from typing import Any
 from post_claude_review import final_message, review_json
 
 MARKER = '<!-- pxt-risk-assessment -->'
-ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40}) -->')
+ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
 COMMENT_AUTHOR = 'github-actions[bot]'
 # GitHub rejects comment bodies over 65536 characters.
 MAX_BODY_CHARS = 60000
@@ -201,11 +201,12 @@ def footer(run_url: str) -> str:
     )
 
 
-def with_assessed_sha(body: str, head_sha: str) -> str:
-    """body with a hidden line naming the assessed commit, which plan_risk_assessment.py reads."""
+def with_assessed_sha(body: str, head_sha: str, failed: bool = False) -> str:
+    """body with a hidden line naming the assessed commit and whether it failed, which plan_risk_assessment.py reads."""
     if not re.fullmatch(r'[0-9a-f]{40}', head_sha):
         return body
-    return body.replace(MARKER, f'{MARKER}\n<!-- pxt-risk-assessed {head_sha} -->', 1)
+    status = ' failed' if failed else ''
+    return body.replace(MARKER, f'{MARKER}\n<!-- pxt-risk-assessed {head_sha}{status} -->', 1)
 
 
 def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -282,7 +283,7 @@ def main() -> int:
         body = render_failure(repo, head_sha, run_url, problems)
     else:
         print(f'Verdict: {data["required_humans"]} human(s).')
-    return 0 if upsert(repo, pr, with_assessed_sha(body, head_sha)) and not problems else 1
+    return 0 if upsert(repo, pr, with_assessed_sha(body, head_sha, failed=bool(problems))) and not problems else 1
 
 
 if __name__ == '__main__':

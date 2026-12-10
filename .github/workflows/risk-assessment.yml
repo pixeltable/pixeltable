@@ -26,8 +26,12 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Number of the PR to assess
-        required: true
+        description: Number of the PR to assess; leave empty to assess the PRs that have no assessment yet, up to a limit
+        required: false
+      retry_failed:
+        description: Without a PR number, also reassess PRs whose assessment comment says "not available"
+        type: boolean
+        default: false
 
 concurrency:
   group: risk-assessment
@@ -54,9 +58,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # TODO: the check runs only for sergey-mkhitaryan while we test it. Before opening it up to authors without
-          # write access, decide how to handle untrusted PR content, and set the action's allowed_non_write_users and
-          # allowed_bots to match.
+          # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
+          # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
+          # untrusted PR content, and set the action's allowed_non_write_users to match.
           AUTHORS: sergey-mkhitaryan
         run: python3 .github/scripts/plan_risk_assessment.py
 
@@ -161,6 +165,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: github-merge-queue
           settings: >-
             {"permissions": {"additionalDirectories": ["${{ env.BASE }}", "${{ env.PR_DATA }}"],
             "blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//**/.git/**)", "Read(//proc/**)"]}}
