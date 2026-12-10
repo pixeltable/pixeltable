@@ -133,7 +133,16 @@ jobs:
       # Remove the PR's copies and every symlink, then copy in the base branch's pxt-risk command, the register, and the
       # pyright config, so that the PR can neither instruct Claude nor change what pyright analyzes. CLAUDE.md and
       # AGENTS.md stay out: they send the agent to guides in the working directory, which the PR can edit.
-      - run: |
+      - env:
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+        run: |
+          blob="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob"
+          {
+            echo "Register: $blob/$BASE_SHA/$REGISTER"
+            echo "Command: $blob/$BASE_SHA/.claude/commands/pxt-risk.md"
+            echo "Pyright setup: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$BASE_SHA/.github/risk-assessment"
+            echo "Workflow and scripts: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/.github"
+          } | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
           find . -path ./.git -prune -o -type l -print -exec rm -f {} +
           find . -path ./.git -prune -o \
             \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .claude -o -name .mcp.json \
