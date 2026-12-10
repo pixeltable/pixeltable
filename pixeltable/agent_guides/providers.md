@@ -4,8 +4,8 @@ Calling model providers in computed columns: keys, request options, replies, emb
 
 ## Modules and keys
 
-The provider modules under `pixeltable.functions` are `anthropic`, `bedrock`, `bfl`, `deepseek`, `fabric`, `fal`,
-`fireworks`, `gemini`, `groq`, `huggingface`, `jina`, `llama_cpp`, `mistralai`, `nebius`, `ollama`, `openai`,
+The provider modules under `pixeltable.functions` are `anthropic`, `bedrock`, `bfl`, `cohere`, `deepseek`, `fabric`,
+`fal`, `fireworks`, `gemini`, `groq`, `huggingface`, `jina`, `llama_cpp`, `mistralai`, `nebius`, `ollama`, `openai`,
 `openllm`, `openrouter`, `parallel`, `replicate`, `runwayml`, `together`, `twelvelabs`, `vllm`, `vlmrun`,
 `vlmrun_gateway`, `voyageai`, `whisper`, `whisperx` and `yolox`. A module's functions need the provider's SDK
 package; importing the module does not.
@@ -90,6 +90,8 @@ class Notes(TableModel, name='notes'):
 - `openai.responses()` takes an image as `{'type': 'input_image', 'image_url': photo}`.
 - `openai.vision()` is deprecated and warns with `PixeltableDeprecationWarning`; `chat_completions()` and
   `responses()` take images as above.
+- `openrouter.chat_completions()` forwards `model_kwargs['extra_body']` to OpenRouter. The explicit `provider` and
+  `transforms` arguments take precedence over the corresponding keys in that body.
 
 ## Replies
 
@@ -127,6 +129,10 @@ These paths select the text of a reply:
   `text-embedding-ada-002`.
 - For another model, `openai.embeddings()` needs `model_kwargs={'dimensions': N}`; without it, the index fails with
   `it must return a 1-dimensional array of a specific length`.
+- `jina.embeddings()`, `voyageai.embeddings()`, `cohere.embeddings()` and `bedrock.embed()` know the embedding's
+  length for a built-in list of models.
+- For another model, an index needs the length: `dimensions=` for `jina.embeddings()` and `bedrock.embed()`, and
+  `output_dimension=` for `voyageai.embeddings()` and `cohere.embeddings()`.
 - In `.using()` or in a call, binding `model_id` of `huggingface.sentence_transformer()` or `huggingface.clip()`
   loads the model to find the embedding's length, and downloads the model if needed.
 

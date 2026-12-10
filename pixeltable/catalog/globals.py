@@ -26,6 +26,15 @@ _T = TypeVar('_T')
 # closing line of an error raised while update_all() applies its changes, phrased for the Python API
 PY_RERUN_HINT = 'Re-run `update_all()`.'
 
+COLUMN_SPEC_HINT = (
+    'Specify a column as a type, an expression, or a dict with a `type` or `value` key; write a type without '
+    'parentheses, such as `pxt.String`. `pxt.Column()` applies only in a `TableModel` class.'
+)
+
+AGGREGATE_IN_COLUMN_HINT = 'To aggregate over other rows, call a `@pxt.query` function in the column.'
+
+NULLABLE_HINT = 'Pass a value, or declare the column nullable, as in `pxt.String | None`.'
+
 # name of the position column in a component view
 _POS_COLUMN_NAME = 'pos'
 _ROWID_COLUMN_NAME = '_rowid'
@@ -203,7 +212,9 @@ def normalize_schema(schema: Mapping[str, TypeForm | ColumnSpec | exprs.Expr]) -
         elif isinstance(spec, ts.ColumnType) or ts.is_type_form(spec):
             col_spec = {'type': spec}
         else:
-            raise excs.RequestError(excs.ErrorCode.TYPE_MISMATCH, f'Invalid spec for column {name!r}: {spec!r}')
+            raise excs.RequestError(
+                excs.ErrorCode.TYPE_MISMATCH, f'Invalid spec for column {name!r}: {spec!r}. {COLUMN_SPEC_HINT}'
+            )
         if col_spec.get('type') is not None:
             col_spec['type'] = ts.ColumnType.normalize_type(col_spec['type'], allow_builtin_types=False)
         result[name] = cast(ColumnSpec, col_spec)

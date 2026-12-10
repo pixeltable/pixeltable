@@ -25,7 +25,7 @@ import pixeltable.functions as pxtf
 
 pxt.create_dir('exprs', if_exists='ignore')
 trips = pxt.create_table(
-    'exprs.trips',
+    'exprs/trips',
     {'id': pxt.Int, 'driver': pxt.String | None, 'delay': pxt.Float, 'departs': pxt.String, 'note': pxt.String | None},
 )
 trips.insert(
@@ -44,18 +44,27 @@ parsed = trips.select(
 ```
 
 - Numeric expressions support arithmetic, and String expressions support `+`.
+- With an empty pattern and no limit, `String.replace()` inserts the replacement at every character boundary,
+  including both ends of a nonempty string and the single boundary of an empty string.
+- `String.replace(..., n=0)` leaves the string unchanged.
 - Conditions combine with `&`, `|` and `~`.
+- Each comparison in a condition needs parentheses, as in `(trips.delay > 5.0) & (trips.driver != None)`, since `&`
+  and `|` bind more tightly than `==` and `>`.
 - `x == None` and `x != None` test for null.
 - `x.isin(['a', 'b'])` tests membership.
 - A UUID compares with the string form of a UUID, as in `t.id == str(doc_id)`; a string that is not a UUID raises
   `not a valid UUID`.
-- Python `and`, `or` and `not` on a column raise `TypeError`.
+- Python `and`, `or` and `not` on a column raise `TypeError`, and so do a chained comparison, such as `0 < t.x < 5`,
+  and an `if` statement on an expression.
 - `x is None` is a Python `bool`, not a condition.
 - An f-string or `str.format()` on a column raises `An f-string or str.format() on a Pixeltable expression produces
   one constant string, not a value per row`.
 - `str(col)` and `'%s' % col` return one constant string for every row, without an error.
 - `pxt schema check` warns when a computed column in a model references no column.
 - `'Driver ' + driver` and `pxtf.string.format('Driver {0}', driver)` build a string per row.
+- `+` joins only Strings; `pxtf.string.format('Total: {0}', t.n)` also formats a number or a Timestamp.
+- `t.title.slice(0, 50)` returns the first 50 characters of a String; `[]` indexes and slices only Json and Array
+  expressions.
 
 ## Casts
 
@@ -82,6 +91,10 @@ parsed = trips.select(
 - `pxtf.coalesce(a, b, ...)` returns its first non-null argument.
 - The result type of `pxtf.coalesce()` is the common supertype of the arguments' types (`Float` for `Int` and
   `Float`, `Json` for `String` and `Int`).
+- Timestamp, Date, UUID and media types have no common supertype with other types:
+  `pxtf.coalesce(t.created_at, 'never')` raises `no common supertype`.
+- To combine them, pass a default of the same type, such as a `datetime`, or convert the column first, as in
+  `t.created_at.isoformat()` or `pxtf.uuid.to_string(t.id)`.
 - The result of `pxtf.coalesce()` is nullable only if every argument is nullable.
 - To branch on a value, write a UDF (`pxt guide udfs`); Pixeltable has no conditional expression.
 - `pxt guide udfs` also covers how a UDF handles a null argument.
@@ -97,6 +110,8 @@ parsed = trips.select(
   time it runs.
 - A stored computed column records the time of the insert, and a recompute replaces it with the time of the
   recompute.
+- Arithmetic on a Timestamp or Date takes a timedelta, not a number of seconds or days: `ts + 3600` raises
+  `requires numeric types`.
 - `ts + timedelta(hours=1)` and `ts - timedelta(days=7)` shift a Timestamp, as in
   `t.where(t.created_at > pxtf.timestamp.now() - timedelta(days=7))`.
 - A timedelta added to or subtracted from a Date must be a whole number of days.

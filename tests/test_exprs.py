@@ -24,7 +24,7 @@ import pytest
 import pixeltable as pxt
 import pixeltable.type_system as ts
 import pixeltable.utils.image as image_utils
-from pixeltable import catalog, exprs, functions as pxtf
+from pixeltable import catalog, exceptions as excs, exprs, functions as pxtf
 from pixeltable.exprs import ColumnRef, Expr, Literal
 from pixeltable.functions.globals import cast
 from pixeltable.functions.video import legacy_frame_iterator
@@ -578,6 +578,41 @@ class TestExprs:
         ]
         for make_expr, match in cases:
             with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=match):
+                _ = make_expr()
+
+    def test_operand_hints(self, db_root: DatabaseRoot) -> None:
+        """The error for an operand of the wrong type says how to compute the intended value, where Pixeltable
+        has a way."""
+        t = pxt.create_table(
+            db_root.make_catalog_path('operands'),
+            {
+                's': pxt.String,
+                'n': pxt.Int,
+                'j': pxt.Json,
+                'ts': pxt.Timestamp,
+                'd': pxt.Date,
+                'b': pxt.Bool,
+                'img': pxt.Image,
+            },
+        )
+        cases: list[tuple[Callable[[], Expr], str, excs.GuideTopic | None]] = [
+            (lambda: t.s + t.n, r'`String` and `Int`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: 1 + t.s, r'`Int` and `String`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: t.n + t.s, r'`String`\. Build the string with `pxtf\.string\.format\(\)`', None),
+            (lambda: t.s + t.j, 'Cast the Json value to a String', 'json'),
+            (lambda: t.j + t.s, 'Cast the Json value to a String', 'json'),
+            (lambda: t.ts + 1, 'Shift a Timestamp', 'expressions'),
+            (lambda: 1 - t.ts, 'Shift a Timestamp', 'expressions'),
+            (lambda: t.d + 1, 'Shift a Date', 'expressions'),
+            (lambda: t.d - t.d, 'returns the days between two Dates', 'expressions'),
+            (lambda: t.b * 2, 'Cast a Bool to a number', 'expressions'),
+            # no hint
+            (lambda: t.s / t.n, 'left operand has type `String`$', None),
+            (lambda: t.ts * 2, 'left operand has type `Timestamp`$', None),
+            (lambda: t.img + 1, 'left operand has type `Image`$', None),
+        ]
+        for make_expr, match, guide in cases:
+            with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=match, guide=guide):
                 _ = make_expr()
 
     @pytest.mark.parametrize('backfill', [True, False], ids=['backfill', 'insert'])
@@ -1245,6 +1280,12 @@ class TestExprs:
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
 
+        # an index after a key selected on a list applies to each element of the list
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='index the list before the key', guide='json'):
+            _ = t.col.f4.f4a[-1]
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'cannot resolve \[3\] on primitive type `String`$'):
+            _ = t.col.f1[3]
+
         # an unknown method/property on such a json path raises, like any missing attribute
         with pytest.raises(AttributeError):
             _ = t.col.img.not_a_method
@@ -1310,8 +1351,12 @@ class TestExprs:
             assert row3['output'] == row_col['out3']
             assert row4['output'] == row_col['out4']
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate map function.', guide='json'):
             t.c6.f5.map(lambda x: x and False)
+        # an error in the lambda keeps its guide
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Shift a Timestamp', guide='expressions') as exc:
+            t.c6.f5.map(lambda x: x.astype(pxt.Timestamp) + 1)
+        assert str(exc.value).count('See: pxt guide') == 1
 
         reload_tester.run_reload_test()
 
@@ -1364,7 +1409,9 @@ class TestExprs:
         assert all(r1['output'] == rc['fout1'] for r1, rc in zip(res1, res_col))
         assert all(r3['output'] == rc['fout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate filter predicate.', guide='json'
+        ):
             t.c6.f5.filter(lambda x: x and False)
 
         reload_tester.run_reload_test()
@@ -1423,7 +1470,7 @@ class TestExprs:
         assert all(r2['output'] == rc['sout2'] for r2, rc in zip(res2, res_col))
         assert all(r3['output'] == rc['sout3'] for r3, rc in zip(res3, res_col))
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Failed to evaluate sort key.', guide='json'):
             t.c6.f5.sort(key=lambda x: x and False)
 
         reload_tester.run_reload_test()
@@ -1898,7 +1945,7 @@ class TestExprs:
         # apply() creates a function without a fully-qualified path, which can't be used in a computed column
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"Computed column 'c1_str' uses `str\(\)`, which was created with `\.apply\(\)`",
+            match=r"Computed column 'c1_str' uses `str\(\)`, which has no module path that Pixeltable can import",
         ):
             t.add_computed_column(c1_str=t.c1.apply(str))
 
@@ -1976,7 +2023,7 @@ class TestExprs:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('base'), {'c2': pxt.Int | None, 's': pxt.String | None})
         t.insert([{'c2': i, 's': str(i)} for i in range(10)])
-        match = r'was created with `\.apply\(\)` or defined as a local'
+        match = r'has no module path that Pixeltable can import'
 
         # computed column
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
@@ -2200,7 +2247,7 @@ class TestExprs:
         _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).show(100)
 
         # conflicting ordering requirements
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
@@ -2209,8 +2256,10 @@ class TestExprs:
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Incompatible ordering requirements'):
-            _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2).collect()
+        for asc, ordering in ((True, 'c2'), (False, 'c2 descending')):
+            match = f'sorts the rows by {ordering}, but .* needs them sorted by c4, c3'
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='queries'):
+                _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).order_by(t.c2, asc=asc).collect()
 
         # backfill works
         t.add_computed_column(c9=pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3))
@@ -2380,7 +2429,7 @@ class TestExprs:
         from pixeltable.functions import count, sum
 
         # check that aggregates don't show up in the wrong places
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'where\(\) cannot contain aggregate functions'):
             # aggregate in where clause
             _ = t.group_by(t.c2 % 2).where(sum(t.c2) > 0).select(sum(t.c2)).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
@@ -2395,6 +2444,8 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
             # uncalled method in group_by clause
             _ = t.group_by(t.c1.upper).select(count(t.c2)).collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="missing a required argument: 'val'"):
+            _ = count()
 
     def test_agg_row_independent_exprs(self, db_root: DatabaseRoot) -> None:
         """An expression that references no column is valid inside, beside and combined with an aggregate."""
@@ -2473,6 +2524,17 @@ class TestExprs:
             match=r"Argument 'eggs' in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression",
         ):
             udf1(eggs=bool)
+        # sum() has several signatures, count() one
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 2 in call to 'pixeltable.functions.globals.sum' is not a valid Pixeltable expression",
+        ):
+            pxtf.sum(t.c2, bool)
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Argument 1 in call to 'pixeltable.functions.globals.count' is not a valid Pixeltable expression",
+        ):
+            pxtf.count(bool)
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):

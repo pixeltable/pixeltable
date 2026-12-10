@@ -81,9 +81,7 @@ class UdfEndpoints:
     headers: dict[str, str] = dataclasses.field(repr=False)
 
 
-_DEFAULT_PROXY_DOMAIN = 'pxt.run'
-# The tunnel load balancer also listens on 9000, the default before 443; PIXELTABLE_CLOUD_HOST=pxt.run:9000 picks it
-_DEFAULT_PROXY_PORT = 443
+_DEFAULT_CLOUD_HOST = 'pxt.run'
 
 
 def init_log_level(logger: logging.Logger, config: Config, config_key: str, *, default: int) -> None:
@@ -802,28 +800,22 @@ class Env:
 
         metadata.upgrade_md(self._sa_engine)
 
-    def proxy_endpoint(self, org: str, db: str) -> tuple[str, int]:
-        """Host and port of the proxy daemon serving a hosted database."""
+    def gateway_domain(self) -> str:
+        """Return the domain under which the Cloud gateway serves every database, such as svc.pxt.run."""
         # cloud_host is deliberately not a registered config option: PIXELTABLE_CLOUD_HOST is the only override
-        setting = Config.get().get_string_value('cloud_host')
-        domain, port = _DEFAULT_PROXY_DOMAIN, _DEFAULT_PROXY_PORT
-        if setting is not None:
-            domain = setting
-            if ':' in setting:
-                domain, _, port_str = setting.rpartition(':')
-                if domain == '':
-                    raise excs.RequestError(
-                        excs.ErrorCode.INVALID_CONFIGURATION,
-                        f'Invalid PIXELTABLE_CLOUD_HOST value: missing host before ":{port_str}".',
-                    )
-                try:
-                    port = int(port_str)
-                except ValueError as err:
-                    raise excs.RequestError(
-                        excs.ErrorCode.INVALID_CONFIGURATION,
-                        f'Invalid PIXELTABLE_CLOUD_HOST value: port {port_str!r} is not a valid integer.',
-                    ) from err
-        return f'{org}-{db}.{domain}', port
+        domain = Config.get().get_string_value('cloud_host') or _DEFAULT_CLOUD_HOST
+        if ':' in domain:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'Invalid PIXELTABLE_CLOUD_HOST value {domain!r}: expected a domain without a scheme or port, '
+                'such as dev.pxt.run.',
+            )
+        # each Cloud deployment, such as dev or prod, serves its gateway under svc.<domain>
+        return f'svc.{domain}'
+
+    def gateway_origin(self, org: str, db: str) -> str:
+        """Return the HTTPS origin of the Cloud gateway for pxt://org:db."""
+        return f'https://{org}-{db}.{self.gateway_domain()}'
 
     def object_store_clients(self, target: StorageTarget, kind: ObjectStoreClientKind = 'client') -> S3CompatClientDict:
         """The boto3 client (or resource) cache of an S3-compatible storage target."""
@@ -1065,11 +1057,11 @@ class Env:
                 if not package_info.is_installed:
                     # Still not found.
                     if not_installed_msg is None:
-                        not_installed_msg = f'This feature requires the `{package_name}` package'
-                    raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'{not_installed_msg}. To install it, run: `pip install -U {package_info.library_name}`',
-                    )
+                        not_installed_msg = (
+                            f'This feature requires the `{package_name}` package. To install it, run: '
+                            f'`pip install -U {package_info.library_name}`'
+                        )
+                    raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
 
             if min_version is None:
                 return

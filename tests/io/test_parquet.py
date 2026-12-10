@@ -188,6 +188,38 @@ class TestParquet:
                 else:
                     assert val == arrow_tup[col]
 
+    def test_array_dtype_round_trip(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('test_dtypes'),
+            {
+                'idx': pxt.Int | None,
+                'f32': pxt.Array[(2,), np.float32] | None,
+                'f64': pxt.Array[(2,), np.float64] | None,
+                'i32': pxt.Array[(2,), np.int32] | None,
+                'u8': pxt.Array[(2,), np.uint8] | None,
+            },
+        )
+        rows = [
+            {
+                'idx': i,
+                'f32': np.array([i, 0.5], dtype=np.float32),
+                'f64': np.array([i + 1e-10, 0.1], dtype=np.float64),
+                'i32': np.array([i, -i], dtype=np.int32),
+                'u8': np.array([i, 255], dtype=np.uint8),
+            }
+            for i in range(3)
+        ]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+
+        export_path = tmp_path / 'export.pq'
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        t2 = pxt.io.import_parquet(p('test_dtypes_rt'), parquet_path=export_path)
+        assert_schema_eq(t2, t)
+        for row, orig in zip(t2.order_by(t2.idx).collect(), t.order_by(t.idx).collect()):
+            for col in ('f32', 'f64', 'i32', 'u8'):
+                assert row[col].dtype == orig[col].dtype and np.array_equal(row[col], orig[col]), col
+
     def test_insert_parquet(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         skip_test_if_not_installed('pyarrow')
@@ -383,6 +415,20 @@ class TestParquet:
         assert it.select(it.c3).collect() == t.where(t.c1 == 1).select(t.c3).collect()
         assert it.select(it.c4).collect() == t.where(t.c1 == 1).select(t.c4).collect()
 
+    @pytest.mark.db_roots('local', reason='export writes to a local Parquet directory')
+    def test_export_parquet_empty(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        skip_test_if_not_installed('pyarrow')
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('source'), {'id': pxt.Int | None})
+        t.insert(id=1)
+
+        export_path = tmp_path / 'empty.parquet'
+        pxt.io.export_parquet(t.where(t.id < 0), export_path)
+
+        imported = pxt.io.import_parquet(p('imported'), parquet_path=export_path)
+        assert_schema_eq(imported, t)
+        assert imported.count() == 0
+
     @pytest.mark.db_roots(
         'local',
         reason='export is read-side (collect then write a local parquet); dual-mode conversion is a separate follow-up',
@@ -577,6 +623,25 @@ class TestParquet:
         export_path = tmp_path / 'export.pq'
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
+
+    def test_export_float_precision(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        skip_test_if_not_installed('pyarrow')
+        import pyarrow as pa
+        from pyarrow import parquet
+
+        t = pxt.create_table(p('test_float'), {'idx': pxt.Int | None, 'f': pxt.Float | None})
+        values = [1.0000000001, 16777217.0, 1e300, -1e-300, 0.1, None]
+        validate_update_status(t.insert([{'idx': i, 'f': v} for i, v in enumerate(values)]), expected_rows=len(values))
+
+        export_path = tmp_path / 'export.pq'
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        pq_tab = parquet.read_table(str(export_path))
+        assert pq_tab.schema.field('f').type == pa.float64()
+        assert pq_tab.column('f').to_pylist() == values
+
+        imported = pxt.io.import_parquet(p('test_float_rt'), parquet_path=str(export_path))
+        assert imported.order_by(imported.idx).select(imported.f).collect()['f'] == values
 
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
