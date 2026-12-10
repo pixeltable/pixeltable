@@ -415,6 +415,20 @@ class TestParquet:
         assert it.select(it.c3).collect() == t.where(t.c1 == 1).select(t.c3).collect()
         assert it.select(it.c4).collect() == t.where(t.c1 == 1).select(t.c4).collect()
 
+    @pytest.mark.db_roots('local', reason='export writes to a local Parquet directory')
+    def test_export_parquet_empty(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        skip_test_if_not_installed('pyarrow')
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('source'), {'id': pxt.Int | None})
+        t.insert(id=1)
+
+        export_path = tmp_path / 'empty.parquet'
+        pxt.io.export_parquet(t.where(t.id < 0), export_path)
+
+        imported = pxt.io.import_parquet(p('imported'), parquet_path=export_path)
+        assert_schema_eq(imported, t)
+        assert imported.count() == 0
+
     @pytest.mark.db_roots(
         'local',
         reason='export is read-side (collect then write a local parquet); dual-mode conversion is a separate follow-up',
@@ -609,6 +623,25 @@ class TestParquet:
         export_path = tmp_path / 'export.pq'
         pxt.io.export_parquet(t.order_by(t.idx), export_path)
         validate_parquet_files(export_path, rows)
+
+    def test_export_float_precision(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        p = db_root.make_catalog_path
+        skip_test_if_not_installed('pyarrow')
+        import pyarrow as pa
+        from pyarrow import parquet
+
+        t = pxt.create_table(p('test_float'), {'idx': pxt.Int | None, 'f': pxt.Float | None})
+        values = [1.0000000001, 16777217.0, 1e300, -1e-300, 0.1, None]
+        validate_update_status(t.insert([{'idx': i, 'f': v} for i, v in enumerate(values)]), expected_rows=len(values))
+
+        export_path = tmp_path / 'export.pq'
+        pxt.io.export_parquet(t.order_by(t.idx), export_path)
+        pq_tab = parquet.read_table(str(export_path))
+        assert pq_tab.schema.field('f').type == pa.float64()
+        assert pq_tab.column('f').to_pylist() == values
+
+        imported = pxt.io.import_parquet(p('test_float_rt'), parquet_path=str(export_path))
+        assert imported.order_by(imported.idx).select(imported.f).collect()['f'] == values
 
     def test_export_ragged_array(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path

@@ -1298,8 +1298,8 @@ def tools(*args: func.Function | func.tools.Tool) -> func.tools.Tools:
 
     The UDFs can be specified directly or wrapped inside a [pxt.tool()][pixeltable.tool] invocation. If a UDF is
     specified directly, the tool name will be the (unqualified) UDF name, and the tool description will consist of the
-    entire contents of the UDF docstring. If a UDF is wrapped in a `pxt.tool()` invocation, then the name and/or
-    description may be customized.
+    entire contents of the UDF docstring (or the tool name, if there is no docstring). If a UDF is wrapped in a
+    `pxt.tool()` invocation, then the name and/or description may be customized.
 
     A tool's parameters must be of type `String`, `Int`, `Float`, `Bool`, `UUID` or `Json`.
 
@@ -1341,7 +1341,7 @@ def tool(fn: func.Function, name: str | None = None, description: str | None = N
         fn: The UDF to use as a tool.
         name: The name of the tool. If not specified, then the unqualified name of the UDF will be used by default.
         description: The description of the tool. If not specified, then the entire contents of the UDF docstring
-            will be used by default.
+            will be used by default, or the tool name if the UDF has no docstring.
 
     Returns:
         A `Tool` instance that can be passed to an LLM tool-calling API.

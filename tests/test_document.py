@@ -88,8 +88,12 @@ class TestDocument:
         for ext in ('docx', 'pptx', 'xlsx'):
             path = str(tmp_path / f'bad.{ext}')
             with zipfile.ZipFile(path, 'w') as zf:
-                zf.writestr('[Content_Types].xml', '<not valid')
+                zf.writestr(zipfile.ZipInfo('[Content_Types].xml'), '<not valid')
             expected[path] = 'Office'
+            text_path = str(tmp_path / f'text.{ext}')
+            with open(text_path, 'w', encoding='utf-8') as fp:
+                fp.write('Quarterly report\n\nRevenue grew in every region this quarter.\n')
+            expected[text_path] = 'Office'
         for ext in ('doc', 'ppt'):
             path = str(tmp_path / f'bad.{ext}')
             with open(path, 'wb') as fp:
