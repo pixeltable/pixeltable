@@ -1,0 +1,9 @@
+name: Observe the Ubuntu runner during pytest
+description: Start a low-overhead sampler with rolling Actions artifacts
+inputs:
+  label:
+    description: Unique matrix leg label
+    required: true
+runs:
+  using: node24
+  main: start.js
