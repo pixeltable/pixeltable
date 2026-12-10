@@ -1188,12 +1188,17 @@ class TestSchema:
         p = db_root.make_catalog_path
         written = pxt.create_table(p('written_at_import'), {'c': pxt.Int})
         written.insert(c=1)
+        pxt.create_view(p('view_at_import'), written)
         created_path = p('created_at_import')
         statements = {
             'create_at_import.py': f"pxt.create_table({created_path!r}, {{'c': pxt.Int}})",
             'insert_at_import.py': f'pxt.get_table({p("written_at_import")!r}).insert(c=1)',
             'create_existing_at_import.py': (
                 f"pxt.create_table({p('written_at_import')!r}, {{'c': pxt.Int}}, if_exists='ignore')"
+            ),
+            'create_existing_view_at_import.py': (
+                f'pxt.create_view({p("view_at_import")!r}, pxt.get_table({p("written_at_import")!r}), '
+                "if_exists='ignore')"
             ),
         }
         for file_name, statement in statements.items():

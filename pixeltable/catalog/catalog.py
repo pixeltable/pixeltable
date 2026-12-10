@@ -237,6 +237,16 @@ def retrying_read(op: Callable[[], T], *, tbl_keys: Collection[TableVersionKey] 
     return retry_md_read_loop(tbl_keys=tbl_keys)(op)()
 
 
+def _match_existing(
+    obj: SchemaObject, expected_obj_type: type[SchemaObject], expected_snapshot: bool, base: TableVersionPath | None
+) -> tuple[bool, bool]:
+    """Returns (is_expected_type, has_other_base) for an existing object at the path of a create operation."""
+    is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
+    is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
+    has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
+    return is_expected_type, has_other_base
+
+
 class ProhibitedWriteError(Exception):
     """Raised by _begin_xact() when _frozen == True."""
 
@@ -1826,12 +1836,7 @@ class Catalog(CatalogBase):
         is_created = False
         if if_exists == IfExistsParam.IGNORE and not _frozen.get():
             # shortcut for an existing table that avoids locking its directory in create_fn()
-            @retry_md_read_loop()
-            def find_existing_fn() -> UUID | None:
-                obj = self._get_schema_object(path)
-                return obj._id if isinstance(obj, InsertableTable) else None
-
-            tbl_id = find_existing_fn()
+            tbl_id = self._find_existing(path, InsertableTable, False)
 
         if tbl_id is None:
             tbl_id, is_created = create_fn()
@@ -1948,11 +1953,18 @@ class Catalog(CatalogBase):
             fault_injection.process_fault(FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED)
             return tbl_id, True
 
-        view_id, is_created = create_fn()
-        if not is_snapshot and base.is_mutable():
-            # invalidate base's TableVersion instance, so that it gets reloaded with the new mutable view
-            self._clear_tv_cache(base.tbl_version.key)
-        self._roll_forward()
+        view_id: UUID | None = None
+        is_created = False
+        if if_exists == IfExistsParam.IGNORE and not _frozen.get():
+            # shortcut for an existing view that avoids locking its directory and base in create_fn()
+            view_id = self._find_existing(path, View, is_snapshot, base)
+
+        if view_id is None:
+            view_id, is_created = create_fn()
+            if not is_snapshot and base.is_mutable():
+                # invalidate base's TableVersion instance, so that it gets reloaded with the new mutable view
+                self._clear_tv_cache(base.tbl_version.key)
+            self._roll_forward()
 
         # a snapshot view's cache entry is keyed by its version, which is 0 for a freshly created one
         @retry_md_read_loop(tbl_keys=[TableVersionKey(view_id, 0 if is_snapshot else None)])
@@ -3338,6 +3350,25 @@ class Catalog(CatalogBase):
                 _logger.debug(f'Retrying ({num_retries}) after {type(e.orig)}: {e.orig}')
                 time.sleep(random.uniform(0.1, 0.5))
 
+    def _find_existing(
+        self,
+        path: Path,
+        expected_obj_type: type[SchemaObject],
+        expected_snapshot: bool,
+        base: TableVersionPath | None = None,
+    ) -> UUID | None:
+        """Returns the id of the object that _handle_path_collision() would return for IfExistsParam.IGNORE."""
+
+        @retry_md_read_loop()
+        def find_fn() -> UUID | None:
+            obj = self._get_schema_object(path)
+            if obj is None:
+                return None
+            is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
+            return obj._id if is_expected_type and not has_other_base else None
+
+        return find_fn()
+
     def _handle_path_collision(
         self,
         path: Path,
@@ -3352,9 +3383,7 @@ class Catalog(CatalogBase):
         if obj is None:
             return None
 
-        is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
-        is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
-        has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
+        is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
 
         # IfExistsParam.ERROR: Error given there is existing schema object
         if if_exists == IfExistsParam.ERROR:
