@@ -608,8 +608,7 @@ def _print_stats(stats_files: list[Path]) -> None:
     print(f'{"Operation":<22} {"Ops":>8} {"Errors":>8} {"Err%":>6}\n')
     print('-' * 48)
     grand_total = 0
-    for name, _, _ in TABLE_OPS:
-        n_ops = total_ops[name]
+    for name, n_ops in sorted(total_ops.items(), key=lambda item: item[1], reverse=True):
         n_errs = total_errs.get(name, 0)
         err_pct = (100.0 * n_errs / n_ops) if n_ops > 0 else 0.0
         print(f'{name:<22} {n_ops:>8} {n_errs:>8} {err_pct:>5.0f}%')
