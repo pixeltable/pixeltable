@@ -9,8 +9,9 @@ that runs out of turns or time, are too large to assess, which needs 2 humans.
 
 Reads REPO, PR_NUMBER, HEAD_SHA, DIFF_TOO_LARGE ('true' when GitHub refused the PR's diff), RUN_URL, OUTCOME (the
 Claude step's outcome), EXECUTION_FILE (the claude-code-action execution file), ASSESS_MAX_TURNS and ASSESS_MINUTES
-(the Claude step's limits), and ASSESS_STARTED (when the Claude step started, in seconds since the epoch) from the
-environment; `gh` authenticates with GH_TOKEN.
+(the Claude step's limits), ASSESS_STARTED (when the Claude step started, in seconds since the epoch), and DRY_RUN
+('true' to write the comment to GITHUB_STEP_SUMMARY instead of posting it) from the environment; `gh` authenticates
+with GH_TOKEN.
 """
 
 import json
@@ -234,7 +235,13 @@ def existing_comments(repo: str, pr: str) -> list[str] | None:
 
 
 def upsert(repo: str, pr: str, body: str) -> bool:
-    """Updates every comment of this check on the PR, or posts one if there is none."""
+    """Updates every comment of this check on the PR, or posts one if there is none. A dry run writes the body to the
+    job summary instead."""
+    if os.environ.get('DRY_RUN') == 'true':
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+            f.write(f'\n{body}\n')
+        print('Dry run: wrote the comment to the job summary instead of posting it.')
+        return True
     payload = json.dumps({'body': body})
     comment_ids = existing_comments(repo, pr)
     if comment_ids is None:

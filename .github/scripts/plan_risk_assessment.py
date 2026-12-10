@@ -1,12 +1,12 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
-On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment
-yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses that PR
-whatever its author and state, even when its head commit was already assessed. On workflow_dispatch without one,
+On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment yet,
+at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses the PRs it lists,
+whatever their author and state, even when their head commits were already assessed. On workflow_dispatch without one,
 chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only a failed
-assessment, one whose comment says "not available". Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO
-and AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON
-list of PR numbers, to GITHUB_OUTPUT.
+assessment, one whose comment says "not available". Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and
+AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of
+PR numbers, to GITHUB_OUTPUT.
 """
 
 import json
@@ -66,7 +66,7 @@ def dispatched_prs(repo: str, authors: set[str]) -> list[int]:
         inputs = json.load(f)['inputs']
     if not str(inputs.get('pr') or '').strip():
         return scheduled_prs(repo, authors, retry_failed=str(inputs.get('retry_failed')).lower() == 'true')
-    return [int(inputs['pr'])]
+    return [int(pr) for pr in str(inputs['pr']).replace(',', ' ').split()]
 
 
 def main() -> None:

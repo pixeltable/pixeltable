@@ -1,5 +1,8 @@
 """Tests for plan_risk_assessment.py. Run with: python -m unittest discover -s .github/scripts -p 'test_*.py'"""
 
+import json
+import os
+import tempfile
 import unittest
 from collections.abc import Callable
 from unittest import mock
@@ -48,6 +51,16 @@ class ScheduledPrsTest(unittest.TestCase):
 
     def test_retry_failed_adds_failed_heads(self) -> None:
         self.assertEqual(self.scheduled(retry_failed=True), [2, 3])
+
+
+class DispatchedPrsTest(unittest.TestCase):
+    def test_lists_several_prs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = os.path.join(tmp, 'event.json')
+            with open(event_path, 'w', encoding='utf-8') as f:
+                json.dump({'inputs': {'pr': ' 2122 2097,2105 ', 'retry_failed': 'false'}}, f)
+            with mock.patch.dict(os.environ, {'GITHUB_EVENT_PATH': event_path}):
+                self.assertEqual(plan.dispatched_prs('o/r', {'me'}), [2122, 2097, 2105])
 
 
 if __name__ == '__main__':

@@ -26,15 +26,20 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Number of the PR to assess; leave empty to assess the PRs that have no assessment yet, up to a limit
+        description: PR numbers to assess, separated by spaces; leave empty for the PRs with no assessment yet
         required: false
       retry_failed:
         description: Retry previous failed assessments
         type: boolean
         default: false
+      dry_run:
+        description: Write each comment to the job summary instead of posting it
+        type: boolean
+        default: false
 
 concurrency:
-  group: risk-assessment-${{ inputs.pr || (inputs.retry_failed && 'retry' || 'all') }}
+  group: >-
+    risk-assessment-${{ inputs.pr || (inputs.retry_failed && 'retry' || 'all') }}${{ inputs.dry_run && '-dry' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -221,4 +226,5 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OUTCOME: ${{ steps.claude.outcome }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: python3 .github/scripts/post_risk_assessment.py
