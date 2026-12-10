@@ -189,7 +189,7 @@ jobs:
             --plugin-dir ${{ env.BASE }}/.github/risk-assessment
             --allowedTools "Read" "Grep" "Glob" "LSP"
       # The action hides Claude's transcript. Print Claude's final message, each tool call the allowlist refused, the
-      # number of calls per tool, and the cost per model.
+      # number of calls per tool, and the cost per model. Add the total cost to the job summary.
       - if: always()
         continue-on-error: true
         env:
@@ -206,6 +206,8 @@ jobs:
             "$\((.value.costUSD * 100 | round) / 100)", "input \(.value.inputTokens)", "output \(.value.outputTokens)",
             "cache read \(.value.cacheReadInputTokens)", "cache write \(.value.cacheCreationInputTokens)"]
             | join(", ")' "$EXECUTION_FILE"
+          jq -r '.[] | select(.type == "result") | "- Assessment cost: $\(((.total_cost_usd // 0) * 100 | round) / 100)"' \
+            "$EXECUTION_FILE" >> "$GITHUB_STEP_SUMMARY"
       # Runs from this workflow's own commit: the working directory holds PR code. The job passes even when this fails.
       - if: always() && !cancelled()
         continue-on-error: true
