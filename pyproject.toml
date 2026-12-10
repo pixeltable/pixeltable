@@ -89,11 +89,12 @@ serve = [
 # separate distribution, opt-in via opentelemetry.instrumentation.pixeltable. The SDK and exporters live
 # here rather than in that package so it stays api-only, per contrib convention.
 otel = [
-    "opentelemetry-instrumentation-pixeltable==0.2.0",
-    "opentelemetry-sdk>=1.39.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.39.0",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.39.0",
-    "opentelemetry-instrumentation-fastapi>=0.60b0",
+    "opentelemetry-instrumentation-pixeltable==0.3.0",
+    "opentelemetry-sdk>=1.46.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46.0",
+    "opentelemetry-instrumentation-fastapi>=0.67b0",
+    "opentelemetry-instrumentation-logging>=0.67b0",
 ]
 
 [project.urls]
@@ -144,9 +145,9 @@ dev = [
     "mypy>=1.19",
     "boto3-stubs==1.36.23",
     "opentelemetry-instrumentation-pixeltable",
-    "opentelemetry-sdk>=1.39.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.39.0",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.39.0",
+    "opentelemetry-sdk>=1.46.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46.0",
     "pandas-stubs>=2.0",
     "pyarrow-stubs>=19",
     "types-beautifulsoup4>=4.2",

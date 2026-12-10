@@ -15,7 +15,7 @@ import time
 from typing import Any, Literal
 
 from opentelemetry import metrics as otel_metrics, trace
-from opentelemetry._logs import set_logger_provider
+from opentelemetry.logs import set_logger_provider
 from opentelemetry.trace import ProxyTracerProvider
 from opentelemetry.util.http import parse_excluded_urls
 
@@ -392,10 +392,10 @@ def _log_exporter(use_grpc: bool, endpoint: str | None, headers: str | None) -> 
     )
     hdrs = _parse_headers(headers) if headers is not None else None
     if use_grpc:
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter as GrpcLogExporter
+        from opentelemetry.exporter.otlp.proto.grpc.log_exporter import OTLPLogExporter as GrpcLogExporter
 
         return GrpcLogExporter(endpoint=endpoint, headers=hdrs)
-    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter as HttpLogExporter
+    from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter as HttpLogExporter
 
     return HttpLogExporter(endpoint=_join_endpoint(endpoint, 'v1/logs') if endpoint is not None else None, headers=hdrs)
 
@@ -404,8 +404,10 @@ def _build_log_export(
     use_grpc: bool, cfg_endpoint: str | None, cfg_headers: str | None, cfg_service: str
 ) -> tuple[Any, logging.Handler]:
     Env.get().require_package('opentelemetry.sdk')
-    from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+    Env.get().require_package('opentelemetry.instrumentation.logging')
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler  # type: ignore[import-untyped]
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 
     log_exporter = _log_exporter(use_grpc, cfg_endpoint, cfg_headers)
     logger_provider = LoggerProvider(resource=_create_resource(cfg_service))
