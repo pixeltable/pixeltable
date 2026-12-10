@@ -206,8 +206,8 @@ jobs:
             "$\((.value.costUSD * 100 | round) / 100)", "input \(.value.inputTokens)", "output \(.value.outputTokens)",
             "cache read \(.value.cacheReadInputTokens)", "cache write \(.value.cacheCreationInputTokens)"]
             | join(", ")' "$EXECUTION_FILE"
-          jq -r '.[] | select(.type == "result") | "- Assessment cost: $\(((.total_cost_usd // 0) * 100 | round) / 100)"' \
-            "$EXECUTION_FILE" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | select(.type == "result")
+            | "- Assessment cost: $\(((.total_cost_usd // 0) * 100 | round) / 100)"' "$EXECUTION_FILE" >> "$GITHUB_STEP_SUMMARY"
       # Runs from this workflow's own commit: the working directory holds PR code. The job passes even when this fails.
       - if: always() && !cancelled()
         continue-on-error: true
