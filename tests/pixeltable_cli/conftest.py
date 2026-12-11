@@ -153,7 +153,7 @@ def pxt_daemon(
         os.environ['PXT_PORT'] = str(port)
         # Allow for a cold pixeltable import in the daemon subprocess, which on a loaded CI runner can run
         # well past a warm import; matches the client's own startup health timeout.
-        startup_timeout = 45
+        startup_timeout = 120
         print(f'Waiting for the test daemon on port {port}, serving {session_project}', flush=True)
         deadline = time.time() + startup_timeout
         while time.time() < deadline:
@@ -172,8 +172,9 @@ def pxt_daemon(
         # whose identity differs from the caller's and the replacement inherits the caller's environment, so
         # provoke that restart here, with the environment this fixture started the daemon with, and from the
         # project this daemon serves: the replacement takes its project from the caller's working directory.
+        # The timeout leaves room for the replacement's startup.
         ls = subprocess.run(
-            ['pxt', 'ls', '/'], env=env, cwd=session_project, capture_output=True, text=True, check=False, timeout=60
+            ['pxt', 'ls', '/'], env=env, cwd=session_project, capture_output=True, text=True, check=False, timeout=180
         )
         assert ls.returncode == 0, f'pxt ls / failed (rc={ls.returncode}): {ls.stderr}'
         print(f'Test daemon is up on port {port}; log at {log_path}', flush=True)
