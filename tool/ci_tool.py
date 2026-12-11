@@ -149,10 +149,13 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
         configs.extend(MatrixConfig('standard', 'py', MAIN_PLATFORM, py) for py in ('3.12', '3.13', '3.14'))
 
         # Minimal tests on alternative platforms (we don't run the standard suite on these, since dev dependencies
-        # can be hit-or-miss)
-        configs.extend(
-            MatrixConfig('minimal', 'py', platform, '3.11', uv_options='--no-dev') for platform in ALTERNATIVE_PLATFORMS
-        )
+        # can be hit-or-miss). Not in the merge queue, where a runner that loses contact with GitHub during setup, as
+        # macos-26-intel's do, ejects entries that are not at fault.
+        if trigger != 'merge_group':
+            configs.extend(
+                MatrixConfig('minimal', 'py', platform, '3.11', uv_options='--no-dev')
+                for platform in ALTERNATIVE_PLATFORMS
+            )
 
         # Minimal tests with S3 media destination. We use a unique bucket name that incorporates today's date, so that
         # different test runs don't interfere with each other and any stale data is easy to clean up.

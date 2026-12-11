@@ -171,7 +171,9 @@ def __pd_coltype_to_pxt_type(pd_dtype: DtypeObj, data_col: pd.Series, nullable: 
             return inferred_type.copy(nullable=nullable)
 
     raise excs.RequestError(
-        excs.ErrorCode.INVALID_TYPE, f'Could not infer Pixeltable type of column: {data_col.name} (dtype: {pd_dtype})'
+        excs.ErrorCode.INVALID_TYPE,
+        f'Could not infer Pixeltable type of column: {data_col.name} (dtype: {pd_dtype}). Set its type in '
+        f'`schema_overrides`, such as `schema_overrides={{{data_col.name!r}: pxt.String}}`.',
     )
 
 
@@ -228,11 +230,11 @@ def _df_prepare_column(data: pd.Series, col_type: ts.ColumnType) -> Iterable[Any
 
 def _df_convert_value(val: Any, col_type: ts.ColumnType, col_name: str) -> Any:
     if val is None or val is pd.NA or val is pd.NaT:
-        # Missing values in object and nullable extension columns; float('nan') is handled below.
+        # Missing values in object and nullable extension columns; floating-point NaN is handled below.
         return None
     if col_type.is_float_type():
         return float(val)
-    if isinstance(val, float) and np.isnan(val):
+    if isinstance(val, (float, np.floating)) and np.isnan(val):
         # Float NaN remains a float value; in other column types it represents a missing cell.
         return None
     if col_type.is_int_type():

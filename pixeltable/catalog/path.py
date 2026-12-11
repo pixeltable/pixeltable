@@ -20,6 +20,11 @@ _URL_PREFIXES = (
     'http://pixeltable.com/t/',
 )
 
+_PATH_SYNTAX = (
+    'Write a path as names separated by `/`, such as `my_dir/my_table`, with no leading or trailing `/`; a name '
+    'starts with a letter and contains only ASCII letters, digits, `_` and `-`.'
+)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, order=True, kw_only=True)
 class Path:
@@ -49,7 +54,9 @@ class Path:
             raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Version must be non-negative: {self.version}')
         # the root is the empty tuple; every component of a non-root path must be a valid identifier
         if not all(is_valid_identifier(c, allow_hyphens=True) for c in self.components):
-            raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {"/".join(self.components)}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_PATH, f'Invalid path: {"/".join(self.components)!r}. {_PATH_SYNTAX}'
+            )
 
         # This is a frozen dataclass, we have to use __setattr__ to update it.
         if self.org is not None:
@@ -78,7 +85,11 @@ class Path:
         if normalized.startswith('pxt://'):
             m = _URI_RE.match(normalized)
             if m is None:
-                raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'URI must have an organization: {path!r}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_PATH,
+                    f'URI must have an organization: {path!r}. Write a hosted path as `pxt://ORG:DB/my_dir/my_table`.',
+                    guide='cloud',
+                )
             org = m.group('org')
             db = m.group('db')
             path_part = m.group('rest') or ''
@@ -90,12 +101,18 @@ class Path:
         if ':' in path_part:
             parts = path_part.split(':')
             if len(parts) != 2:
-                raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {path}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_PATH,
+                    f'Invalid path: {path!r}. Only a version number can follow `:`, as in `my_dir/my_table:3`.',
+                )
             path_part = parts[0]
             try:
                 version = int(parts[1])
             except ValueError:
-                raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {path}') from None
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_PATH,
+                    f'Invalid path: {path!r}. Only a version number can follow `:`, as in `my_dir/my_table:3`.',
+                ) from None
 
         # Split the in-db path part into components. Slash-separated is canonical;
         # dotted form is accepted only when no slashes are present (backward compatibility).
@@ -108,11 +125,14 @@ class Path:
             components = (path_part,) if path_part else ()
 
         if len(components) == 0 and not allow_empty_path:
-            raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {path}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_PATH,
+                f'Invalid path: {path!r}. A path needs a table or directory name, such as `my_table`.',
+            )
         # validate components here (before calling __post_init__) so that if validation fails, the error message
         # exactly matches the input
         if not all(is_valid_identifier(c, allow_hyphens=True) for c in components):
-            raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {path}')
+            raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Invalid path: {path!r}. {_PATH_SYNTAX}')
 
         if version is not None and not allow_versioned_path:
             raise excs.RequestError(excs.ErrorCode.INVALID_PATH, f'Versioned path not allowed here: {path}')

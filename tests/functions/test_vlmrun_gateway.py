@@ -138,7 +138,7 @@ class TestVlmrunGateway:
         assert pages['pages'][0]['content']['object'] == 'doc.page.blocks'
         assert 'vector' in pages['pages'][0]['content']['items'][0]['text'].lower()
         assert isinstance(row['markdown']['content'], str)
-        assert row['lines']['content']['object'] == 'doc.ocr.lines'
+        assert row['lines']['content']['object'] == 'img.ocr.lines'
         assert len(row['lines']['content']['items']) > 0, 'no text lines found'
         for item in row['lines']['content']['items']:
             assert len(item['bbox_xywh']) == 4

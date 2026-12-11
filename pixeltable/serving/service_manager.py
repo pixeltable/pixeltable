@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, ClassVar, Sequence
 
 import httpx
 import pydantic
@@ -63,7 +63,9 @@ def bind_service_port(service_name: str, port: int) -> socket.socket:
     except OSError as e:
         sock.close()
         raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot serve {service_name!r} on port {port}: {e.strerror}'
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'Cannot serve {service_name!r} on port {port}: {e.strerror}. Stop the process on port {port}, or pass '
+            'a free port with `--port`.',
         ) from e
     return sock
 
@@ -72,6 +74,8 @@ class ServiceManagerBase(abc.ABC):
     """The container of the service instances of one catalog."""
 
     catalog_uri: catalog.Path
+    is_local: ClassVar[bool]
+    """Whether each instance is a process on this machine."""
 
     @abc.abstractmethod
     def get(self, name: str, base_path: str = '') -> ServiceInstance | None:
@@ -153,6 +157,8 @@ class ServiceManager(ServiceManagerBase):
     """The container of the service instances running on this machine, each one a process this manager
     starts and stops.
     """
+
+    is_local = True
 
     _HEALTH_TIMEOUT = 2.0
     _STOP_TIMEOUT = 10.0
