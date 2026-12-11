@@ -1,9 +1,11 @@
 name: Risk assessment
 
-# Every hour, the plan job finds the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment
-# yet. For each, Claude compares the change with the critical components register (docs/design/critical-components.md)
-# and decides whether 1 or 2 humans must be involved. The verdict goes into a neutral "Risk assessment" check run on
-# the head commit: its title is the verdict and its summary is the report. The check is advisory: it blocks nothing.
+# Every hour, the plan job finds the open, non-draft team PRs whose head commit has no assessment yet: PRs whose author
+# is an owner, member or collaborator, or whose branch is in this repository. PRs from external authors are assessed
+# only by a manual run with their numbers. For each, Claude compares the change with the critical components register
+# (docs/design/critical-components.md) and decides whether 1 or 2 humans must be involved. The verdict goes into a
+# neutral "Risk assessment" check run on the head commit: its title is the verdict and its summary is the report. The
+# check is advisory: it blocks nothing.
 #
 # Security model:
 # - A schedule, not pull_request_target, which GitHub blocks by default on public repositories. A scheduled run uses
@@ -65,10 +67,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
-          # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
-          # untrusted PR content, and set the action's allowed_non_write_users to match.
-          AUTHORS: sergey-mkhitaryan
         run: python3 .github/scripts/plan_risk_assessment.py
 
   assess:

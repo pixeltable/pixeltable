@@ -1,12 +1,14 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
-On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no risk assessment check
-run yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses the PRs it
-lists, whatever their author and state, even when their head commits were already assessed. On workflow_dispatch
-without one, chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only
-failed assessments, check runs titled FAILED_TITLE. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and
-AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of
-PR numbers, to GITHUB_OUTPUT.
+On a schedule, chooses the open, non-draft team PRs whose head commit has no risk assessment check run yet, at most
+MAX_PRS of them, least recently updated first. A team PR is one whose author is an owner, member or collaborator of the
+repository, or whose branch is in the repository itself, which only accounts with write access can push to; this
+includes PRs that GitHub Apps such as Claude open. Other PRs are never chosen on a schedule. On workflow_dispatch with a
+pr input, chooses the PRs it lists, whatever their author and state, even when their head commits were already assessed.
+On workflow_dispatch without one, chooses PRs as a schedule does, and with the retry_failed input also those whose head
+commit has only failed assessments, check runs titled FAILED_TITLE. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH,
+GITHUB_OUTPUT and REPO from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of PR numbers, to
+GITHUB_OUTPUT.
 """
 
 import json
@@ -17,6 +19,7 @@ import urllib.parse
 from post_risk_assessment import CHECK_NAME, FAILED_TITLE
 
 MAX_PRS = 10
+TEAM_ASSOCIATIONS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
 
 
 def gh(*args: str) -> str:
@@ -37,18 +40,18 @@ def assessment(repo: str, sha: str) -> bool | None:
     return all(title == FAILED_TITLE for title in titles)
 
 
-def scheduled_prs(repo: str, authors: set[str], retry_failed: bool) -> list[int]:
+def scheduled_prs(repo: str, retry_failed: bool) -> list[int]:
     lines = gh(
         'api',
         '--paginate',
         f'repos/{repo}/pulls?state=open&sort=updated&direction=asc&per_page=100',
         '--jq',
-        '.[] | select(.draft == false) | [.number, .user.login, .head.sha] | @tsv',
+        '.[] | select(.draft == false) | [.number, .author_association, .head.repo.full_name // "", .head.sha] | @tsv',
     ).splitlines()
     prs = []
     for line in lines:
-        number, author, head_sha = line.split('\t')
-        if author not in authors:
+        number, association, head_repo, head_sha = line.split('\t')
+        if association not in TEAM_ASSOCIATIONS and head_repo != repo:
             continue
         failed = assessment(repo, head_sha)
         if failed is not None and not (retry_failed and failed):
@@ -61,21 +64,20 @@ def scheduled_prs(repo: str, authors: set[str], retry_failed: bool) -> list[int]
     return prs
 
 
-def dispatched_prs(repo: str, authors: set[str]) -> list[int]:
+def dispatched_prs(repo: str) -> list[int]:
     with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as f:
         inputs = json.load(f)['inputs']
     if not str(inputs.get('pr') or '').strip():
-        return scheduled_prs(repo, authors, retry_failed=str(inputs.get('retry_failed')).lower() == 'true')
+        return scheduled_prs(repo, retry_failed=str(inputs.get('retry_failed')).lower() == 'true')
     return [int(pr) for pr in str(inputs['pr']).replace(',', ' ').split()]
 
 
 def main() -> None:
     repo = os.environ['REPO']
-    authors = set(os.environ['AUTHORS'].split())
     if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-        prs = dispatched_prs(repo, authors)
+        prs = dispatched_prs(repo)
     else:
-        prs = scheduled_prs(repo, authors, retry_failed=False)
+        prs = scheduled_prs(repo, retry_failed=False)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
         f.write(f'prs={json.dumps(prs)}\n')
 
