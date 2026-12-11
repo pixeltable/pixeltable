@@ -140,7 +140,7 @@ class RandomTableOpsConfig:
     num_operational_base_tables: int = 4
     num_column_names: int = 100  # number of possible column names (c0 ... c{n-1})
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
-    num_hot_rows: int = 5  # number of INITIAL_ROWS keys (0 ... n-1) that the *_hot_row ops write to
+    num_hot_rows: int = 5  # number of hot rows, by bc_int (0 ... n-1), that the *_hot_row ops write to
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
     random_json_freq: float = 0.1  # probability of including a JSON object when inserting a row
     random_img_freq: float = 0.1  # probability of including an image when inserting a row
@@ -302,8 +302,6 @@ class RandomTableOps:
             )
             if not allow_view:
                 return t  # View not allowed
-            if is_operational:
-                return t if allow_base_tbl else None
             if allow_base_tbl and random.uniform(0, 1) < 0.5:
                 return t  # Return base table 50% of the time
             view_names = t.list_views()
@@ -394,15 +392,14 @@ class RandomTableOps:
             random_data = np.random.randint(0, 16, size=(128, 128, 4), dtype=np.uint8)
             return PIL.Image.fromarray(random_data, 'RGBA')
 
-    @staticmethod
-    def update_values(t: pxt.Table) -> dict[str, Any]:
+    def update_params(self, t: pxt.Table) -> dict[str, Any]:
         return {'bc_string': t.bc_string + '_u', 'bc_float': t.bc_float + 1.9, 'bc_bool': ~t.bc_bool}
 
     def update_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
         # TODO: We should also do updates/deletes that can be carried out without a full table scan.
-        us = t.where(t.bc_int % p == 0).update(self.update_values(t))
+        us = t.where(t.bc_int % p == 0).update(self.update_params(t))
         return success(
             f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
         )
@@ -410,7 +407,7 @@ class RandomTableOps:
     def update_hot_row(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         key = random.randrange(self.config.num_hot_rows)
-        us = t.where(t.bc_int == key).update(self.update_values(t))
+        us = t.where(t.bc_int == key).update(self.update_params(t))
         return success(f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.')
 
     def delete_rows(self) -> OpResult:
