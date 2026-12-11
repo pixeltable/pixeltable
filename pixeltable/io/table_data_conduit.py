@@ -49,14 +49,21 @@ def _source_name_suffix(source: str) -> str:
     """Extension of the file name, using the same path split as fetch_url().
 
     A URL contributes only its path, so a query, a fragment, or a directory
-    name cannot select the reader. A local path contributes its own last component.
+    name cannot select the reader. A local path contributes its own last
+    component. One trailing compression suffix (.gz, .bz2, .xz, .zst, .zip)
+    is removed first, so data.csv.gz is still csv.
     """
     parsed = urllib.parse.urlparse(source)
     if len(parsed.scheme) > 1 and parsed.path:
         name_path = urllib.parse.unquote(urllib.request.url2pathname(parsed.path))
     else:
         name_path = source
-    return Path(name_path).suffix.lower()
+    name = Path(name_path).name.lower()
+    for compression in ('.gz', '.bz2', '.xz', '.zst', '.zip'):
+        if name.endswith(compression):
+            name = name[: -len(compression)]
+            break
+    return Path(name).suffix
 
 
 def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
