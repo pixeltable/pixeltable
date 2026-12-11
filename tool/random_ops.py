@@ -135,12 +135,12 @@ EMBEDDING_IDX_NAME = 'bc_string_idx'
 # Configuration options with reasonable default values; they can be tuned via -D commandline parameters.
 @dataclasses.dataclass
 class RandomTableOpsConfig:
-    # number of base tables of each kind to maintain (they will be occasionally dropped and recreated)
+    # number of data-versioned and operational base tables to maintain (they will be occasionally dropped and recreated)
     num_versioned_base_tables: int = 4
     num_operational_base_tables: int = 4
     num_column_names: int = 100  # number of possible column names (c0 ... c{n-1})
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
-    num_hot_rows: int = 5  # number of hot rows, by bc_int (0 ... n-1), that the *_hot_row ops write to
+    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), that update_hot_row and reinsert_hot_row write to
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
     random_json_freq: float = 0.1  # probability of including a JSON object when inserting a row
     random_img_freq: float = 0.1  # probability of including an image when inserting a row
