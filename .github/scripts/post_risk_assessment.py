@@ -58,23 +58,19 @@ def validate(data: Any) -> list[str]:
         and any(isinstance(r, dict) and r.get('why') for r in reasons)
     ):
         problems.append('a verdict of 1 human has reasons')
-    for key in ('affected', 'reasons', 'linked_prs', 'register_gaps'):
+    for key in ('reasons', 'linked_prs', 'register_gaps'):
         if key in data and not isinstance(data[key], list):
             problems.append(f'{key} is not a list')
     for key in ('linked_prs', 'register_gaps'):
         if isinstance(data.get(key), list) and not all(isinstance(v, str) for v in data[key]):
             problems.append(f'{key} has an entry that is not a string')
-    for key, fields in (('affected', ('component', 'effect')), ('reasons', ('invariant', 'why', 'evidence'))):
-        entries = data.get(key) if isinstance(data.get(key), list) else []
-        if not all(isinstance(e, dict) for e in entries):
-            problems.append(f'{key} has an entry that is not an object')
-        elif any(e.get(f) is not None and not isinstance(e[f], str) for e in entries for f in fields):
-            problems.append(f'{key} has an entry with a field that is not a string')
-    for entry in data.get('affected') if isinstance(data.get('affected'), list) else []:
-        invariants = (entry.get('invariants') or []) if isinstance(entry, dict) else []
-        if not isinstance(invariants, list) or not all(isinstance(i, str) for i in invariants):
-            problems.append('affected has an entry whose invariants is not a list of strings')
-            break
+    entries = reasons if isinstance(reasons, list) else []
+    if not all(isinstance(e, dict) for e in entries):
+        problems.append('reasons has an entry that is not an object')
+    elif any(
+        e.get(f) is not None and not isinstance(e[f], str) for e in entries for f in ('invariant', 'why', 'evidence')
+    ):
+        problems.append('reasons has an entry with a field that is not a string')
     return problems
 
 
@@ -110,16 +106,6 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
         for r in reasons:
             invariant = f'**{invariant_link(r["invariant"], repo)}**: ' if r.get('invariant') else ''
             lines.append(f'- {invariant}{clean(r["why"])}{evidence_link(r.get("evidence"), repo, head_sha)}')
-        lines.append('')
-
-    affected = [a for a in data.get('affected') or [] if isinstance(a, dict) and a.get('component')]
-    if affected:
-        lines += ['### Affected components', '']
-        for a in affected:
-            invariants = [invariant_link(i, repo) for i in a.get('invariants') or []]
-            ids = f' ({", ".join(invariants)})' if invariants else ''
-            effect = f': {clean(a["effect"])}' if a.get('effect') else ''
-            lines.append(f'- **{clean(a["component"])}**{ids}{effect}')
         lines.append('')
 
     linked = [clean(p) for p in data.get('linked_prs') or []]
