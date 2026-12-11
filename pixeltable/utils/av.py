@@ -225,9 +225,10 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
     -nostdin turns both off (ffmpeg then refuses to overwrite and writes nothing), and DEVNULL keeps the caller's stdin
     out of the child.
 
-    ffmpeg 7.1 and 8.0 have scheduler deadlocks, so an ffmpeg process that stops using CPU time for a minute is killed,
-    and InternalError reports its state and its last -progress report. timeout bounds the total running time;
-    exceeding it raises subprocess.TimeoutExpired.
+    ffmpeg 7.1 and 8.0 have scheduler deadlocks, so an ffmpeg process that for a minute neither uses CPU time nor
+    advances the frame count, output time or output size of its -progress reports is killed, and InternalError reports
+    its state and its last -progress report. timeout bounds the total running time; exceeding it raises
+    subprocess.TimeoutExpired.
     """
     fd, progress_file = tempfile.mkstemp(prefix='ffmpeg-progress-', suffix='.txt')
     os.close(fd)
@@ -251,12 +252,16 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
-# ffmpeg working on local files keeps using CPU time; one that uses less than _STALL_CPU_SECONDS in each of
-# _STALL_POLLS consecutive polls is stuck. Counting polls rather than wall time keeps a suspended machine from looking
-# like a stall.
+# An ffmpeg process that makes progress uses CPU time or advances its -progress counters, even when a filter such as
+# realtime paces it to the clock; one that uses less than _STALL_CPU_SECONDS and leaves the counters unchanged in each
+# of _STALL_POLLS consecutive polls is stuck. Counting polls rather than wall time keeps a suspended machine from
+# looking like a stall.
 _STALL_POLL_SECONDS = 5.0
 _STALL_POLLS = 12
 _STALL_CPU_SECONDS = 0.05
+_PROGRESS_COUNTERS = ('frame=', 'out_time_us=', 'total_size=')
+# room for the last two reports, a few hundred bytes each
+_PROGRESS_TAIL_BYTES = 8192
 
 
 def _communicate(
@@ -265,6 +270,7 @@ def _communicate(
     """Return proc's stdout and stderr like Popen.communicate(); kill proc once it exceeds timeout or stalls."""
     deadline = None if timeout is None else time.monotonic() + timeout
     cpu_seconds = 0.0
+    counters: list[str] = []
     stalled_polls = 0
     while True:
         poll_seconds = _STALL_POLL_SECONDS
@@ -285,32 +291,40 @@ def _communicate(
         except psutil.Error:
             # the process exited after the last poll
             continue
-        stalled_polls = stalled_polls + 1 if cpu_seconds - last_cpu_seconds < _STALL_CPU_SECONDS else 0
+        last_counters, counters = (
+            counters,
+            [line for line in _last_progress_report(progress_path) if line.startswith(_PROGRESS_COUNTERS)],
+        )
+        idle = cpu_seconds - last_cpu_seconds < _STALL_CPU_SECONDS and counters == last_counters
+        stalled_polls = stalled_polls + 1 if idle else 0
         if stalled_polls == _STALL_POLLS:
             proc.kill()
             _, stderr = proc.communicate()
+            report = ' '.join(_last_progress_report(progress_path)) or 'none'
             msg = (
                 f'ffmpeg made no progress for {_STALL_POLLS * _STALL_POLL_SECONDS:.0f} seconds and was killed; it had '
                 f'{num_threads} threads and had used {cpu_seconds:.1f}s of CPU time. Its last progress report: '
-                f'{_last_progress_report(progress_path)}\nCommand line: {" ".join(cmd)}'
+                f'{report}\nCommand line: {" ".join(cmd)}'
             )
             if stderr.strip() != '':
                 msg += f'\n{stderr.strip()}'
             raise excs.InternalError(pxt.ErrorCode.INTERNAL_ERROR, msg)
 
 
-def _last_progress_report(progress_path: Path) -> str:
-    """Return the last report that ffmpeg -progress wrote to progress_path, on one line."""
+def _last_progress_report(progress_path: Path) -> list[str]:
+    """Return the lines of the last complete report that ffmpeg -progress wrote to progress_path."""
     try:
-        lines = progress_path.read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError as e:
-        return repr(e)
+        with open(progress_path, 'rb') as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - _PROGRESS_TAIL_BYTES))
+            lines = f.read().decode('utf-8', errors='replace').splitlines()
+    except OSError:
+        return []
     # each report ends with a progress=continue line, or with progress=end once ffmpeg has written the outputs
     ends = [i for i, line in enumerate(lines) if line.startswith('progress=')]
     if len(ends) == 0:
-        return 'none'
+        return []
     start = ends[-2] + 1 if len(ends) > 1 else 0
-    return ' '.join(lines[start : ends[-1] + 1])
+    return lines[start : ends[-1] + 1]
 
 
 def handle_ffmpeg_error(e: subprocess.CalledProcessError) -> NoReturn:

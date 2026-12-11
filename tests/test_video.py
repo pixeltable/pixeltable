@@ -2724,6 +2724,12 @@ class TestVideo:
             assert 'Its last progress report: none' in str(exc_info.value)
             assert f'tcp://127.0.0.1:{port}' in str(exc_info.value)
 
+        # realtime paces frames to the clock: little CPU time for longer than the stall window, but a rising frame count
+        result = av_utils.run_ffmpeg(
+            ['-f', 'lavfi', '-i', 'color=size=16x16:rate=10:duration=4', '-vf', 'realtime', '-f', 'null', '-']
+        )
+        assert result.returncode == 0
+
     @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_ffmpeg_filter(self, uses_db: None) -> None:
         video_filepaths = get_video_files()
