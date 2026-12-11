@@ -3371,7 +3371,7 @@ class Catalog(CatalogBase):
     ) -> UUID | None:
         """Returns the id of the object at path if it has the expected type and base, otherwise None.
 
-        Runs in a read-only transaction and takes no locks.
+        Runs in a metadata read transaction, without the directory lock.
         """
 
         @retry_md_read_loop()

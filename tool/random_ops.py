@@ -154,7 +154,6 @@ class RandomTableOps:
     from time to time, but always using the same fixed pool of names: 'tbl_0' ... 'tbl_{n-1}' for data-versioned
     tables and 'op_tbl_0' ... 'op_tbl_{m-1}' for operational tables. Operational tables have no views, since views of
     operational tables are not supported yet.
-    TODO(PXT-1277): create views of operational tables once they are supported.
 
     Optionally, the worker can be configured to be read-only, in which case it will be limited to running queries (no
     operations that modify table data or schemas).
@@ -284,8 +283,6 @@ class RandomTableOps:
         names = self.versioned_base_table_names
         if allow_operational:
             names += self.operational_base_table_names
-        if len(names) == 0:
-            return None
         # Occasionally it happens that we get a list of views, but by the time we try to get one of them, it has been
         # dropped by another process. So we wrap the whole operation in a while loop and keep trying until it succeeds.
         # (At least 99% of the time it succeeds on the first try.)
@@ -484,6 +481,7 @@ class RandomTableOps:
         return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
 
     def create_view(self) -> OpResult:
+        # TODO(PXT-1277): create views of operational tables once they are supported
         t = self.get_random_tbl(allow_operational=False)  # Allows views on views
         n = int(random.uniform(0, self.config.num_view_names))
         vname = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
@@ -509,7 +507,7 @@ class RandomTableOps:
         except pxt.NotFoundError as e:
             if e.error_code != pxt.ErrorCode.PATH_NOT_FOUND:
                 raise
-            return success(f'Cannot rename view {old_descr}: it was dropped.')
+            return success(f'Cannot rename view {old_descr}: it no longer exists.')
         return success(f'Renamed view {old_descr} to {new_name!r}.')
 
     def drop_view(self) -> OpResult:
