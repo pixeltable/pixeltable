@@ -366,7 +366,22 @@ class PandasTableDataConduit(TableDataConduit):
         if self.source_column_map is None:
             self.source_column_map = {}
         self.check_source_columns_are_insertable(self.pd_df.columns)
-        self.prepared_columns = _df_prepare_columns(self.pd_df, self.src_schema, self.source_column_map)
+        self.prepared_columns = _df_prepare_columns(
+            self.pd_df, self.src_schema, self.source_column_map, dest_nullable=self._dest_nullable()
+        )
+
+    def _dest_nullable(self) -> dict[str, bool] | None:
+        """Nullability of the table column each source column is written to, when the table is known."""
+        if not self.pxt_schema or not self.src_schema:
+            return None
+        mapping = self.source_column_map or {}
+        nullable: dict[str, bool] = {}
+        for src_name in self.src_schema:
+            pxt_name = mapping.get(src_name, src_name)
+            dest = self.pxt_schema.get(fold_identifier(pxt_name))
+            if dest is not None:
+                nullable[src_name] = dest.nullable
+        return nullable
 
     def rows(self) -> Iterator[dict[str, Any]]:
         assert self.prepared_columns is not None
