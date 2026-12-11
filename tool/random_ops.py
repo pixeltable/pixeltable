@@ -318,15 +318,6 @@ class RandomTableOps:
         res = t.sample(n=num_rows).collect()
         return success(f'Collected {len(res)} rows from {self.tbl_descr(t)}.')
 
-    def similarity_query(self) -> OpResult:
-        t = self.get_random_tbl()
-        if EMBEDDING_IDX_NAME not in t.get_metadata()['indexes']:
-            return success(f'No embedding index in {self.tbl_descr(t)}.')
-        # the bc_string of an INITIAL_ROWS row, so an exact match is likely present unless updated or deleted
-        sim = t.bc_string.similarity(string=f'str_{random.randrange(len(INITIAL_ROWS))}', idx=EMBEDDING_IDX_NAME)
-        res = t.select(t.bc_string, sim=sim).order_by(sim, asc=False).limit(10).collect()
-        return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
-
     def insert_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         num_rows = int(random.uniform(20, 50))
@@ -482,6 +473,15 @@ class RandomTableOps:
                 raise
             return success(f'No embedding index {EMBEDDING_IDX_NAME!r} to drop in {self.tbl_descr(t)}.')
         return success(f'Dropped embedding index {EMBEDDING_IDX_NAME!r} from {self.tbl_descr(t)}.')
+
+    def similarity_query(self) -> OpResult:
+        t = self.get_random_tbl()
+        if EMBEDDING_IDX_NAME not in t.get_metadata()['indexes']:
+            return success(f'No embedding index in {self.tbl_descr(t)}.')
+        # the bc_string of an INITIAL_ROWS row, so an exact match is likely present unless updated or deleted
+        sim = t.bc_string.similarity(string=f'str_{random.randrange(len(INITIAL_ROWS))}', idx=EMBEDDING_IDX_NAME)
+        res = t.select(t.bc_string, sim=sim).order_by(sim, asc=False).limit(10).collect()
+        return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
 
     def create_view(self) -> OpResult:
         t = self.get_random_tbl(allow_operational=False)  # Allows views on views
