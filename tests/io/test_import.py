@@ -145,6 +145,17 @@ class TestImport:
         table.insert(source, source_format='json')
         assert [row['value'] for row in table.order_by(table.value).collect()] == [1, 2]
 
+    @pytest.mark.parametrize('directory', ['import', 'import.csv'])
+    def test_insert_json_inferred_from_filename(self, db_root: DatabaseRoot, tmp_path: Path, directory: str) -> None:
+        source_dir = tmp_path / directory
+        source_dir.mkdir()
+        source = source_dir / 'data.json'
+        source.write_text('[{"value": 1}, {"value": 2}]', encoding='utf-8')
+
+        table = pxt.create_table(db_root.make_catalog_path('json_inferred'), {'value': pxt.Int})
+        table.insert(source)
+        assert [row['value'] for row in table.order_by(table.value).collect()] == [1, 2]
+
     def test_insert_file_reader_options(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
         """A file source's reader options (kwargs) and schema_overrides are honored, including for a table
         with a media column."""
