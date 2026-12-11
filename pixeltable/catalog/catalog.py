@@ -3369,7 +3369,10 @@ class Catalog(CatalogBase):
         expected_snapshot: bool,
         base: TableVersionPath | None = None,
     ) -> UUID | None:
-        """Returns the id of the object that _handle_path_collision() would return for IfExistsParam.IGNORE."""
+        """Returns the id of the object at path if it has the expected type and base, otherwise None.
+
+        Runs in a read-only transaction and takes no locks.
+        """
 
         @retry_md_read_loop()
         def find_fn() -> UUID | None:
