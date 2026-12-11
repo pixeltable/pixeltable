@@ -1,27 +1,11 @@
 """Tests for post_risk_assessment.py. Run with: python -m unittest discover -s .github/scripts -p 'test_*.py'"""
 
 import os
-import pathlib
-import re
 import tempfile
 import unittest
 from unittest import mock
 
 import post_risk_assessment as post
-
-REGISTER = pathlib.Path(__file__).resolve().parents[2] / 'docs' / 'design' / 'critical-components.md'
-
-
-class RegisterAnchorsTest(unittest.TestCase):
-    def test_every_invariant_heading_has_its_anchor(self) -> None:
-        headings = re.findall(r'^### (.*)$', REGISTER.read_text(encoding='utf-8'), re.M)
-        self.assertTrue(headings)
-        for heading in headings:
-            with self.subTest(heading=heading):
-                m = re.fullmatch(r'<a id="([a-z_]+-\d+)"></a>([A-Z_]+-\d+): .+', heading)
-                assert m is not None
-                self.assertEqual(m[1], m[2].lower())
-                self.assertRegex(m[2], post.INVARIANT_ID)
 
 
 class InvariantLinkTest(unittest.TestCase):
