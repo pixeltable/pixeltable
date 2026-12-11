@@ -87,8 +87,9 @@ docs.delete(where=docs.id == 3)
 - For a file path or URL, `source_format=` is `'csv'`, `'excel'`, `'parquet'` or `'json'`.
 - For a file path or URL, `schema_overrides=` sets column types.
 - JSON imports recognize `.jsonl` from the filename, including when a URL has a query string or fragment.
-- `pxt.io.import_pandas()` converts integral `Decimal` values in columns declared as `Int`. A `Decimal` NaN is
-  null, as a float NaN is. A fractional or infinite `Decimal` raises `INVALID_TYPE`.
+- In an `Int` column, `pxt.io.import_pandas()` and `insert()` convert an integral `Decimal` to an integer. A
+  `Decimal` NaN or a float NaN in that `Int` column is null when the column is nullable, and a non-nullable `Int`
+  rejects it with `expected non-None value`. A fractional or infinite `Decimal` in an `Int` column raises `INVALID_TYPE`.
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.

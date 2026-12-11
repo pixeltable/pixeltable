@@ -446,6 +446,37 @@ class TestPandas:
         )
         assert t.collect()[0]['n'] is None
 
+    @pytest.mark.parametrize('value', [Decimal('NaN'), float('nan')], ids=['decimal-nan', 'float-nan'])
+    def test_non_nullable_int_rejects_nan(self, db_root: DatabaseRoot, value: Decimal | float) -> None:
+        """A NaN in a non-nullable Int is missing and is rejected, and no row is stored."""
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [1], 'n': [value]})
+        path = p('nan')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            _ = pxt.io.import_pandas(
+                path, df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType()}, primary_key='pk'
+            )
+        assert pxt.get_table(path).count() == 0
+
+        inserted = pxt.create_table(p('ins'), {'pk': pxt.Int, 'n': pxt.Int}, primary_key='pk')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            inserted.insert(df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType()})
+        assert inserted.count() == 0
+
+        pk = pxt.create_table(p('pk'), {'pk': pxt.Int}, primary_key='pk')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            pk.insert(pd.DataFrame({'pk': [value]}), schema_overrides={'pk': ts.IntType()})
+        assert pk.count() == 0
+
+    def test_insert_decimal_nan_into_non_nullable_int(self, db_root: DatabaseRoot) -> None:
+        """insert() rejects a Decimal NaN in a non-nullable Int even without schema_overrides."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('ins'), {'pk': pxt.Int, 'n': pxt.Int}, primary_key='pk')
+        df = pd.DataFrame({'pk': [1, 2], 'n': [Decimal('1'), Decimal('NaN')]})
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            t.insert(df)
+        assert t.count() == 0
+
     @pytest.mark.parametrize('value', [Decimal('Infinity'), Decimal('-Infinity')], ids=['infinity', 'neg-infinity'])
     def test_import_pandas_infinite_decimal_to_int(self, db_root: DatabaseRoot, value: Decimal) -> None:
         p = db_root.make_catalog_path

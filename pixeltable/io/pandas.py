@@ -14,6 +14,7 @@ from pandas.api.types import is_datetime64_any_dtype, is_extension_array_dtype
 import pixeltable as pxt
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
+from pixeltable.catalog.globals import NULLABLE_HINT
 from pixeltable.env import Env
 
 if typing.TYPE_CHECKING:
@@ -179,10 +180,25 @@ def __pd_coltype_to_pxt_type(pd_dtype: DtypeObj, data_col: pd.Series, nullable: 
 
 
 def _df_prepare_columns(
-    df: pd.DataFrame, schema: dict[str, ts.ColumnType], col_mapping: dict[str, str]
+    df: pd.DataFrame,
+    schema: dict[str, ts.ColumnType],
+    col_mapping: dict[str, str],
+    *,
+    dest_nullable: dict[str, bool] | None = None,
 ) -> dict[str, Iterable[Any]]:
-    """Prepare columns without materializing row dictionaries or modifying the source DataFrame."""
-    return {col_mapping.get(name, name): _df_prepare_column(df[name], col_type) for name, col_type in schema.items()}
+    """Prepare columns without materializing row dictionaries or modifying the source DataFrame.
+
+    `dest_nullable` is the destination column's nullability, keyed by source column name. Insert infers a
+    nullable source type even when the table column is not nullable, so the check cannot use `schema` alone.
+    """
+    return {
+        col_mapping.get(name, name): _df_prepare_column(
+            df[name],
+            col_type,
+            reject_missing=None if dest_nullable is None or name not in dest_nullable else not dest_nullable[name],
+        )
+        for name, col_type in schema.items()
+    }
 
 
 def _df_rows(prepared_columns: dict[str, Iterable[Any]], num_rows: int) -> Iterator[dict[str, Any]]:
@@ -199,7 +215,9 @@ def _df_rows(prepared_columns: dict[str, Iterable[Any]], num_rows: int) -> Itera
         yield dict(zip(prepared_columns, row[1:]))
 
 
-def _df_prepare_column(data: pd.Series, col_type: ts.ColumnType) -> Iterable[Any]:
+def _df_prepare_column(
+    data: pd.Series, col_type: ts.ColumnType, *, reject_missing: bool | None = None
+) -> Iterable[Any]:
     dtype = data.dtype
     if isinstance(dtype, np.dtype):
         if col_type.is_int_type() and dtype.kind in ('i', 'u'):
@@ -226,10 +244,20 @@ def _df_prepare_column(data: pd.Series, col_type: ts.ColumnType) -> Iterable[Any
             # Preserve scalar conversion for datetime cases a pandas column operation cannot handle.
             pass
 
-    return [_df_convert_value(val, col_type, str(data.name)) for val in data]
+    return [_df_convert_value(val, col_type, str(data.name), reject_missing=reject_missing) for val in data]
 
 
-def _df_convert_value(val: Any, col_type: ts.ColumnType, col_name: str) -> Any:
+def _missing_nan(col_type: ts.ColumnType, col_name: str, reject_missing: bool | None) -> None:
+    """A NaN stands for a missing cell. A non-nullable column rejects it, as an explicit null does."""
+    if reject_missing if reject_missing is not None else not col_type.nullable:
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'Error in column {col_name}: expected non-None value. {NULLABLE_HINT}',
+            guide='tables',
+        )
+
+
+def _df_convert_value(val: Any, col_type: ts.ColumnType, col_name: str, *, reject_missing: bool | None = None) -> Any:
     if val is None or val is pd.NA or val is pd.NaT:
         # Missing values in object and nullable extension columns; floating-point NaN is handled below.
         return None
@@ -237,10 +265,10 @@ def _df_convert_value(val: Any, col_type: ts.ColumnType, col_name: str) -> Any:
         return float(val)
     if isinstance(val, (float, np.floating)) and np.isnan(val):
         # Float NaN remains a float value; in other column types it represents a missing cell.
-        return None
+        return _missing_nan(col_type, col_name, reject_missing)
     if isinstance(val, Decimal) and val.is_nan():
         # pandas treats Decimal NaN as a missing cell, same as float NaN. is_nan() is true for sNaN too.
-        return None
+        return _missing_nan(col_type, col_name, reject_missing)
     if col_type.is_int_type():
         if (isinstance(val, (float, np.floating)) and not float(val).is_integer()) or (
             isinstance(val, Decimal) and (not val.is_finite() or val != val.to_integral_value())
