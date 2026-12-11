@@ -29,9 +29,9 @@ still needs 2 humans when it touches an invariant.
   behavior you cannot trace, or a change too large to assess. Uncertainty escalates.
 - **1 human** when the change touches no invariant. A change that cannot alter what the code does at runtime touches
   none, even in a critical component: formatting, comments, docstrings, renamed local variables. Neither does a change
-  whose only effect is diagnostic, such as a log message or the wording of an error, unless it matches a "Breaks
-  when" case, for example logging a secret or changing an error's class or code. The register's lower-risk lists
-  give more examples.
+  whose only effect is diagnostic, such as a log message or the wording of an error. Both rules yield to a "Breaks
+  when" case that the change matches, for example logging a secret, changing an error's class or code, or any edit to
+  CI and automation. The register's lower-risk lists give more examples.
 
 Do not weigh how likely the change is to be wrong, how good its tests are, or how many components it touches. A small,
 well-tested change to what an enforcement point does still needs 2 humans.
