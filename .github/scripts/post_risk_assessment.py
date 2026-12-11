@@ -27,6 +27,7 @@ from post_claude_review import final_message, review_json
 MARKER = '<!-- pxt-risk-assessment -->'
 ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
 COMMENT_AUTHOR = 'github-actions[bot]'
+CHECK_NAME = 'Risk assessment'
 REGISTER_URL = 'https://github.com/{repo}/blob/HEAD/docs/design/critical-components.md'
 INVARIANT_ID = re.compile(r'[A-Z][A-Z_]*-\d+')
 # GitHub rejects comment bodies over 65536 characters.
@@ -220,6 +221,26 @@ def existing_comments(repo: str, pr: str) -> list[str] | None:
     return result.stdout.split()
 
 
+def create_check(repo: str, head_sha: str, body: str) -> None:
+    """Publishes the assessment as a neutral check run on the PR's head commit, titled with the verdict."""
+    if not re.fullmatch(r'[0-9a-f]{40}', head_sha):
+        return
+    verdict = re.search(r'^## Risk assessment: (.+)$', body, re.M)
+    output = {'title': verdict[1] if verdict else 'Risk assessment', 'summary': body}
+    payload = {
+        'name': CHECK_NAME,
+        'head_sha': head_sha,
+        'status': 'completed',
+        'conclusion': 'neutral',
+        'output': output,
+    }
+    result = gh('api', '-X', 'POST', f'repos/{repo}/check-runs', '--input', '-', stdin=json.dumps(payload))
+    if result.returncode != 0:
+        print(f'::warning::GitHub rejected the check run: {result.stderr.strip()}')
+    else:
+        print(f'Created the check run: {json.loads(result.stdout).get("html_url")}')
+
+
 def upsert(repo: str, pr: str, body: str) -> bool:
     """Writes the body to the job summary, then updates every comment of this check on the PR, or posts one if there is
     none. A dry run skips the comment."""
@@ -229,6 +250,7 @@ def upsert(repo: str, pr: str, body: str) -> bool:
     if os.environ.get('DRY_RUN') == 'true':
         print('Dry run: wrote the comment to the job summary without posting it.')
         return True
+    create_check(repo, os.environ.get('HEAD_SHA', ''), body)
     payload = json.dumps({'body': body})
     comment_ids = existing_comments(repo, pr)
     if comment_ids is None:

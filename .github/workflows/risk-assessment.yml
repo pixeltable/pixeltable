@@ -89,6 +89,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
+      checks: write
     env:
       PR_NUMBER: ${{ matrix.pr }}
       REGISTER: docs/design/critical-components.md
