@@ -1801,7 +1801,7 @@ class Catalog(CatalogBase):
         assert explicit_tbl_id is None or if_exists != IfExistsParam.IGNORE
         if _frozen.get():
             # refused even if the table exists (see freeze()); raised here because the if_exists='ignore' shortcut
-            # below returns an existing table without a write transaction, so _begin_xact() wouldn't raise it
+            # runs in a read-only transaction and can return early without raising it.
             raise ProhibitedWriteError()
 
         if additional_idxs is None:
@@ -1913,7 +1913,7 @@ class Catalog(CatalogBase):
         assert explicit_tbl_id is None or if_exists == IfExistsParam.ERROR
         if _frozen.get():
             # refused even if the view exists (see freeze()); raised here because the if_exists='ignore' shortcut
-            # below returns an existing view without a write transaction, so _begin_xact() wouldn't raise it
+            # runs in a read-only transaction and can return early without raising it.
             raise ProhibitedWriteError()
 
         if additional_idxs is None:
