@@ -12,7 +12,9 @@ from typing import Any, Callable, Iterator
 import opentelemetry.instrumentation.pixeltable as pxt_otel
 import pytest
 from opentelemetry import metrics as otel_metrics, trace
+from opentelemetry.instrumentation.logging.handler import LoggingHandler  # type: ignore[import-untyped]
 from opentelemetry.instrumentation.pixeltable import PixeltableInstrumentor, _sdk
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -112,11 +114,16 @@ def test_logs_require_explicit_opt_in(tmp_path: Path) -> None:
 
 def check_logs_can_be_enabled_explicitly() -> None:
     pxt_otel.init(logs=True)
-    assert _sdk._state.logger_provider is not None
+    logger_provider = _sdk._state.logger_provider
+    assert logger_provider is not None
     # Env stops these loggers from propagating to the root logger, so each one carries the export handler
     for logger_name in ('pixeltable', 'sqlalchemy.engine', 'uvicorn'):
         handlers = logging.getLogger(logger_name).handlers
-        assert any(type(handler).__name__ == 'LoggingHandler' for handler in handlers), logger_name
+        assert any(isinstance(handler, LoggingHandler) for handler in handlers), logger_name
+    log_exporter = InMemoryLogRecordExporter()
+    logger_provider.add_log_record_processor(SimpleLogRecordProcessor(log_exporter))
+    logging.getLogger('pixeltable').warning('exported log record')
+    assert 'exported log record' in [record.log_record.body for record in log_exporter.get_finished_logs()]
 
 
 def test_logs_can_be_enabled_explicitly(tmp_path: Path) -> None:

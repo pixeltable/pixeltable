@@ -1,3 +1,7 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
 import pixeltable as pxt
@@ -11,9 +15,31 @@ from ..utils import (
     validate_update_status,
 )
 
-pytestmark = pytest.mark.db_roots('local', reason='UDF/integration test')
+
+@pytest.mark.parametrize('with_routing', [False, True])
+def test_chat_completions_extra_body(monkeypatch: pytest.MonkeyPatch, with_routing: bool) -> None:
+    from pixeltable.functions import openrouter
+
+    create = AsyncMock(return_value=Mock(model_dump=Mock(return_value={'choices': []})))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(openrouter, '_openrouter_client', lambda: client)
+    monkeypatch.setattr(openrouter, 'Env', Mock())
+
+    messages = [{'role': 'user', 'content': 'Hello'}]
+    model_kwargs = {'extra_body': {'provider': {'require_parameters': True}, 'usage': {'include': True}}}
+    routing = {'provider': {'order': ['OpenAI']}, 'transforms': ['middle-out']} if with_routing else {}
+    expected_body = {**model_kwargs['extra_body'], **routing}
+
+    result = asyncio.run(
+        openrouter.chat_completions.py_fns[0](messages, model='test-model', model_kwargs=model_kwargs, **routing)
+    )
+
+    create.assert_awaited_once_with(messages=messages, model='test-model', extra_body=expected_body)
+    assert model_kwargs == {'extra_body': {'provider': {'require_parameters': True}, 'usage': {'include': True}}}
+    assert result == {'choices': []}
 
 
+@pytest.mark.db_roots('local', reason='UDF/integration test')
 @pytest.mark.expensive
 @pytest.mark.skip_merge_queue
 @rerun_on_network_error()

@@ -1,44 +1,88 @@
 name: Risk assessment
 
-# On every push to a non-draft PR opened by sergey-mkhitaryan (see the job's `if`), Claude compares the change with the
-# critical components register (docs/design/critical-components.md) and decides whether 1 or 2 humans must be
-# involved. The verdict goes into one PR comment that each run updates. The check is advisory: the job always passes
-# and blocks nothing.
+# Every hour, the plan job finds the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment
+# yet. For each, Claude compares the change with the critical components register (docs/design/critical-components.md)
+# and decides whether 1 or 2 humans must be involved. The verdict goes into one PR comment that each run updates, with
+# a hidden line naming the assessed commit. The check is advisory: it blocks nothing.
 #
 # Security model:
-# - pull_request_target runs this file, .claude/commands/pxt-risk.md, the register, and every script from the base
-#   branch, so a PR cannot change its own assessment. It also gives fork PRs the API key. Nothing from the PR runs.
+# - A schedule, not pull_request_target, which GitHub blocks by default on public repositories. A scheduled run uses
+#   this file, .claude/commands/pxt-risk.md, the register, and every script from the default branch, so a PR cannot
+#   change its own assessment, and a PR cannot start or suppress a run. Nothing from the PR runs.
+# - The plan job holds no secrets and a read-only token. Only the assess job gets the API key, and it runs only when the
+#   plan job found a PR to assess.
 # - The working directory holds the PR head, because pyright must analyze the code after the change. Every agent
-#   instruction file and every symlink in it is removed, and only the base branch's pxt-risk command and register are
-#   copied in. No CLAUDE.md or AGENTS.md is loaded, because they point to guides that the PR can edit. The base branch
-#   itself is in $RUNNER_TEMP/base, which also holds the scripts and pyright that run.
+#   instruction file and every symlink in it is removed, and only the pxt-risk command and register from this
+#   workflow's own commit are copied in. No CLAUDE.md or AGENTS.md is loaded, because they point to guides that the PR
+#   can edit. The base branch is in $RUNNER_TEMP/base, for comparison. The scripts and pyright that run come from
+#   $RUNNER_TEMP/workflow, a checkout of this workflow's own commit, so a change to the command or the register applies
+#   to every PR once it merges, and a run from a branch uses that branch's versions.
 # - Claude gets read-only tools and no shell: Read, Grep, Glob, and the LSP tool, backed by the pinned pyright that
 #   .github/risk-assessment/.claude-plugin/plugin.json starts. Pyright analyzes code statically. The file tools cannot
 #   read outside the working directory, the base checkout and $RUNNER_TEMP/pr, where an earlier step saves the PR's
 #   metadata and diff. Claude cannot post: the post step publishes its final message.
 # - PR content can at most mislead the verdict or the comment text, which a human reads.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       pr:
-        description: Number of the PR to assess
-        required: true
+        description: PR numbers to assess, separated by spaces; leave empty for the PRs with no assessment yet
+        required: false
+      retry_failed:
+        description: Retry previous failed assessments
+        type: boolean
+        default: false
+      dry_run:
+        description: Write each comment to the job summary instead of posting it
+        type: boolean
+        default: false
+
+concurrency:
+  group: >-
+    risk-assessment-${{ inputs.pr || (inputs.retry_failed && 'retry' || 'all') }}${{ inputs.dry_run && '-dry' || '' }}
+  cancel-in-progress: false
 
 jobs:
+  plan:
+    if: github.event_name == 'schedule' || github.actor == 'sergey-mkhitaryan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      prs: ${{ steps.plan.outputs.prs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
+          # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
+          # untrusted PR content, and set the action's allowed_non_write_users to match.
+          AUTHORS: sergey-mkhitaryan
+        run: python3 .github/scripts/plan_risk_assessment.py
+
   assess:
-    name: 'risk #${{ github.event.pull_request.number || inputs.pr }}'
-    # TODO: the check runs only for sergey-mkhitaryan while we test it. pull_request_target ignores the approval gate
-    # for fork PRs, so before opening it up to other authors, decide how to handle untrusted PR authors, and set the
-    # action's allowed_non_write_users and allowed_bots to match.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.actor == 'sergey-mkhitaryan') ||
-      (github.event.pull_request.draft == false && github.event.pull_request.user.login == 'sergey-mkhitaryan')
-    # A new push replaces an assessment that is still running.
+    name: 'risk #${{ matrix.pr }}'
+    needs: plan
     concurrency:
-      group: risk-assessment-${{ github.event.pull_request.number || inputs.pr }}
-      cancel-in-progress: true
+      group: risk-assessment-pr-${{ matrix.pr }}${{ inputs.dry_run && '-dry' || '' }}
+      cancel-in-progress: false
+    if: needs.plan.outputs.prs != '' && needs.plan.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pr: ${{ fromJSON(needs.plan.outputs.prs) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -46,7 +90,7 @@ jobs:
       pull-requests: write
       issues: write
     env:
-      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+      PR_NUMBER: ${{ matrix.pr }}
       REGISTER: docs/design/critical-components.md
       ASSESS_MAX_TURNS: '80'
       ASSESS_MINUTES: '25'
@@ -54,26 +98,21 @@ jobs:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
     steps:
-      - id: gate
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          author=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json author --jq .author.login)
-          if [ "$author" != sergey-mkhitaryan ]; then
-            echo "::error::PR #$PR_NUMBER is by $author; the check runs only on PRs by sergey-mkhitaryan."
-            exit 1
-          fi
-      # The post step runs from this copy of the scripts, taken from this workflow's own commit, so that it can replace
-      # an old verdict even when a later setup step fails.
+      # The scripts, the pxt-risk command, the register and pyright come from this workflow's own commit. The post step
+      # runs from here too, so that it can replace an old verdict even when a later setup step fails.
       - uses: actions/checkout@v6
         with:
-          path: post-checkout
+          path: workflow-checkout
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/scripts
-      - run: mv post-checkout "$RUNNER_TEMP/post"
+          sparse-checkout: |
+            .claude/commands
+            .github/risk-assessment
+            .github/scripts
+            docs/design
+      - run: |
+          mv workflow-checkout "$RUNNER_TEMP/workflow"
+          echo "WORKFLOW_COPY=$RUNNER_TEMP/workflow" >> "$GITHUB_ENV"
       - id: pr
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,8 +130,8 @@ jobs:
             echo "$err" | grep -qE 'HTTP 406|exceeded the maximum' || exit 1
             echo "diff_too_large=true" >> "$GITHUB_OUTPUT"
           fi
-      # actions/checkout refuses fork PR code in a pull_request_target run without allow-unsafe-pr-checkout. Nothing
-      # from this copy runs; the next steps strip its agent files.
+      # actions/checkout refuses fork PR code in a privileged run without allow-unsafe-pr-checkout. Nothing from this
+      # copy runs; the next steps strip its agent files.
       - uses: actions/checkout@v6
         with:
           ref: ${{ steps.pr.outputs.head }}
@@ -107,23 +146,32 @@ jobs:
           persist-credentials: false
       - run: mv base-checkout "$BASE"
       # Claude loads CLAUDE.md, AGENTS.md, .claude/ and .mcp.json from its working directory, and Read follows symlinks.
-      # Remove the PR's copies and every symlink, then copy in the base branch's pxt-risk command, the register, and the
+      # Remove the PR's copies and every symlink, then copy in this workflow's pxt-risk command, the register, and the
       # pyright config, so that the PR can neither instruct Claude nor change what pyright analyzes. CLAUDE.md and
       # AGENTS.md stay out: they send the agent to guides in the working directory, which the PR can edit.
-      - run: |
+      - env:
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+        run: |
+          blob="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob"
+          {
+            echo "Register: $blob/$GITHUB_SHA/$REGISTER"
+            echo "Command: $blob/$GITHUB_SHA/.claude/commands/pxt-risk.md"
+            echo "Workflow, scripts and pyright setup: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/.github"
+            echo "PR base, for comparison: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$BASE_SHA"
+          } | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
           find . -path ./.git -prune -o -type l -print -exec rm -f {} +
           find . -path ./.git -prune -o \
             \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .claude -o -name .mcp.json \
                -o -name pyrightconfig.json \) -prune -exec rm -rf {} +
           mkdir -p .claude/commands "$(dirname "$REGISTER")"
-          cp "$BASE/.claude/commands/pxt-risk.md" .claude/commands/
-          cp "$BASE/$REGISTER" "$REGISTER"
-          cp "$BASE/.github/risk-assessment/pyrightconfig.json" .
+          cp "$WORKFLOW_COPY/.claude/commands/pxt-risk.md" .claude/commands/
+          cp "$WORKFLOW_COPY/$REGISTER" "$REGISTER"
+          cp "$WORKFLOW_COPY/.github/risk-assessment/pyrightconfig.json" .
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
       # Pinned by hash in package-lock.json; --ignore-scripts runs no install scripts.
-      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix "$BASE/.github/risk-assessment"
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix "$WORKFLOW_COPY/.github/risk-assessment"
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB fails without bubblewrap. Ubuntu 24.04 blocks the unprivileged user namespaces
       # bubblewrap needs.
       - continue-on-error: true
@@ -138,10 +186,11 @@ jobs:
         if: steps.pr.outputs.diff_too_large != 'true'
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(env.ASSESS_MINUTES) }}
-        uses: anthropics/claude-code-action@c84e279f859e2591391e95bd309286eb111c345f  # v1.0.284
+        uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: github-merge-queue
           settings: >-
             {"permissions": {"additionalDirectories": ["${{ env.BASE }}", "${{ env.PR_DATA }}"],
             "blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//**/.git/**)", "Read(//proc/**)"]}}
@@ -153,10 +202,10 @@ jobs:
           claude_args: >-
             --model claude-opus-5-5 --permission-mode dontAsk --max-turns ${{ env.ASSESS_MAX_TURNS }}
             --tools "Read,Grep,Glob,LSP"
-            --plugin-dir ${{ env.BASE }}/.github/risk-assessment
+            --plugin-dir ${{ env.WORKFLOW_COPY }}/.github/risk-assessment
             --allowedTools "Read" "Grep" "Glob" "LSP"
       # The action hides Claude's transcript. Print Claude's final message, each tool call the allowlist refused, the
-      # number of calls per tool, and the cost per model.
+      # number of calls per tool, and the cost per model. Add the total cost to the job summary.
       - if: always()
         continue-on-error: true
         env:
@@ -173,10 +222,13 @@ jobs:
             "$\((.value.costUSD * 100 | round) / 100)", "input \(.value.inputTokens)", "output \(.value.outputTokens)",
             "cache read \(.value.cacheReadInputTokens)", "cache write \(.value.cacheCreationInputTokens)"]
             | join(", ")' "$EXECUTION_FILE"
+          jq -r '.[] | select(.type == "result")
+            | "- Assessment cost: $\(((.total_cost_usd // 0) * 100 | round) / 100)"' "$EXECUTION_FILE" \
+            >> "$GITHUB_STEP_SUMMARY"
       # Runs from this workflow's own commit: the working directory holds PR code. The job passes even when this fails.
-      - if: always() && !cancelled() && steps.gate.outcome != 'failure'
+      - if: always() && !cancelled()
         continue-on-error: true
-        working-directory: ${{ runner.temp }}/post
+        working-directory: ${{ runner.temp }}/workflow
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -185,4 +237,5 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OUTCOME: ${{ steps.claude.outcome }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: python3 .github/scripts/post_risk_assessment.py

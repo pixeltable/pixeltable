@@ -1,15 +1,17 @@
 """Post the risk assessment in Claude's final message as one PR comment, and update that comment on later runs.
 
 The final message ends with a fenced json block, as `.claude/commands/pxt-risk.md` specifies. The comment carries a
-hidden marker, so each run edits the same comment instead of adding one. When the assessment did not complete or its
-JSON is not valid, the comment says so, so that a verdict for an older commit never looks current. A PR whose diff
-is over GitHub's size limit, and an assessment that runs out of turns or time, are too large to assess, which needs
-2 humans.
+hidden marker, so each run edits the same comment instead of adding one, and a hidden line naming the assessed commit
+and whether its assessment failed, so that plan_risk_assessment.py assesses each commit once unless a manual run
+retries failed assessments. When the assessment did not complete or its JSON is not valid, the comment says so, so
+that a verdict for an older commit never looks current. A PR whose diff is over GitHub's size limit, and an assessment
+that runs out of turns or time, are too large to assess, which needs 2 humans.
 
 Reads REPO, PR_NUMBER, HEAD_SHA, DIFF_TOO_LARGE ('true' when GitHub refused the PR's diff), RUN_URL, OUTCOME (the
 Claude step's outcome), EXECUTION_FILE (the claude-code-action execution file), ASSESS_MAX_TURNS and ASSESS_MINUTES
-(the Claude step's limits), and ASSESS_STARTED (when the Claude step started, in seconds since the epoch) from the
-environment; `gh` authenticates with GH_TOKEN.
+(the Claude step's limits), ASSESS_STARTED (when the Claude step started, in seconds since the epoch), and DRY_RUN
+('true' to write the comment to GITHUB_STEP_SUMMARY instead of posting it) from the environment; `gh` authenticates
+with GH_TOKEN.
 """
 
 import json
@@ -23,7 +25,10 @@ from typing import Any
 from post_claude_review import final_message, review_json
 
 MARKER = '<!-- pxt-risk-assessment -->'
+ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
 COMMENT_AUTHOR = 'github-actions[bot]'
+REGISTER_URL = 'https://github.com/{repo}/blob/HEAD/docs/design/critical-components.md'
+INVARIANT_ID = re.compile(r'[A-Z][A-Z_]*-\d+')
 # GitHub rejects comment bodies over 65536 characters.
 MAX_BODY_CHARS = 60000
 EVIDENCE_PATH = re.compile(r'(?!\.{1,2}(/|#|$))[\w.\-]+(/(?!\.{1,2}(/|#|$))[\w.\-]+)*(#L\d+(-L\d+)?)?', re.ASCII)
@@ -103,7 +108,7 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
     if humans == 2:
         lines += ['### Why 2 humans', '']
         for r in reasons:
-            invariant = f'**{clean(r["invariant"])}**: ' if r.get('invariant') else ''
+            invariant = f'**{invariant_link(r["invariant"], repo)}**: ' if r.get('invariant') else ''
             lines.append(f'- {invariant}{clean(r["why"])}{evidence_link(r.get("evidence"), repo, head_sha)}')
         lines.append('')
 
@@ -111,7 +116,7 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
     if affected:
         lines += ['### Affected components', '']
         for a in affected:
-            invariants = [clean(i) for i in a.get('invariants') or []]
+            invariants = [invariant_link(i, repo) for i in a.get('invariants') or []]
             ids = f' ({", ".join(invariants)})' if invariants else ''
             effect = f': {clean(a["effect"])}' if a.get('effect') else ''
             lines.append(f'- **{clean(a["component"])}**{ids}{effect}')
@@ -128,15 +133,15 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
         gap_lines += [f'- {g}' for g in gaps]
         gap_lines += ['', '</details>', '']
 
-    body = '\n'.join([*lines, *gap_lines, footer(run_url)])
+    body = '\n'.join([*lines, *gap_lines, footer(repo, run_url)])
     if len(body) <= MAX_BODY_CHARS:
         return body
     omitted = f' The {len(gaps)} risks the register does not cover yet are omitted.' if gaps else ''
-    tail = f'\n\n(Truncated.{omitted} The run log has the full assessment.)\n\n{footer(run_url)}'
+    tail = f'\n\n(Truncated.{omitted} The run log has the full assessment.)\n\n{footer(repo, run_url)}'
     return '\n'.join(lines)[: MAX_BODY_CHARS - len(tail)] + tail
 
 
-def render_too_large(run_url: str, reason: str) -> str:
+def render_too_large(repo: str, run_url: str, reason: str) -> str:
     return '\n'.join(
         [
             MARKER,
@@ -144,7 +149,7 @@ def render_too_large(run_url: str, reason: str) -> str:
             '',
             f'{reason} A change too large to assess needs 2 humans.',
             '',
-            footer(run_url),
+            footer(repo, run_url),
         ]
     )
 
@@ -186,17 +191,33 @@ def render_failure(repo: str, head_sha: str, run_url: str, problems: list[str]) 
             f'The assessment of {commit_link(repo, head_sha)} did not complete: {detail}. '
             'An earlier verdict no longer applies.',
             '',
-            footer(run_url),
+            footer(repo, run_url),
         ]
     )
 
 
-def footer(run_url: str) -> str:
+def invariant_link(invariant: str, repo: str) -> str:
+    """The invariant's ID, linked to its anchor in the register when it has the form of an ID."""
+    text = clean(invariant)
+    if not INVARIANT_ID.fullmatch(text):
+        return text
+    return f'[{text}]({REGISTER_URL.format(repo=repo)}#{text.lower()})'
+
+
+def footer(repo: str, run_url: str) -> str:
     run = f' [Run]({run_url}).' if run_url else ''
     return (
         '<sub>Advisory: this check does not block merging. A human author counts as one of the required humans. '
-        f'The assessment uses `docs/design/critical-components.md`.{run}</sub>'
+        f'The assessment uses [`docs/design/critical-components.md`]({REGISTER_URL.format(repo=repo)}).{run}</sub>'
     )
+
+
+def with_assessed_sha(body: str, head_sha: str, failed: bool = False) -> str:
+    """body with a hidden line naming the assessed commit and whether it failed, which plan_risk_assessment.py reads."""
+    if not re.fullmatch(r'[0-9a-f]{40}', head_sha):
+        return body
+    status = ' failed' if failed else ''
+    return body.replace(MARKER, f'{MARKER}\n<!-- pxt-risk-assessed {head_sha}{status} -->', 1)
 
 
 def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -214,7 +235,13 @@ def existing_comments(repo: str, pr: str) -> list[str] | None:
 
 
 def upsert(repo: str, pr: str, body: str) -> bool:
-    """Updates every comment of this check on the PR, or posts one if there is none."""
+    """Updates every comment of this check on the PR, or posts one if there is none. A dry run writes the body to the
+    job summary instead."""
+    if os.environ.get('DRY_RUN') == 'true':
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+            f.write(f'\n{body}\n')
+        print('Dry run: wrote the comment to the job summary instead of posting it.')
+        return True
     payload = json.dumps({'body': body})
     comment_ids = existing_comments(repo, pr)
     if comment_ids is None:
@@ -248,7 +275,7 @@ def main() -> int:
         reason = f'The assessment of {commit} did not finish within {limit}.'
     if reason is not None:
         print('Verdict: 2 humans; the change is too large to assess.')
-        return 0 if upsert(repo, pr, render_too_large(run_url, reason)) else 1
+        return 0 if upsert(repo, pr, with_assessed_sha(render_too_large(repo, run_url, reason), head_sha)) else 1
 
     data = None
     if os.environ.get('OUTCOME') != 'success':
@@ -273,7 +300,7 @@ def main() -> int:
         body = render_failure(repo, head_sha, run_url, problems)
     else:
         print(f'Verdict: {data["required_humans"]} human(s).')
-    return 0 if upsert(repo, pr, body) and not problems else 1
+    return 0 if upsert(repo, pr, with_assessed_sha(body, head_sha, failed=bool(problems))) and not problems else 1
 
 
 if __name__ == '__main__':
