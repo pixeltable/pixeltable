@@ -1,3 +1,4 @@
+import logging
 import pathlib
 from typing import TYPE_CHECKING, Any
 
@@ -251,19 +252,40 @@ class TestIceberg:
         fault = ExceptionFault(write_error)
         get_runtime().fault_manager.inject_fault(FaultLocation.IO_EXPORT_ICEBERG_WRITE_TEMP, fault)
 
+        drop_calls: list[str] = []
+
         def fail_drop(identifier: str) -> None:
-            assert identifier.startswith('pxt.faults__pxt_tmp_')
+            drop_calls.append(identifier)
             raise OSError('synthetic cleanup failure')
 
-        with monkeypatch.context() as patch:
-            patch.setattr(catalog, 'drop_table', fail_drop)
-            with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='synthetic write failure') as failure:
-                pxt.io.export_iceberg(t, catalog, 'pxt.faults', if_exists='replace')
+        visible: list[str] = []
+
+        class _VisibleWarnings(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if getattr(record, 'user_visible', False):
+                    visible.append(record.getMessage())
+
+        handler = _VisibleWarnings()
+        pixeltable_logger = logging.getLogger('pixeltable')
+        pixeltable_logger.addHandler(handler)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(catalog, 'drop_table', fail_drop)
+                with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='synthetic write failure') as failure:
+                    pxt.io.export_iceberg(t, catalog, 'pxt.faults', if_exists='replace')
+        finally:
+            pixeltable_logger.removeHandler(handler)
         assert isinstance(failure.value.__cause__, RuntimeError)
         assert failure.value.__cause__.args == write_error.args
         fault.assert_count(1)
         assert catalog.load_table('pxt.faults').scan().to_arrow().num_rows == 5
-        assert len([name for _, name in catalog.list_tables('pxt') if name.startswith('faults__pxt_tmp_')]) == 1
+        leftover = [name for _, name in catalog.list_tables('pxt') if name.startswith('faults__pxt_tmp_')]
+        assert len(drop_calls) == 1
+        assert len(leftover) == 1
+        assert drop_calls[0] == f'pxt.{leftover[0]}'
+        assert any(
+            leftover[0] in message and 'failed to drop temporary Iceberg table' in message for message in visible
+        )
 
         # Append path: a mid-append failure must roll back, leaving the existing table unchanged.
         fault = ExceptionFault(RuntimeError('synthetic failure'))
