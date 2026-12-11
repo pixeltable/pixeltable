@@ -80,7 +80,7 @@ jobs:
     if: needs.plan.outputs.prs != '' && needs.plan.outputs.prs != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 5
       matrix:
         pr: ${{ fromJSON(needs.plan.outputs.prs) }}
     runs-on: ubuntu-latest
