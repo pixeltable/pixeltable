@@ -260,6 +260,8 @@ class TestIceberg:
 
         visible: list[str] = []
 
+        # caplog cannot see this warning: the pixeltable logger does not propagate and the console
+        # handler keeps only user_visible records, so collect it here with the same check.
         class _VisibleWarnings(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
                 if getattr(record, 'user_visible', False):
