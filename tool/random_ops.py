@@ -430,14 +430,24 @@ class RandomTableOps:
         t = self.get_random_tbl()
         n = int(random.uniform(0, self.config.num_column_names))
         cname = f'c{n}'
-        t.add_column(**{cname: pxt.String | None}, if_exists='ignore')
+        try:
+            t.add_column(**{cname: pxt.String | None})
+        except pxt.AlreadyExistsError as e:
+            if e.error_code != pxt.ErrorCode.COLUMN_ALREADY_EXISTS:
+                raise
+            return success(f'Column {cname!r} already exists in {self.tbl_descr(t)}.')
         return success(f'Added data column {cname!r} to {self.tbl_descr(t)}.')
 
     def add_computed_column(self) -> OpResult:
         t = self.get_random_tbl()
         n = int(random.uniform(0, self.config.num_column_names))
         cname = f'c{n}'
-        t.add_computed_column(**{cname: t.bc_int * random.uniform(1.0, 5.0)}, if_exists='ignore')
+        try:
+            t.add_computed_column(**{cname: t.bc_int * random.uniform(1.0, 5.0)})
+        except pxt.AlreadyExistsError as e:
+            if e.error_code != pxt.ErrorCode.COLUMN_ALREADY_EXISTS:
+                raise
+            return success(f'Column {cname!r} already exists in {self.tbl_descr(t)}.')
         return success(f'Added computed column {cname!r} to {self.tbl_descr(t)}.')
 
     def drop_column(self) -> OpResult:
@@ -490,7 +500,16 @@ class RandomTableOps:
             n = (n + 1) % self.config.num_view_names  # Ensure new name is different
         new_name = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
         old_descr = self.tbl_descr(t)
-        pxt.move(t._name(), new_name, if_exists='ignore', if_not_exists='ignore')
+        try:
+            pxt.move(t._name(), new_name)
+        except pxt.AlreadyExistsError as e:
+            if e.error_code != pxt.ErrorCode.PATH_ALREADY_EXISTS:
+                raise
+            return success(f'Cannot rename view {old_descr}: {new_name!r} already exists.')
+        except pxt.NotFoundError as e:
+            if e.error_code != pxt.ErrorCode.PATH_NOT_FOUND:
+                raise
+            return success(f'Cannot rename view {old_descr}: it was dropped.')
         return success(f'Renamed view {old_descr} to {new_name!r}.')
 
     def drop_view(self) -> OpResult:
