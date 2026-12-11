@@ -25,7 +25,9 @@ class DryRunTest(unittest.TestCase):
                 self.assertTrue(post.upsert('o/r', '7', 'the body'))
             gh.assert_not_called()
             with open(summary, encoding='utf-8') as f:
-                self.assertIn('the body', f.read())
+                text = f.read()
+            self.assertIn('[#7](https://github.com/o/r/pull/7)', text)
+            self.assertIn('the body', text)
 
 
 if __name__ == '__main__':

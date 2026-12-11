@@ -225,7 +225,7 @@ def upsert(repo: str, pr: str, body: str) -> bool:
     none. A dry run skips the comment."""
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(summary, 'a', encoding='utf-8') as f:
-            f.write(f'\n{body}\n')
+            f.write(f'\nComment for [#{pr}](https://github.com/{repo}/pull/{pr}):\n\n{body}\n')
     if os.environ.get('DRY_RUN') == 'true':
         print('Dry run: wrote the comment to the job summary without posting it.')
         return True
