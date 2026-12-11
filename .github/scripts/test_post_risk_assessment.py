@@ -22,11 +22,11 @@ class DryRunTest(unittest.TestCase):
             summary = os.path.join(tmp, 'summary.md')
             env = {'DRY_RUN': 'true', 'GITHUB_STEP_SUMMARY': summary}
             with mock.patch.dict(os.environ, env), mock.patch.object(post, 'gh') as gh, mock.patch('builtins.print'):
-                self.assertTrue(post.upsert('o/r', '7', 'the body'))
+                self.assertTrue(post.publish('o/r', '7', 'a' * 40, '2 humans required', 'the body'))
             gh.assert_not_called()
             with open(summary, encoding='utf-8') as f:
                 text = f.read()
-            self.assertIn('[#7](https://github.com/o/r/pull/7)', text)
+            self.assertIn('[#7](https://github.com/o/r/pull/7): 2 humans required', text)
             self.assertIn('the body', text)
 
 

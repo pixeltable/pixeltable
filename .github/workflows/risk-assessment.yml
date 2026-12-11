@@ -2,8 +2,8 @@ name: Risk assessment
 
 # Every hour, the plan job finds the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment
 # yet. For each, Claude compares the change with the critical components register (docs/design/critical-components.md)
-# and decides whether 1 or 2 humans must be involved. The verdict goes into one PR comment that each run updates, with
-# a hidden line naming the assessed commit. The check is advisory: it blocks nothing.
+# and decides whether 1 or 2 humans must be involved. The verdict goes into a neutral "Risk assessment" check run on
+# the head commit: its title is the verdict and its summary is the report. The check is advisory: it blocks nothing.
 #
 # Security model:
 # - A schedule, not pull_request_target, which GitHub blocks by default on public repositories. A scheduled run uses
@@ -21,7 +21,7 @@ name: Risk assessment
 #   .github/risk-assessment/.claude-plugin/plugin.json starts. Pyright analyzes code statically. The file tools cannot
 #   read outside the working directory, the base checkout and $RUNNER_TEMP/pr, where an earlier step saves the PR's
 #   metadata and diff. Claude cannot post: the post step publishes its final message.
-# - PR content can at most mislead the verdict or the comment text, which a human reads.
+# - PR content can at most mislead the verdict or the report text, which a human reads.
 on:
   schedule:
     - cron: '41 * * * *'
@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: 'Dry run: do not post comments; each job summary has its comment either way'
+        description: 'Dry run: do not create check runs; each job summary has its report either way'
         type: boolean
         default: false
 
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      issues: read
+      checks: read
     outputs:
       prs: ${{ steps.plan.outputs.prs }}
     steps:
@@ -87,8 +87,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
+      pull-requests: read
       checks: write
     env:
       PR_NUMBER: ${{ matrix.pr }}

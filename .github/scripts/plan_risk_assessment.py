@@ -1,10 +1,10 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
-On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment comment yet,
-at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses the PRs it lists,
-whatever their author and state, even when their head commits were already assessed. On workflow_dispatch without one,
-chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only a failed
-assessment, one whose comment says "not available". Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and
+On a schedule, chooses the open, non-draft PRs by an author in AUTHORS whose head commit has no risk assessment check
+run yet, at most MAX_PRS of them, least recently updated first. On workflow_dispatch with a pr input, chooses the PRs it
+lists, whatever their author and state, even when their head commits were already assessed. On workflow_dispatch
+without one, chooses PRs as a schedule does, and with the retry_failed input also those whose head commit has only
+failed assessments, check runs titled FAILED_TITLE. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT, REPO and
 AUTHORS (logins separated by spaces) from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of
 PR numbers, to GITHUB_OUTPUT.
 """
@@ -12,8 +12,9 @@ PR numbers, to GITHUB_OUTPUT.
 import json
 import os
 import subprocess
+import urllib.parse
 
-from post_risk_assessment import ASSESSED_SHA, COMMENT_AUTHOR
+from post_risk_assessment import CHECK_NAME, FAILED_TITLE
 
 MAX_PRS = 10
 
@@ -22,19 +23,18 @@ def gh(*args: str) -> str:
     return subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout
 
 
-def assessed_shas(repo: str, pr: int) -> dict[str, bool]:
-    """Maps each assessed commit of the PR to whether its assessment failed."""
-    bodies = gh(
+def assessment(repo: str, sha: str) -> bool | None:
+    """None if the commit has no risk assessment check run, else whether every one of them failed."""
+    titles = gh(
         'api',
         '--paginate',
-        f'repos/{repo}/issues/{pr}/comments?per_page=100',
+        f'repos/{repo}/commits/{sha}/check-runs?check_name={urllib.parse.quote(CHECK_NAME)}&per_page=100',
         '--jq',
-        f'.[] | select(.user.login == "{COMMENT_AUTHOR}") | .body',
-    )
-    shas: dict[str, bool] = {}
-    for sha, failed in ASSESSED_SHA.findall(bodies):
-        shas[sha] = shas.get(sha, True) and bool(failed)
-    return shas
+        '.check_runs[] | select(.app.slug == "github-actions" and .status == "completed") | .output.title',
+    ).splitlines()
+    if not titles:
+        return None
+    return all(title == FAILED_TITLE for title in titles)
 
 
 def scheduled_prs(repo: str, authors: set[str], retry_failed: bool) -> list[int]:
@@ -50,11 +50,11 @@ def scheduled_prs(repo: str, authors: set[str], retry_failed: bool) -> list[int]
         number, author, head_sha = line.split('\t')
         if author not in authors:
             continue
-        assessed = assessed_shas(repo, int(number))
-        if head_sha in assessed and not (retry_failed and assessed[head_sha]):
+        failed = assessment(repo, head_sha)
+        if failed is not None and not (retry_failed and failed):
             print(f'#{number}: {head_sha[:10]} is already assessed')
             continue
-        print(f'#{number}: {head_sha[:10]} needs {"another" if head_sha in assessed else "an"} assessment')
+        print(f'#{number}: {head_sha[:10]} needs {"an" if failed is None else "another"} assessment')
         prs.append(int(number))
         if len(prs) == MAX_PRS:
             break
