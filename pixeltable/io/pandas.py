@@ -238,9 +238,12 @@ def _df_convert_value(val: Any, col_type: ts.ColumnType, col_name: str) -> Any:
     if isinstance(val, (float, np.floating)) and np.isnan(val):
         # Float NaN remains a float value; in other column types it represents a missing cell.
         return None
+    if isinstance(val, Decimal) and val.is_nan():
+        # pandas treats Decimal NaN as a missing cell, same as float NaN. is_nan() is true for sNaN too.
+        return None
     if col_type.is_int_type():
         if (isinstance(val, (float, np.floating)) and not float(val).is_integer()) or (
-            isinstance(val, Decimal) and val.is_finite() and val != val.to_integral_value()
+            isinstance(val, Decimal) and (not val.is_finite() or val != val.to_integral_value())
         ):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_TYPE,

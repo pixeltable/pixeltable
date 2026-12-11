@@ -438,6 +438,21 @@ class TestPandas:
         t = pxt.io.import_pandas(p('lossless'), df, schema_overrides={'pk': ts.IntType()}, primary_key='pk')
         assert sorted(r['pk'] for r in t.collect()) == [1, 2]
 
+    def test_import_pandas_decimal_nan_is_null(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [1], 'n': [Decimal('NaN')]})
+        t = pxt.io.import_pandas(
+            p('nan'), df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType(nullable=True)}, primary_key='pk'
+        )
+        assert t.collect()[0]['n'] is None
+
+    @pytest.mark.parametrize('value', [Decimal('Infinity'), Decimal('-Infinity')], ids=['infinity', 'neg-infinity'])
+    def test_import_pandas_infinite_decimal_to_int(self, db_root: DatabaseRoot, value: Decimal) -> None:
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [value]})
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, match='cannot be converted to int without loss'):
+            _ = pxt.io.import_pandas(p('inf'), df, schema_overrides={'pk': ts.IntType()}, primary_key='pk')
+
 
 def _assert_equals_with_nans(a: list[float], b: list[float]) -> bool:
     assert len(a) == len(b)
