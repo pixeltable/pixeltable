@@ -1,17 +1,16 @@
-"""Post the risk assessment in Claude's final message as one PR comment, and update that comment on later runs.
+"""Publish the risk assessment in Claude's final message as a check run on the PR's head commit.
 
-The final message ends with a fenced json block, as `.claude/commands/pxt-risk.md` specifies. The comment carries a
-hidden marker, so each run edits the same comment instead of adding one, and a hidden line naming the assessed commit
-and whether its assessment failed, so that plan_risk_assessment.py assesses each commit once unless a manual run
-retries failed assessments. When the assessment did not complete or its JSON is not valid, the comment says so, so
-that a verdict for an older commit never looks current. A PR whose diff is over GitHub's size limit, and an assessment
-that runs out of turns or time, are too large to assess, which needs 2 humans.
+The final message ends with a fenced json block, as `.claude/commands/pxt-risk.md` specifies. The check run is named
+CHECK_NAME, its conclusion is neutral, its title is the verdict and its summary is the report.
+plan_risk_assessment.py reads these check runs to assess each commit once, unless a manual run retries assessments
+whose title is FAILED_TITLE: those that did not complete or whose JSON is not valid. A PR whose diff is over GitHub's
+size limit, and an assessment that runs out of turns or time, are too large to assess, which needs 2 humans.
 
 Reads REPO, PR_NUMBER, HEAD_SHA, DIFF_TOO_LARGE ('true' when GitHub refused the PR's diff), RUN_URL, OUTCOME (the
 Claude step's outcome), EXECUTION_FILE (the claude-code-action execution file), ASSESS_MAX_TURNS and ASSESS_MINUTES
-(the Claude step's limits), ASSESS_STARTED (when the Claude step started, in seconds since the epoch), and DRY_RUN
-('true' to write the comment to GITHUB_STEP_SUMMARY instead of posting it) from the environment; `gh` authenticates
-with GH_TOKEN.
+(the Claude step's limits), ASSESS_STARTED (when the Claude step started, in seconds since the epoch), DRY_RUN ('true'
+to skip the check run) and GITHUB_STEP_SUMMARY (where a copy of the report goes on every run) from the environment;
+`gh` authenticates with GH_TOKEN.
 """
 
 import json
@@ -24,12 +23,11 @@ from typing import Any
 
 from post_claude_review import final_message, review_json
 
-MARKER = '<!-- pxt-risk-assessment -->'
-ASSESSED_SHA = re.compile(r'<!-- pxt-risk-assessed ([0-9a-f]{40})( failed)? -->')
-COMMENT_AUTHOR = 'github-actions[bot]'
+CHECK_NAME = 'Risk assessment'
+FAILED_TITLE = 'Not available'
 REGISTER_URL = 'https://github.com/{repo}/blob/HEAD/docs/design/critical-components.md'
 INVARIANT_ID = re.compile(r'[A-Z][A-Z_]*-\d+')
-# GitHub rejects comment bodies over 65536 characters.
+# GitHub rejects check run summaries over 65535 characters.
 MAX_BODY_CHARS = 60000
 EVIDENCE_PATH = re.compile(r'(?!\.{1,2}(/|#|$))[\w.\-]+(/(?!\.{1,2}(/|#|$))[\w.\-]+)*(#L\d+(-L\d+)?)?', re.ASCII)
 WWW = re.compile(r'www\.', re.IGNORECASE)
@@ -58,23 +56,19 @@ def validate(data: Any) -> list[str]:
         and any(isinstance(r, dict) and r.get('why') for r in reasons)
     ):
         problems.append('a verdict of 1 human has reasons')
-    for key in ('affected', 'reasons', 'linked_prs', 'register_gaps'):
+    for key in ('reasons', 'linked_prs', 'register_gaps'):
         if key in data and not isinstance(data[key], list):
             problems.append(f'{key} is not a list')
     for key in ('linked_prs', 'register_gaps'):
         if isinstance(data.get(key), list) and not all(isinstance(v, str) for v in data[key]):
             problems.append(f'{key} has an entry that is not a string')
-    for key, fields in (('affected', ('component', 'effect')), ('reasons', ('invariant', 'why', 'evidence'))):
-        entries = data.get(key) if isinstance(data.get(key), list) else []
-        if not all(isinstance(e, dict) for e in entries):
-            problems.append(f'{key} has an entry that is not an object')
-        elif any(e.get(f) is not None and not isinstance(e[f], str) for e in entries for f in fields):
-            problems.append(f'{key} has an entry with a field that is not a string')
-    for entry in data.get('affected') if isinstance(data.get('affected'), list) else []:
-        invariants = (entry.get('invariants') or []) if isinstance(entry, dict) else []
-        if not isinstance(invariants, list) or not all(isinstance(i, str) for i in invariants):
-            problems.append('affected has an entry whose invariants is not a list of strings')
-            break
+    entries = reasons if isinstance(reasons, list) else []
+    if not all(isinstance(e, dict) for e in entries):
+        problems.append('reasons has an entry that is not an object')
+    elif any(
+        e.get(f) is not None and not isinstance(e[f], str) for e in entries for f in ('invariant', 'why', 'evidence')
+    ):
+        problems.append('reasons has an entry with a field that is not a string')
     return problems
 
 
@@ -100,9 +94,7 @@ def commit_link(repo: str, sha: str) -> str:
 
 def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
     humans = data['required_humans']
-    verdict = '2 humans required' if humans == 2 else '1 human is enough'
-    lines = [MARKER, f'## Risk assessment: {verdict}', '']
-    lines += [f'Assessed {commit_link(repo, head_sha)}.', '', clean(data['summary']), '']
+    lines = [f'Assessed {commit_link(repo, head_sha)}.', '', clean(data['summary']), '']
 
     reasons = [r for r in data.get('reasons') or [] if isinstance(r, dict) and r.get('why')]
     if humans == 2:
@@ -110,16 +102,6 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
         for r in reasons:
             invariant = f'**{invariant_link(r["invariant"], repo)}**: ' if r.get('invariant') else ''
             lines.append(f'- {invariant}{clean(r["why"])}{evidence_link(r.get("evidence"), repo, head_sha)}')
-        lines.append('')
-
-    affected = [a for a in data.get('affected') or [] if isinstance(a, dict) and a.get('component')]
-    if affected:
-        lines += ['### Affected components', '']
-        for a in affected:
-            invariants = [invariant_link(i, repo) for i in a.get('invariants') or []]
-            ids = f' ({", ".join(invariants)})' if invariants else ''
-            effect = f': {clean(a["effect"])}' if a.get('effect') else ''
-            lines.append(f'- **{clean(a["component"])}**{ids}{effect}')
         lines.append('')
 
     linked = [clean(p) for p in data.get('linked_prs') or []]
@@ -142,16 +124,7 @@ def render(data: dict[str, Any], repo: str, head_sha: str, run_url: str) -> str:
 
 
 def render_too_large(repo: str, run_url: str, reason: str) -> str:
-    return '\n'.join(
-        [
-            MARKER,
-            '## Risk assessment: 2 humans required',
-            '',
-            f'{reason} A change too large to assess needs 2 humans.',
-            '',
-            footer(repo, run_url),
-        ]
-    )
+    return '\n'.join([f'{reason} A change too large to assess needs 2 humans.', '', footer(repo, run_url)])
 
 
 def result_subtype(execution_file: str) -> str | None:
@@ -184,15 +157,7 @@ def exhausted_limit(outcome: str, execution_file: str) -> str | None:
 def render_failure(repo: str, head_sha: str, run_url: str, problems: list[str]) -> str:
     detail = '; '.join(clean(p) for p in problems)
     return '\n'.join(
-        [
-            MARKER,
-            '## Risk assessment: not available',
-            '',
-            f'The assessment of {commit_link(repo, head_sha)} did not complete: {detail}. '
-            'An earlier verdict no longer applies.',
-            '',
-            footer(repo, run_url),
-        ]
+        [f'The assessment of {commit_link(repo, head_sha)} did not complete: {detail}.', '', footer(repo, run_url)]
     )
 
 
@@ -212,53 +177,35 @@ def footer(repo: str, run_url: str) -> str:
     )
 
 
-def with_assessed_sha(body: str, head_sha: str, failed: bool = False) -> str:
-    """body with a hidden line naming the assessed commit and whether it failed, which plan_risk_assessment.py reads."""
-    if not re.fullmatch(r'[0-9a-f]{40}', head_sha):
-        return body
-    status = ' failed' if failed else ''
-    return body.replace(MARKER, f'{MARKER}\n<!-- pxt-risk-assessed {head_sha}{status} -->', 1)
-
-
 def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(['gh', *args], input=stdin, text=True, capture_output=True, check=False)
 
 
-def existing_comments(repo: str, pr: str) -> list[str] | None:
-    """The ids of this check's comments on the PR; None if listing the comments failed."""
-    query = f'.[] | select(.user.login == "{COMMENT_AUTHOR}" and (.body | contains("{MARKER}"))) | .id'
-    result = gh('api', '--paginate', f'repos/{repo}/issues/{pr}/comments', '--jq', query)
-    if result.returncode != 0:
-        print(f'::warning::Listing the PR comments failed: {result.stderr.strip()}')
-        return None
-    return result.stdout.split()
-
-
-def upsert(repo: str, pr: str, body: str) -> bool:
-    """Updates every comment of this check on the PR, or posts one if there is none. A dry run writes the body to the
-    job summary instead."""
+def publish(repo: str, pr: str, head_sha: str, title: str, body: str) -> bool:
+    """Writes the report to the job summary, then creates the check run on the PR's head commit unless this is a dry
+    run."""
+    if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(summary, 'a', encoding='utf-8') as f:
+            f.write(f'\n### Risk assessment of [#{pr}](https://github.com/{repo}/pull/{pr}): {title}\n\n{body}\n')
     if os.environ.get('DRY_RUN') == 'true':
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
-            f.write(f'\n{body}\n')
-        print('Dry run: wrote the comment to the job summary instead of posting it.')
+        print('Dry run: wrote the report to the job summary without creating the check run.')
         return True
-    payload = json.dumps({'body': body})
-    comment_ids = existing_comments(repo, pr)
-    if comment_ids is None:
+    if not re.fullmatch(r'[0-9a-f]{40}', head_sha):
+        print(f'::warning::No check run: the head commit {head_sha!r} is not a full SHA.')
         return False
-    if not comment_ids:
-        results = [gh('api', '-X', 'POST', f'repos/{repo}/issues/{pr}/comments', '--input', '-', stdin=payload)]
-    else:
-        results = [
-            gh('api', '-X', 'PATCH', f'repos/{repo}/issues/comments/{comment_id}', '--input', '-', stdin=payload)
-            for comment_id in comment_ids
-        ]
-    failed = [r for r in results if r.returncode != 0]
-    for r in failed:
-        print(f'::warning::GitHub rejected the comment: {r.stderr.strip()}')
-    if not failed:
-        print(f'{"Updated" if comment_ids else "Posted"} the risk assessment comment.')
-    return not failed
+    payload = {
+        'name': CHECK_NAME,
+        'head_sha': head_sha,
+        'status': 'completed',
+        'conclusion': 'neutral',
+        'output': {'title': title, 'summary': body},
+    }
+    result = gh('api', '-X', 'POST', f'repos/{repo}/check-runs', '--input', '-', stdin=json.dumps(payload))
+    if result.returncode != 0:
+        print(f'::warning::GitHub rejected the check run: {result.stderr.strip()}')
+        return False
+    print(f'Created the check run: {json.loads(result.stdout).get("html_url")}')
+    return True
 
 
 def main() -> int:
@@ -275,7 +222,7 @@ def main() -> int:
         reason = f'The assessment of {commit} did not finish within {limit}.'
     if reason is not None:
         print('Verdict: 2 humans; the change is too large to assess.')
-        return 0 if upsert(repo, pr, with_assessed_sha(render_too_large(repo, run_url, reason), head_sha)) else 1
+        return 0 if publish(repo, pr, head_sha, '2 humans required', render_too_large(repo, run_url, reason)) else 1
 
     data = None
     if os.environ.get('OUTCOME') != 'success':
@@ -297,10 +244,11 @@ def main() -> int:
             problems = [f'the JSON block has a malformed field ({type(e).__name__}: {e})']
     if problems or data is None:
         print(f'::warning::The risk assessment is not usable: {"; ".join(problems)}')
-        body = render_failure(repo, head_sha, run_url, problems)
+        title, body = FAILED_TITLE, render_failure(repo, head_sha, run_url, problems)
     else:
         print(f'Verdict: {data["required_humans"]} human(s).')
-    return 0 if upsert(repo, pr, with_assessed_sha(body, head_sha, failed=bool(problems))) and not problems else 1
+        title = '2 humans required' if data['required_humans'] == 2 else '1 human is enough'
+    return 0 if publish(repo, pr, head_sha, title, body) and not problems else 1
 
 
 if __name__ == '__main__':

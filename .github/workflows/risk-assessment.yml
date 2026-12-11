@@ -1,9 +1,11 @@
 name: Risk assessment
 
-# Every hour, the plan job finds the open, non-draft PRs by an author in AUTHORS whose head commit has no assessment
-# yet. For each, Claude compares the change with the critical components register (docs/design/critical-components.md)
-# and decides whether 1 or 2 humans must be involved. The verdict goes into one PR comment that each run updates, with
-# a hidden line naming the assessed commit. The check is advisory: it blocks nothing.
+# Every hour, the plan job finds the open, non-draft team PRs whose head commit has no assessment yet: PRs whose author
+# is an owner, member or collaborator, or whose branch is in this repository. PRs from external authors are assessed
+# only by a manual run with their numbers. For each, Claude compares the change with the critical components register
+# (docs/design/critical-components.md) and decides whether 1 or 2 humans must be involved. The verdict goes into a
+# neutral "Risk assessment" check run on the head commit: its title is the verdict and its summary is the report. The
+# check is advisory: it blocks nothing.
 #
 # Security model:
 # - A schedule, not pull_request_target, which GitHub blocks by default on public repositories. A scheduled run uses
@@ -21,7 +23,7 @@ name: Risk assessment
 #   .github/risk-assessment/.claude-plugin/plugin.json starts. Pyright analyzes code statically. The file tools cannot
 #   read outside the working directory, the base checkout and $RUNNER_TEMP/pr, where an earlier step saves the PR's
 #   metadata and diff. Claude cannot post: the post step publishes its final message.
-# - PR content can at most mislead the verdict or the comment text, which a human reads.
+# - PR content can at most mislead the verdict or the report text, which a human reads.
 on:
   schedule:
     - cron: '41 * * * *'
@@ -35,7 +37,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Write each comment to the job summary instead of posting it
+        description: 'Dry run: do not create check runs; each job summary has its report either way'
         type: boolean
         default: false
 
@@ -52,7 +54,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      issues: read
+      checks: read
     outputs:
       prs: ${{ steps.plan.outputs.prs }}
     steps:
@@ -65,10 +67,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # TODO: the hourly check runs only on PRs by sergey-mkhitaryan while we test it; a manual run with a PR number
-          # assesses any PR. Before opening the hourly check up to authors without write access, decide how to handle
-          # untrusted PR content, and set the action's allowed_non_write_users to match.
-          AUTHORS: sergey-mkhitaryan
         run: python3 .github/scripts/plan_risk_assessment.py
 
   assess:
@@ -80,15 +78,15 @@ jobs:
     if: needs.plan.outputs.prs != '' && needs.plan.outputs.prs != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 5
       matrix:
         pr: ${{ fromJSON(needs.plan.outputs.prs) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
+      pull-requests: read
+      checks: write
     env:
       PR_NUMBER: ${{ matrix.pr }}
       REGISTER: docs/design/critical-components.md
@@ -188,7 +186,7 @@ jobs:
         timeout-minutes: ${{ fromJSON(env.ASSESS_MINUTES) }}
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          anthropic_api_key: ${{ secrets.RISK_ASSESSMENT_ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_bots: github-merge-queue
           settings: >-
