@@ -16,7 +16,7 @@ Each component lists the paths it owns and its invariants. Each invariant gives:
 - **Enforced in**: the modules and mechanisms that uphold it.
 
 Each invariant heading starts with an anchor named after its ID in lowercase, such as `<a id="catalog-0"></a>`. Risk
-assessment comments link to invariants by these anchors, so keep an ID's anchor when you reword its title.
+assessment reports link to invariants by these anchors, so keep an ID's anchor when you reword its title.
 
 Paths are only starting points. A change outside every listed path can still affect a component through its
 callers, its configuration, its dependencies or the data it writes.
@@ -140,7 +140,7 @@ metadata references by name.
 ## INCREMENTAL: views and computed columns stay consistent with their bases
 
 **Paths:** `pixeltable/catalog/table_version.py`, `pixeltable/catalog/view.py`, `pixeltable/plan.py`,
-`pixeltable/exec/**`, `pixeltable/store.py`
+`pixeltable/exec/**`, `pixeltable/store.py`, `pixeltable/exprs/**` and `pixeltable/functions/**` (for INCR-2)
 
 ### <a id="incr-0"></a>INCR-0: Every data change propagates to all derived data
 
@@ -173,10 +173,10 @@ results side by side.
 - **Why:** queries over such a column mix two definitions of the same value, nothing reports it, and only a
   recompute repairs it.
 - **Breaks when:** a built-in function, an expression's evaluation or a default changes its result for inputs that
-  stored columns may already hold, and the PR does not state whether existing columns need `recompute_columns()`, a
-  migration, or are left mixed on purpose; a return type depends on the machine it is computed on, for example a
-  `conditional_return_type` that varies with the device.
-- **Enforced in:** nothing automated; the PR description and release notes.
+  stored columns may already hold; a result or return type depends on the machine it is computed on, for example on
+  the device that `resolve_torch_device()` picks.
+- **Enforced in:** nothing automated. A reviewer decides whether existing columns need `recompute_columns()`, a
+  migration, or are left mixed on purpose, and the release notes say so.
 
 **Higher-risk changes:** changes to propagation, update or revert logic; a new write path; changes to view
 membership or iterator views; changes to what an expression or built-in function returns for the same inputs.
@@ -299,7 +299,8 @@ type of an existing built-in (stored columns already use it).
 
 **Paths:** `pixeltable/store.py`, `pixeltable/utils/object_stores.py`, `pixeltable/utils/*_store.py`,
 `pixeltable/utils/filecache.py`, `pixeltable/exec/object_store_save_node.py`,
-`pixeltable/exec/cell_materialization_node.py`
+`pixeltable/exec/cell_materialization_node.py`, and for STORAGE-2 the functions and iterators that write temp files,
+such as `pixeltable/functions/video/**`, `pixeltable/functions/audio.py` and `pixeltable/functions/document.py`
 
 ### <a id="storage-0"></a>STORAGE-0: Stored values keep their meaning
 
@@ -387,8 +388,7 @@ Data that enters or leaves Pixeltable through these paths becomes, or comes from
 - **Why:** the types that an `import_*()` function infers from a source (Parquet, pandas, CSV, Hugging Face datasets
   and others) become a stored table schema. A different inference for the same source changes the schema of every
   table imported later, and code written against the old types breaks.
-- **Breaks when:** a source type maps to a different column type or nullability than before, unless the PR states
-  the change and why.
+- **Breaks when:** a source type maps to a different column type or nullability than before.
 - **Enforced in:** the schema inference in `pixeltable/io/`.
 
 ### <a id="io-1"></a>IO-1: Exports keep their format and round-trip through the matching import
