@@ -197,6 +197,7 @@ def export_iceberg(
         if existing_tbl is not None:
             catalog.drop_table(table_name)
         catalog.rename_table(temp_name, table_name)
+        temp_created = False  # renamed into place; the temporary identifier is gone
         preserve_temp = False
 
     except excs.Error:
@@ -222,3 +223,9 @@ def export_iceberg(
                 catalog.drop_table(temp_name)
             except NoSuchTableError:
                 pass
+            except Exception as e:
+                # Report the cleanup failure without replacing the export error.
+                Env.get().console_logger.warning(
+                    f'export_iceberg(): failed to drop temporary Iceberg table {temp_name!r}; drop it manually: {e}',
+                    exc_info=True,
+                )
