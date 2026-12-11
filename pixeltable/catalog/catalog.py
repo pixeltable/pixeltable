@@ -414,6 +414,10 @@ class Catalog(CatalogBase):
     def freeze(cls) -> Iterator[None]:
         """Prevent catalog write transactions in this thread.
 
+        Operations that can write are refused even when they would find nothing to write, such as
+        create_table(if_exists='ignore') for an existing table, so that loading an app module doesn't depend on what
+        the catalog contains.
+
         Unaffected: reads, writes from other threads, finishing a crashed schema change, and writes through
         Runtime.begin_xact(), such as database setup and create_user().
         """
@@ -1795,6 +1799,10 @@ class Catalog(CatalogBase):
         # If a table id is passed in advance, we guarantee that the returned table will be created with that id.
         # Therefore IfExistsParam.IGNORE is incompatible with explicit_tbl_id.
         assert explicit_tbl_id is None or if_exists != IfExistsParam.IGNORE
+        if _frozen.get():
+            # refused even if the table exists (see freeze()); raised here because the if_exists='ignore' shortcut
+            # below returns an existing table without a write transaction, so _begin_xact() wouldn't raise it
+            raise ProhibitedWriteError()
 
         if additional_idxs is None:
             additional_idxs = []
@@ -1834,7 +1842,7 @@ class Catalog(CatalogBase):
 
         tbl_id: UUID | None = None
         is_created = False
-        if if_exists == IfExistsParam.IGNORE and not _frozen.get():
+        if if_exists == IfExistsParam.IGNORE:
             # shortcut for an existing table that avoids locking its directory in create_fn()
             tbl_id = self._find_existing(path, InsertableTable, False)
 
@@ -1903,6 +1911,10 @@ class Catalog(CatalogBase):
         explicit_tbl_id: UUID | None = None,
     ) -> tuple[LocalTable, bool]:
         assert explicit_tbl_id is None or if_exists == IfExistsParam.ERROR
+        if _frozen.get():
+            # refused even if the view exists (see freeze()); raised here because the if_exists='ignore' shortcut
+            # below returns an existing view without a write transaction, so _begin_xact() wouldn't raise it
+            raise ProhibitedWriteError()
 
         if additional_idxs is None:
             additional_idxs = []
@@ -1955,7 +1967,7 @@ class Catalog(CatalogBase):
 
         view_id: UUID | None = None
         is_created = False
-        if if_exists == IfExistsParam.IGNORE and not _frozen.get():
+        if if_exists == IfExistsParam.IGNORE:
             # shortcut for an existing view that avoids locking its directory and base in create_fn()
             view_id = self._find_existing(path, View, is_snapshot, base)
 
