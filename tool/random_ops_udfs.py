@@ -1,4 +1,4 @@
-"""UDFs for random_ops.py. random_ops.py runs as __main__, so a UDF defined there has no importable module path."""
+"""UDFs for random_ops.py"""
 
 import zlib
 
