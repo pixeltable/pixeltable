@@ -74,6 +74,9 @@ jobs:
   assess:
     name: 'risk #${{ matrix.pr }}'
     needs: plan
+    concurrency:
+      group: risk-assessment-pr-${{ matrix.pr }}${{ inputs.dry_run && '-dry' || '' }}
+      cancel-in-progress: false
     if: needs.plan.outputs.prs != '' && needs.plan.outputs.prs != '[]'
     strategy:
       fail-fast: false
