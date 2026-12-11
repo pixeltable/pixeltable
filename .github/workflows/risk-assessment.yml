@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: 'Dry run: write each comment to the job summary instead of posting it'
+        description: 'Dry run: do not post comments; each job summary has its comment either way'
         type: boolean
         default: false
 
