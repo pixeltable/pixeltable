@@ -4,6 +4,7 @@ import contextlib
 import math
 import os
 import platform
+import socket
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -2423,6 +2424,31 @@ class TestVideo:
         self._validate_videos([row[col] for col in ('longest', 'shortest', 'trimmed', 'padded', 'no_dropout')])
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
+    def test_mix_audio_pad_with_slow_video_encoder(self, uses_db: None, tmp_path: Path) -> None:
+        # ffmpeg 7.1.1 deadlocked on every run of this input while mix_audio() read the original audio through the
+        # video's demuxer: the slow encoder keeps the video behind the padded audio, and the 5 seconds of original audio
+        # after the short track ends fill the paused filtergraph's input queues
+        video_duration = 6.0
+        video = generate_test_video(tmp_path, duration=video_duration, size='320x180')
+        short_audio = str(tmp_path / 'short.m4a')
+        av_utils.run_ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=220:duration=1', '-c:a', 'aac', short_audio])
+
+        t = pxt.create_table('mix_audio_slow_encoder', {'video': pxt.Video | None, 'audio': pxt.Audio | None})
+        validate_update_status(t.insert([{'video': video, 'audio': short_audio}]), expected_rows=1)
+        padded = t.video.mix_audio(
+            t.audio,
+            mix_duration='shortest',
+            align_to_video='pad',
+            video_encoder='libx264',
+            video_encoder_args={'preset': 'veryslow'},
+        )
+        t.add_computed_column(padded=padded)
+
+        padded_path = t.select(t.padded).collect()[0]['padded']
+        assert av_utils.get_audio_duration(padded_path) == pytest.approx(video_duration, abs=0.2)
+        self._validate_videos([padded_path])
+
+    @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_overlay_image(self, uses_db: None, tmp_path: Path) -> None:
         video_filepaths = get_video_files()
         image_filepaths = get_image_files()[:1]
@@ -2682,6 +2708,21 @@ class TestVideo:
         assert output_path.stat().st_size == 0
         assert os.read(read_fd, 2) == b'y\n'
         os.close(read_fd)
+
+    def test_run_ffmpeg_stall(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # ffmpeg waits without using CPU time for input from a peer that never sends any
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            port = server.getsockname()[1]
+            args = ['-f', 's16le', '-i', f'tcp://127.0.0.1:{port}', '-f', 'null', '-']
+            with pytest.raises(subprocess.TimeoutExpired):
+                av_utils.run_ffmpeg(args, timeout=2)
+
+            monkeypatch.setattr(av_utils, '_STALL_POLL_SECONDS', 0.5)
+            monkeypatch.setattr(av_utils, '_STALL_POLLS', 3)
+            with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='ffmpeg made no progress for 2 seconds') as exc_info:
+                av_utils.run_ffmpeg(args)
+            assert 'Its last progress report: none' in str(exc_info.value)
+            assert f'tcp://127.0.0.1:{port}' in str(exc_info.value)
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_ffmpeg_filter(self, uses_db: None) -> None:

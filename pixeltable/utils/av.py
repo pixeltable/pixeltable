@@ -3,14 +3,19 @@
 #     needs to be converted to one
 
 import logging
+import os
 import re
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, NoReturn
 
 import av
+import psutil
 
 import pixeltable as pxt
+from pixeltable import exceptions as excs
 from pixeltable.env import Env
 
 _logger = logging.getLogger(__name__)
@@ -219,10 +224,93 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
     inherited stdin that is a terminal or an open pipe, it can consume another reader's input or block forever.
     -nostdin turns both off (ffmpeg then refuses to overwrite and writes nothing), and DEVNULL keeps the caller's stdin
     out of the child.
+
+    ffmpeg 7.1 and 8.0 have scheduler deadlocks, so an ffmpeg process that stops using CPU time for a minute is killed,
+    and InternalError reports its state and its last -progress report. timeout bounds the total running time;
+    exceeding it raises subprocess.TimeoutExpired.
     """
-    cmd = ['ffmpeg', '-nostdin', *args]
+    fd, progress_file = tempfile.mkstemp(prefix='ffmpeg-progress-', suffix='.txt')
+    os.close(fd)
+    progress_path = Path(progress_file)
+    cmd = ['ffmpeg', '-nostdin', '-progress', progress_file, *args]
     _logger.debug(f'running ffmpeg commandline: {" ".join(cmd)}')
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=timeout)
+    try:
+        with subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as proc:
+            try:
+                stdout, stderr = _communicate(proc, cmd, timeout, progress_path)
+            except BaseException:
+                # Popen.__exit__() waits for the process
+                proc.kill()
+                raise
+    finally:
+        progress_path.unlink(missing_ok=True)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stdout, stderr)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+# ffmpeg working on local files keeps using CPU time; one that uses less than _STALL_CPU_SECONDS in each of
+# _STALL_POLLS consecutive polls is stuck. Counting polls rather than wall time keeps a suspended machine from looking
+# like a stall.
+_STALL_POLL_SECONDS = 5.0
+_STALL_POLLS = 12
+_STALL_CPU_SECONDS = 0.05
+
+
+def _communicate(
+    proc: subprocess.Popen[str], cmd: list[str], timeout: float | None, progress_path: Path
+) -> tuple[str, str]:
+    """Return proc's stdout and stderr like Popen.communicate(); kill proc once it exceeds timeout or stalls."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    cpu_seconds = 0.0
+    stalled_polls = 0
+    while True:
+        poll_seconds = _STALL_POLL_SECONDS
+        if deadline is not None:
+            poll_seconds = max(0.0, min(poll_seconds, deadline - time.monotonic()))
+        try:
+            return proc.communicate(timeout=poll_seconds)
+        except subprocess.TimeoutExpired:
+            if deadline is not None and time.monotonic() >= deadline:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout, stdout, stderr) from None
+        try:
+            ps_proc = psutil.Process(proc.pid)
+            with ps_proc.oneshot():
+                last_cpu_seconds, cpu_seconds = cpu_seconds, sum(ps_proc.cpu_times()[:2])
+                num_threads = ps_proc.num_threads()
+        except psutil.Error:
+            # the process exited after the last poll
+            continue
+        stalled_polls = stalled_polls + 1 if cpu_seconds - last_cpu_seconds < _STALL_CPU_SECONDS else 0
+        if stalled_polls == _STALL_POLLS:
+            proc.kill()
+            _, stderr = proc.communicate()
+            msg = (
+                f'ffmpeg made no progress for {_STALL_POLLS * _STALL_POLL_SECONDS:.0f} seconds and was killed; it had '
+                f'{num_threads} threads and had used {cpu_seconds:.1f}s of CPU time. Its last progress report: '
+                f'{_last_progress_report(progress_path)}\nCommand line: {" ".join(cmd)}'
+            )
+            if stderr.strip() != '':
+                msg += f'\n{stderr.strip()}'
+            raise excs.InternalError(pxt.ErrorCode.INTERNAL_ERROR, msg)
+
+
+def _last_progress_report(progress_path: Path) -> str:
+    """Return the last report that ffmpeg -progress wrote to progress_path, on one line."""
+    try:
+        lines = progress_path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as e:
+        return repr(e)
+    # each report ends with a progress=continue line, or with progress=end once ffmpeg has written the outputs
+    ends = [i for i, line in enumerate(lines) if line.startswith('progress=')]
+    if len(ends) == 0:
+        return 'none'
+    start = ends[-2] + 1 if len(ends) > 1 else 0
+    return ' '.join(lines[start : ends[-1] + 1])
 
 
 def handle_ffmpeg_error(e: subprocess.CalledProcessError) -> NoReturn:
