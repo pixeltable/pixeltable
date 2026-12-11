@@ -186,7 +186,7 @@ jobs:
         timeout-minutes: ${{ fromJSON(env.ASSESS_MINUTES) }}
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          anthropic_api_key: ${{ secrets.RISK_ASSESSMENT_ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_bots: github-merge-queue
           settings: >-
