@@ -1,4 +1,3 @@
-import logging
 import pathlib
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +12,7 @@ from pixeltable.utils.fault_injection import FaultLocation
 from ..fault_injection import ExceptionFault
 from ..utils import (
     DatabaseRoot,
+    capture_console_output,
     create_all_datatypes_tbl,
     iceberg_catalog,
     pxt_raises,
@@ -258,25 +258,13 @@ class TestIceberg:
             drop_calls.append(identifier)
             raise OSError('synthetic cleanup failure')
 
-        visible: list[str] = []
-
-        # caplog cannot see this warning: the pixeltable logger does not propagate and the console
-        # handler keeps only user_visible records, so collect it here with the same check.
-        class _VisibleWarnings(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                if getattr(record, 'user_visible', False):
-                    visible.append(record.getMessage())
-
-        handler = _VisibleWarnings()
-        pixeltable_logger = logging.getLogger('pixeltable')
-        pixeltable_logger.addHandler(handler)
-        try:
-            with monkeypatch.context() as patch:
-                patch.setattr(catalog, 'drop_table', fail_drop)
-                with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='synthetic write failure') as failure:
-                    pxt.io.export_iceberg(t, catalog, 'pxt.faults', if_exists='replace')
-        finally:
-            pixeltable_logger.removeHandler(handler)
+        with monkeypatch.context() as patch:
+            patch.setattr(catalog, 'drop_table', fail_drop)
+            with (
+                capture_console_output() as console,
+                pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='synthetic write failure') as failure,
+            ):
+                pxt.io.export_iceberg(t, catalog, 'pxt.faults', if_exists='replace')
         assert isinstance(failure.value.__cause__, RuntimeError)
         assert failure.value.__cause__.args == write_error.args
         fault.assert_count(1)
@@ -285,9 +273,9 @@ class TestIceberg:
         assert len(drop_calls) == 1
         assert len(leftover) == 1
         assert drop_calls[0] == f'pxt.{leftover[0]}'
-        assert any(
-            leftover[0] in message and 'failed to drop temporary Iceberg table' in message for message in visible
-        )
+        warning = console.getvalue()
+        assert leftover[0] in warning
+        assert 'failed to drop temporary Iceberg table' in warning
 
         # Append path: a mid-append failure must roll back, leaving the existing table unchanged.
         fault = ExceptionFault(RuntimeError('synthetic failure'))
