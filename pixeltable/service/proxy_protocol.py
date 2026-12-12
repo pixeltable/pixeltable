@@ -49,7 +49,7 @@ from pixeltable.utils.object_stores import FileDestination, ObjectOps, ObjectSto
 if TYPE_CHECKING:
     from pixeltable._query import Query
 
-PROTOCOL_VERSION = 12
+PROTOCOL_VERSION = 13
 
 
 def protocol_mismatch_message(client_version: int, server_version: int, catalog_uri: Path) -> str:
@@ -848,9 +848,15 @@ def serialize_args(args: dict[str, Any], sink: PartSink) -> dict[str, Any]:
     return wire_args
 
 
-def deserialize_request(request: ProxyRequest) -> dict[str, Any]:
-    """Decode request.args, recording each uploaded file's temp-path-to-original-name mapping on the request."""
-    return _deserialize(request.args, request._binary_parts, request._uploaded_names, request._remote_parts or None)
+def deserialize_request(request: ProxyRequest, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Decode args, which default to request.args. Record the original name of each uploaded file in
+    request._uploaded_names."""
+    return _deserialize(
+        request.args if args is None else args,
+        request._binary_parts,
+        request._uploaded_names,
+        request._remote_parts or None,
+    )
 
 
 def encode_local_path(value: Any) -> Any:
