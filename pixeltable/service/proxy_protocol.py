@@ -49,7 +49,7 @@ from pixeltable.utils.object_stores import FileDestination, ObjectOps, ObjectSto
 if TYPE_CHECKING:
     from pixeltable._query import Query
 
-PROTOCOL_VERSION = 12
+PROTOCOL_VERSION = 13
 
 
 def protocol_mismatch_message(client_version: int, server_version: int, catalog_uri: Path) -> str:
@@ -408,8 +408,9 @@ class ProxyRequest(BaseModel):
     # TablePathKey.as_dict() for Table methods, used to obtain a Table instance
     path_key: dict | None = None
 
-    # TablePathKey.as_dict() of the expected concrete versions, for staleness validation
-    snapshot_path_key: dict | None = None
+    # table id -> schema version of each table in the path, as the client saw them when it prepared args; a
+    # mutation runs only if they are current
+    tbl_schema_versions: dict[str, int] | None = None
 
     args: dict[str, Any]  # method kwargs
     request_id: str | None = None  # set for mutating methods (idempotency); unused for now
@@ -437,7 +438,7 @@ class ProxyResponse(TypedDict, total=False):
     # only set after a mutation or when is_stale_md == True
     current_md: list[TableVersionMd] | list[dict[str, Any]]
 
-    is_stale_md: bool  # True if the request's snapshot_path_key was behind the current schema version
+    is_stale_md: bool  # True if the request's tbl_schema_versions were behind the current schema versions
 
 
 def _ref_fields(ref: int | str | ArchiveMember) -> dict[str, Any]:

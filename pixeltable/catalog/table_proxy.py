@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import builtins
+import functools
 import threading
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence, TypeVar
 from uuid import UUID
 
 import pydantic
@@ -36,6 +37,42 @@ if TYPE_CHECKING:
     from ..globals import TableDataSource
     from .table_metadata import TableMetadata, VersionMetadata
     from .update_status import UpdateStatus
+
+
+class StaleMdError(Exception):
+    """Raised by ProxyClient.dispatch_table_method() when the server refused a mutation whose args were prepared against
+    a schema that is no longer current. The caller's md has been refreshed; see retries_on_stale_md()."""
+
+
+_retry_scope = threading.local()
+
+F = TypeVar('F', bound=Callable[..., Any])
+
+
+def retries_on_stale_md(method: F) -> F:
+    """Run a mutation method again after StaleMdError, so that it prepares its args against the refreshed md.
+
+    Iterator arguments are materialized first, so that a repeated run sees the same values. Only the outermost
+    decorated call retries; nested ones let StaleMdError through to it.
+    """
+
+    @functools.wraps(method)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if getattr(_retry_scope, 'active', False):
+            return method(*args, **kwargs)
+        args = tuple(list(a) if isinstance(a, Iterator) else a for a in args)
+        kwargs = {k: list(v) if isinstance(v, Iterator) else v for k, v in kwargs.items()}
+        _retry_scope.active = True
+        try:
+            while True:
+                try:
+                    return method(*args, **kwargs)
+                except StaleMdError:
+                    continue
+        finally:
+            _retry_scope.active = False
+
+    return wrapper  # type: ignore[return-value]
 
 
 class TableProxy(Table):
@@ -87,11 +124,6 @@ class TableProxy(Table):
     def _refresh_md_path(self, md: list[TableVersionMd]) -> None:
         self._local.tbl_md_path = TableMdPath.from_md(md, self._is_anon_snapshot, catalog_uri=self._catalog_uri)
 
-    def _snapshot_key(self) -> TablePathKey:
-        # Bound to the proxy (stable), so it re-reads _tbl_md_path on every call. refresh() swaps in a new
-        # tbl_md_path during a mutation CAS retry; a key bound to the pre-refresh path would never converge.
-        return self._tbl_md_path.snapshot_key()
-
     @staticmethod
     def _dispatch_args(local_vars: dict[str, Any]) -> dict[str, Any]:
         """Build a server-dispatch args dict from a method's locals().
@@ -104,13 +136,17 @@ class TableProxy(Table):
 
     def _dispatch(self, method: str, args: dict[str, Any]) -> Any:
         tbl_key = TableVersionKey(self._id, self._effective_version)
-        return self._client.dispatch_table_method(
-            method,
-            args,
-            path_key=TablePathKey((tbl_key,)),
-            get_snapshot_key=self._snapshot_key,
-            refresh=self._refresh_md_path,
-        )
+        try:
+            return self._client.dispatch_table_method(
+                method,
+                args,
+                path_key=TablePathKey((tbl_key,)),
+                tbl_schema_versions=self._tbl_md_path.schema_versions(),
+                refresh=self._refresh_md_path,
+            )
+        except StaleMdError:
+            assert getattr(_retry_scope, 'active', False), f'{method} must be called through @retries_on_stale_md'
+            raise
 
     def _name(self) -> str:
         return self._tbl_md_path.tbl_name()
@@ -195,6 +231,7 @@ class TableProxy(Table):
             'the result from them instead.',
         )
 
+    @retries_on_stale_md
     def add_columns(
         self,
         schema: Mapping[str, TypeForm | ColumnSpec],
@@ -206,6 +243,7 @@ class TableProxy(Table):
         bound_args['schema'] = normalize_schema(schema)
         return self._dispatch('add_columns', bound_args)
 
+    @retries_on_stale_md
     def add_column(
         self,
         *,
@@ -219,6 +257,7 @@ class TableProxy(Table):
         bound_args['columns'] = normalize_schema(bound_args.pop('kwargs'))
         return self._dispatch('add_column', bound_args)
 
+    @retries_on_stale_md
     def add_computed_column(
         self,
         *,
@@ -239,6 +278,7 @@ class TableProxy(Table):
         bound_args['columns'] = bound_args.pop('kwargs')
         return self._dispatch('add_computed_column', bound_args)
 
+    @retries_on_stale_md
     def alter_computed_column(self, *, recompute: bool = True, **kwargs: exprs.Expr) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_single_column_kwarg('alter_computed_column', '`col_name=expression`', kwargs)
@@ -246,16 +286,19 @@ class TableProxy(Table):
         bound_args['columns'] = bound_args.pop('kwargs')
         return self._dispatch('alter_computed_column', bound_args)
 
+    @retries_on_stale_md
     def drop_column(self, column: str | ColumnRef, if_not_exists: Literal['error', 'ignore'] = 'error') -> None:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('drop columns from')
         self._dispatch('drop_column', bound_args)
 
+    @retries_on_stale_md
     def rename_column(self, old_name: str, new_name: str) -> None:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('rename columns of')
         self._dispatch('rename_column', bound_args)
 
+    @retries_on_stale_md
     def alter_column(self, column: str | ColumnRef, *, type_: TypeForm) -> None:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('alter columns of')
@@ -264,6 +307,7 @@ class TableProxy(Table):
         bound_args['type_'] = ts.ColumnType.normalize_type(type_, allow_builtin_types=False)
         self._dispatch('alter_column', bound_args)
 
+    @retries_on_stale_md
     def add_btree_index(
         self, column: str | ColumnRef, *, idx_name: str | None = None, if_exists: Literal['error', 'ignore'] = 'error'
     ) -> None:
@@ -271,6 +315,7 @@ class TableProxy(Table):
         self._check_mutable('add an index to')
         self._dispatch('add_btree_index', bound_args)
 
+    @retries_on_stale_md
     def add_embedding_index(
         self,
         column: str | ColumnRef,
@@ -291,6 +336,7 @@ class TableProxy(Table):
         self._validate_embedding_args(embedding, string_embed, image_embed)
         self._dispatch('add_embedding_index', bound_args)
 
+    @retries_on_stale_md
     def drop_embedding_index(
         self,
         *,
@@ -302,6 +348,7 @@ class TableProxy(Table):
         self._check_mutable('drop an index from')
         self._dispatch('drop_embedding_index', bound_args)
 
+    @retries_on_stale_md
     def drop_index(
         self,
         *,
@@ -414,6 +461,7 @@ class TableProxy(Table):
         # client's memory
         return list(converter.rows())
 
+    @retries_on_stale_md
     def update(
         self, value_spec: dict[str, Any], where: 'exprs.Expr' | None = None, *, return_rows: bool = False
     ) -> UpdateStatus:
@@ -423,6 +471,7 @@ class TableProxy(Table):
         self._validate_where(where)
         return self._dispatch('update', bound_args)
 
+    @retries_on_stale_md
     def batch_update(
         self,
         rows: Iterable[dict[str, Any]],
@@ -435,6 +484,7 @@ class TableProxy(Table):
         bound_args['rows'] = list(rows)
         return self._dispatch('batch_update', bound_args)
 
+    @retries_on_stale_md
     def recompute_columns(
         self, *columns: str | ColumnRef, where: 'exprs.Expr' | None = None, errors_only: bool = False
     ) -> UpdateStatus:
@@ -449,6 +499,7 @@ class TableProxy(Table):
         bound_args['columns'] = list(columns)
         return self._dispatch('_check_recompute', bound_args)
 
+    @retries_on_stale_md
     def revert(self) -> None:
         self._check_mutable('revert')
         self._dispatch('revert', {})
