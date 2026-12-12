@@ -14,12 +14,14 @@ name: tests
 #
 # On PR updates, additionally:
 #   - A minimal installation with Python 3.11 on macos-26 and windows-2025 runners.
-#   - 10 minutes of random ops and the file cache stress test, with a minimal installation on ubuntu-26.04.
+#   - 10 minutes of random ops and the file cache stress test, with a minimal installation on ubuntu-26.04, and
+#     another 10 minutes of random ops on operational tables only.
 #
 # In merge queue, instead of the macos-26 and windows-2025 minimal installations and the 10-minute random ops:
 #   - Python 3.11 on ubuntu-26.04 (standard+, which also runs the expensive tests), macos-26, and windows-2025
 #     runners.
-#   - 30 minutes of random ops and the file cache stress test, and the OpenTelemetry instrumentation tests.
+#   - 30 minutes of random ops and the file cache stress test, 30 minutes of random ops on operational tables only,
+#     and the OpenTelemetry instrumentation tests.
 #   - Python 3.15 on ubuntu-26.04, macos-26, and windows-2025 runners.
 #   - Python 3.12, 3.13, and 3.14 on ubuntu-26.04.
 #   - Minimal Pixeltable with an S3 media destination (only when AWS credentials are available).
@@ -308,9 +310,9 @@ jobs:
           fi
       - name: Run stress tests
         if: ${{ matrix.test-category == 'random-ops' }}
-        run: ./scripts/stress-tests.sh 12 ${{ matrix.random-ops-seconds }}
+        run: ./scripts/stress-tests.sh ${{ matrix.stress-tests-flags }} 12 ${{ matrix.random-ops-seconds }}
       - name: Run file cache stress test
-        if: ${{ matrix.test-category == 'random-ops' }}
+        if: ${{ matrix.test-category == 'random-ops' && matrix.stress-tests-flags == '' }}
         run: python -u tool/filecache_multiprocess_stress.py --procs 4 --threads 4 --images 50 --rows 10 --rounds 40 --cache-gb 0.0003 --lease-s 2.0 --img-px 64
       - name: Type check
         if: ${{ matrix.test-category == 'lint' }}

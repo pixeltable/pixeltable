@@ -2,16 +2,32 @@
 
 # Runs a standardized configuration of Pixeltable stress tests for a specified duration.
 
-if [ -z "$2" ]; then
-    echo "Usage: stress-tests.sh [--read-only] <num-workers> <duration-in-seconds>"
-    echo "--read-only: if specified, only Worker 0 will perform write operations."
-    exit 1
-fi
+USAGE="Usage: stress-tests.sh [--read-only] [--operational-only] <num-workers> <duration-in-seconds>"
 
 SCRIPT_DIR=$(dirname "$0")
-if [ "$1" == "--read-only" ]; then
-    export PXT_STRESS_TESTS_READ_ONLY=1
+EXTRA_ARGS=()
+while [[ "$1" == --* ]]; do
+    case "$1" in
+        --read-only)
+            export PXT_STRESS_TESTS_READ_ONLY=1
+            ;;
+        --operational-only)
+            EXTRA_ARGS+=(-Dnum_versioned_base_tables=0)
+            ;;
+        *)
+            echo "Unknown option: $1"
+            echo "$USAGE"
+            exit 1
+            ;;
+    esac
     shift
+done
+
+if [ -z "$2" ]; then
+    echo "$USAGE"
+    echo "--read-only: if specified, only Worker 0 will perform write operations."
+    echo "--operational-only: if specified, only operational tables are used (no data-versioned tables)."
+    exit 1
 fi
 WORKERS="$1"
 DURATION="$2"
@@ -34,8 +50,8 @@ echo "Running random-ops ($WORKERS workers for $DURATION seconds) ..."
 if [ -n "$PXT_STRESS_TESTS_READ_ONLY" ]; then
     echo "Read-only mode enabled: only Worker 0 will perform write operations."
     # In read-only mode, all operations are enabled.
-    python -u -m tool.random_ops "$WORKERS" "$DURATION" --read-only-workers $(( WORKERS - 1 ))
+    python -u -m tool.random_ops "$WORKERS" "$DURATION" --read-only-workers $(( WORKERS - 1 )) "${EXTRA_ARGS[@]}"
 else
     # In read/write mode, we disable certain operations and data types that have known concurrency bugs.
-    python -u -m tool.random_ops "$WORKERS" "$DURATION" -Drandom_img_freq=0 -Drandom_json_freq=0 -Drandom_array_freq=0
+    python -u -m tool.random_ops "$WORKERS" "$DURATION" -Drandom_img_freq=0 -Drandom_json_freq=0 -Drandom_array_freq=0 "${EXTRA_ARGS[@]}"
 fi
