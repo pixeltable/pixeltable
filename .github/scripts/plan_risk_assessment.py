@@ -1,14 +1,15 @@
 """Choose the PRs that the risk assessment workflow assesses.
 
 On a schedule, chooses the open, non-draft team PRs whose head commit has no risk assessment check run yet, at most
-MAX_PRS of them, least recently updated first. A team PR is one whose author is an owner, member or collaborator of the
-repository, or whose branch is in the repository itself, which only accounts with write access can push to; this
-includes PRs that GitHub Apps such as Claude open. Other PRs are never chosen on a schedule. On workflow_dispatch with a
-pr input, chooses the PRs it lists, whatever their author and state, even when their head commits were already assessed.
-On workflow_dispatch without one, chooses PRs as a schedule does, and with the retry_failed input also those whose head
-commit has only failed assessments, check runs titled FAILED_TITLE. Reads GITHUB_EVENT_NAME, GITHUB_EVENT_PATH,
-GITHUB_OUTPUT and REPO from the environment; `gh` authenticates with GH_TOKEN. Writes prs, a JSON list of PR numbers, to
-GITHUB_OUTPUT.
+MAX_PRS of them, least recently updated first. A team PR is one whose author has write access to the repository, or
+whose branch is in the repository itself, which only accounts with write access can push to; this includes PRs that
+GitHub Apps such as Claude open. Write access is looked up rather than read from author_association, because
+GITHUB_TOKEN sees a member whose organization membership is private as a CONTRIBUTOR. Other PRs are never chosen on a
+schedule. On workflow_dispatch with a pr input, chooses the PRs it lists, whatever their author and state, even when
+their head commits were already assessed. On workflow_dispatch without one, chooses PRs as a schedule does, and with the
+retry_failed input also those whose head commit has only failed assessments, check runs titled FAILED_TITLE. Reads
+GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT and REPO from the environment; `gh` authenticates with GH_TOKEN.
+Writes prs, a JSON list of PR numbers, to GITHUB_OUTPUT.
 """
 
 import json
@@ -19,7 +20,7 @@ import urllib.parse
 from post_risk_assessment import CHECK_NAME, FAILED_TITLE
 
 MAX_PRS = 10
-TEAM_ASSOCIATIONS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
+WRITE_PERMISSIONS = {'admin', 'write'}
 
 
 def gh(*args: str) -> str:
@@ -40,19 +41,31 @@ def assessment(repo: str, sha: str) -> bool | None:
     return all(title == FAILED_TITLE for title in titles)
 
 
+def has_write_access(repo: str, login: str) -> bool:
+    try:
+        permission = gh('api', f'repos/{repo}/collaborators/{login}/permission', '--jq', '.permission').strip()
+    except subprocess.CalledProcessError:
+        return False
+    return permission in WRITE_PERMISSIONS
+
+
 def scheduled_prs(repo: str, retry_failed: bool) -> list[int]:
     lines = gh(
         'api',
         '--paginate',
         f'repos/{repo}/pulls?state=open&sort=updated&direction=asc&per_page=100',
         '--jq',
-        '.[] | select(.draft == false) | [.number, .author_association, .head.repo.full_name // "", .head.sha] | @tsv',
+        '.[] | select(.draft == false) | [.number, .user.login, .head.repo.full_name // "", .head.sha] | @tsv',
     ).splitlines()
     prs = []
+    writers: dict[str, bool] = {}
     for line in lines:
-        number, association, head_repo, head_sha = line.split('\t')
-        if association not in TEAM_ASSOCIATIONS and head_repo != repo:
-            continue
+        number, login, head_repo, head_sha = line.split('\t')
+        if head_repo != repo:
+            if login not in writers:
+                writers[login] = has_write_access(repo, login)
+            if not writers[login]:
+                continue
         failed = assessment(repo, head_sha)
         if failed is not None and not (retry_failed and failed):
             print(f'#{number}: {head_sha[:10]} is already assessed')
