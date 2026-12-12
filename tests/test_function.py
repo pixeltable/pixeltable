@@ -2189,6 +2189,8 @@ class TestFunction:
             else:
                 with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=insert_error_regex(validation_error)):
                     t.insert(c1='abc')
+                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=insert_error_regex(validation_error)):
+                    t.insert(t.select(t.c1))
                 with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=update_error_regex(validation_error)):
                     t.where(t.c1 == 'xyz').update({'c1': 'def'})
 

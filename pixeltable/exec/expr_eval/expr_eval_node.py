@@ -47,6 +47,7 @@ class ExprEvalNode(ExecNode):
     schedulers: dict[str, Scheduler]  # key: resource pool name
     col_names: dict[int, str]  # Dispatcher protocol; slot idx -> name of the table column it materializes
     eval_ctx: ExprEvalCtx  # for input/output rows
+    _abort_on_exc: bool  # if True, an exception aborts the execution, regardless of ExecContext.ignore_errors
 
     # execution state
     tasks: set[asyncio.Task]  # collects all running tasks to prevent them from getting gc'd
@@ -82,9 +83,11 @@ class ExprEvalNode(ExecNode):
         input_exprs: Iterable[exprs.Expr],
         input: ExecNode,
         maintain_input_order: bool = True,
+        abort_on_exc: bool = False,
     ):
         super().__init__(row_builder, output_exprs, input_exprs, input)
         self.maintain_input_order = maintain_input_order
+        self._abort_on_exc = abort_on_exc
         self.outputs = np.zeros(row_builder.num_materialized, dtype=bool)
         output_slot_idxs = [e.slot_idx for e in output_exprs]
         self.outputs[output_slot_idxs] = True
@@ -391,15 +394,18 @@ class ExprEvalNode(ExecNode):
             len(rows), table=tbl.name if tbl is not None else None, table_id=str(tbl.id) if tbl is not None else None
         )
 
-        if not self.ctx.ignore_errors:
+        if self._abort_on_exc or not self.ctx.ignore_errors:
             dependency_idxs = [e.slot_idx for e in exec_ctx.row_builder.unique_exprs[slot_with_exc].dependencies()]
             first_row = rows[0]
             # read vals directly: DataRow.__getitem__() decodes a stored image, and a failed decode would raise here
             input_vals = [first_row.vals[idx] for idx in dependency_idxs]
             e = exec_ctx.row_builder.unique_exprs[slot_with_exc]
-            self.error = excs.ExprEvalError(
-                e, f'expression {e!s}', first_row.get_exc(e.slot_idx), exc_tb, input_vals, 0
-            )
+            exc = first_row.get_exc(e.slot_idx)
+            if isinstance(e, exprs.InputValue) and isinstance(exc, excs.Error):
+                # the error already names the column, as in a row insert
+                self.error = exc
+            else:
+                self.error = excs.ExprEvalError(e, f'expression {e!s}', exc, exc_tb, input_vals, 0)
             self.exc_event.set()
             return
 

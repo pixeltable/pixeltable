@@ -35,6 +35,16 @@ AGGREGATE_IN_COLUMN_HINT = 'To aggregate over other rows, call a `@pxt.query` fu
 
 NULLABLE_HINT = 'Pass a value, or declare the column nullable, as in `pxt.String | None`.'
 
+
+def invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
+    """Return the detail of the error for val, which col_type refuses with e, and the guide that explains it."""
+    msg = str(e)
+    detail = msg[0].lower() + msg[1:]
+    if val is None:
+        return f'{detail}. {NULLABLE_HINT}', 'tables'
+    return detail, 'json' if col_type.is_json_type() else None
+
+
 # name of the position column in a component view
 _POS_COLUMN_NAME = 'pos'
 _ROWID_COLUMN_NAME = '_rowid'
