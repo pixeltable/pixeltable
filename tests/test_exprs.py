@@ -2280,6 +2280,183 @@ class TestExprs:
         new_t.insert(rows)
         _ = new_t.collect()
 
+    def test_window_fns_without_order_by(self, db_root: DatabaseRoot) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('win'), {'id': pxt.Int, 'key': pxt.String | None, 'v': pxt.Int | None}
+        )
+        t.insert(
+            [
+                {'id': 1, 'key': 'a', 'v': 9},
+                {'id': 2, 'key': 'a', 'v': None},
+                {'id': 3, 'key': 'b', 'v': 7},
+                {'id': 4, 'key': 'a', 'v': 5},
+                {'id': 5, 'key': None, 'v': 4},
+                {'id': 6, 'key': None, 'v': 2},
+            ]
+        )
+        group_min = pxtf.min(t.v, group_by=t.key)
+        expected_min = {1: 5, 2: 5, 3: 7, 4: 5, 5: 2, 6: 2}
+
+        res = t.select(
+            t.id,
+            m=group_min,
+            m_plus_one=group_min + 1,
+            group_max=pxtf.max(t.v, group_by=t.key),
+            group_sum=pxtf.sum(t.v, group_by=t.key),
+            group_count=pxtf.count(t.v, group_by=t.key),
+            running_sum=pxtf.sum(t.v, group_by=t.key, order_by=t.id),
+            running_sum_of_min=pxtf.sum(group_min, group_by=t.key, order_by=t.id),
+        ).collect()
+        actual = sorted(
+            (
+                row['id'],
+                row['m'],
+                row['m_plus_one'],
+                row['group_max'],
+                row['group_sum'],
+                row['group_count'],
+                row['running_sum'],
+                row['running_sum_of_min'],
+            )
+            for row in res
+        )
+        assert actual == [
+            (1, 5, 6, 9, 14, 2, 9, 5),
+            (2, 5, 6, 9, 14, 2, 9, 10),
+            (3, 7, 8, 7, 7, 1, 7, 7),
+            (4, 5, 6, 9, 14, 2, 14, 15),
+            (5, 2, 3, 4, 6, 2, 4, 2),
+            (6, 2, 3, 4, 6, 2, 6, 4),
+        ]
+
+        res = t.select(t.id, m=group_min).limit(2, offset=3).collect()
+        assert len(res) == 2
+        assert all(row['m'] == expected_min[row['id']] for row in res)
+
+        res = t.select(t.id, m=group_min).head(3)
+        assert [(row['id'], row['m']) for row in res] == [(i, expected_min[i]) for i in (1, 2, 3)]
+        res = t.select(t.id, m=group_min).tail(2)
+        assert [(row['id'], row['m']) for row in res] == [(i, expected_min[i]) for i in (5, 6)]
+        res = t.select(t.id, m=group_min).order_by(group_min, asc=False).order_by(t.id).collect()
+        assert [row['id'] for row in res] == [3, 1, 2, 4, 5, 6]
+        res = t.select(t.id).order_by(group_min).order_by(t.id).collect()
+        assert [row['id'] for row in res] == [5, 6, 1, 2, 4, 3]
+
+        res = t.select(t.id, m=group_min, m_by_id=pxtf.min(t.v, group_by=t.id)).collect()
+        assert sorted((row['id'], row['m'], row['m_by_id']) for row in res) == [
+            (1, 5, 9),
+            (2, 5, None),
+            (3, 7, 7),
+            (4, 5, 5),
+            (5, 2, 4),
+            (6, 2, 2),
+        ]
+
+        res = t.where(t.id != 4).select(t.id, m=group_min).collect()
+        assert sorted((row['id'], row['m']) for row in res) == [(1, 9), (2, 9), (3, 7), (5, 2), (6, 2)]
+        res = t.where(t.id > 100).select(t.id, m=group_min).collect()
+        assert len(res) == 0
+
+        t2 = pxt.create_table(db_root.make_catalog_path('win2'), {'id': pxt.Int, 'w': pxt.Int})
+        t2.insert([{'id': 1, 'w': 10}, {'id': 1, 'w': 20}, {'id': 3, 'w': 30}])
+        res = t.join(t2, on=t.id).select(t.id, t2.w, n=pxtf.count(t2.w, group_by=t.key)).collect()
+        assert sorted((row['id'], row['w'], row['n']) for row in res) == [(1, 10, 2), (1, 20, 2), (3, 30, 1)]
+
+        v = pxt.create_view(db_root.make_catalog_path('win_view'), t.where(t.id != 4))
+        res = v.select(v.id, m=pxtf.min(v.v, group_by=v.key)).collect()
+        assert sorted((row['id'], row['m']) for row in res) == [(1, 9), (2, 9), (3, 7), (5, 2), (6, 2)]
+        snap = pxt.create_snapshot(db_root.make_catalog_path('win_snap'), t)
+        t.insert([{'id': 7, 'key': 'a', 'v': 1}])
+        res = snap.select(snap.id, m=pxtf.min(snap.v, group_by=snap.key)).collect()
+        assert sorted((row['id'], row['m']) for row in res) == sorted(expected_min.items())
+
+    def test_window_fns_errors(self, db_root: DatabaseRoot) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('win'), {'id': pxt.Int, 'key': pxt.String, 'v': pxt.Int, 'flag': pxt.Bool}
+        )
+        t.insert(
+            [
+                {'id': 1, 'key': 'a', 'v': 5, 'flag': True},
+                {'id': 2, 'key': 'a', 'v': 3, 'flag': False},
+                {'id': 3, 'key': 'b', 'v': 7, 'flag': True},
+                {'id': 4, 'key': 'a', 'v': 9, 'flag': False},
+                {'id': 5, 'key': 'a', 'v': 1, 'flag': True},
+            ]
+        )
+        group_min = pxtf.min(t.v, group_by=t.key)
+
+        where_match = r'where\(\) cannot contain window functions'
+        for window_fn in (group_min, pxtf.count(t.id, group_by=t.key, order_by=t.v), pxtf.sum(t.v, order_by=t.id)):
+            with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=where_match, guide='queries'):
+                _ = t.where(window_fn > 1).select(t.id).collect()
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=where_match, guide='queries'):
+            _ = t.where((group_min > 1) & (t.v > 0)).select(t.id).collect()
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=where_match, guide='queries'):
+            t.delete(where=group_min > 1)
+
+        t2 = pxt.create_table(db_root.make_catalog_path('win2'), {'id': pxt.Int})
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION, match=r'join\(\) `on=` cannot contain window functions', guide='queries'
+        ):
+            _ = t.join(t2, on=t.id == group_min).collect()
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Grouping expression contains aggregate function'):
+            _ = t.group_by(group_min).select(t.key).collect()
+
+        sql_match = 'Window function without order_by needs to be expressible in SQL'
+        for window_fn in (
+            self.window_agg(t.v, group_by=t.key),
+            pxtf.sum(_add_one(t.v), group_by=t.key),
+            pxtf.min(t.v, group_by=_is_odd(t.id)),
+            pxtf.min(t.v - group_min, group_by=t.key),
+            pxtf.min(t.v - pxtf.sum(t.v, group_by=t.key, order_by=t.id), group_by=t.key),
+        ):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=sql_match, guide='queries'):
+                _ = t.select(window_fn).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'min\(\) has no SQL translation for arguments of type `Bool`',
+            guide='queries',
+        ):
+            _ = t.select(pxtf.min(t.flag, group_by=t.key)).collect()
+
+        group_by_match = r'not supported in group_by\(\) or aggregate queries'
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=group_by_match, guide='queries'):
+            _ = t.group_by(t.key).select(t.key, m=group_min).collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=group_by_match, guide='queries'):
+            _ = t.select(s=pxtf.sum(group_min)).collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=group_by_match, guide='queries'):
+            _ = t.group_by(t.key).select(t.key, m=pxtf.sum(_add_one(t.v), group_by=t.key)).collect()
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Grouping expression contains aggregate function'):
+            _ = t.select(t.key, m=group_min).distinct().collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'not supported with sample\(\)', guide='queries'):
+            _ = t.select(t.id, m=group_min).sample(n=2).collect()
+        where_filter_match = r'not supported with this where\(\) condition'
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=f'{where_filter_match}.*Add the condition as a stored computed column',
+            guide='queries',
+        ):
+            _ = t.where(_is_odd(t.id)).select(t.id, m=group_min).collect()
+        snap = pxt.create_snapshot(db_root.make_catalog_path('win_snap'), t)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=f'{where_filter_match}.*filter the collected rows',
+            guide='queries',
+        ):
+            _ = snap.where(_is_odd(snap.id)).select(snap.id, m=pxtf.min(snap.v, group_by=snap.key)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match='window functions without order_by are not supported in computed columns',
+            guide='queries',
+        ):
+            t.add_computed_column(m=group_min)
+        update_match = r'update\(\) values cannot contain window functions without order_by'
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=update_match, guide='queries'):
+            t.update({'v': group_min}, where=t.id > 2)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=update_match, guide='queries'):
+            t.where(t.id > 2).update({'v': group_min + 1})
+        assert t.order_by(t.id).select(t.v).collect()['v'] == [5, 3, 7, 9, 1]
+
     def test_make_list(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
 

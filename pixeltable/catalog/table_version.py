@@ -1577,6 +1577,15 @@ class TableVersion:
                         f'Column {col_name!r}: value is not a recognized literal or expression: {val!r}',
                     ) from exc
                 value_expr.check_method_refs(f'Column {col_name!r}: ')
+                if value_expr.contains_(
+                    filter=lambda e: isinstance(e, exprs.FunctionCall) and e.is_partition_window_fn_call
+                ):
+                    raise excs.RequestError(
+                        excs.ErrorCode.UNSUPPORTED_OPERATION,
+                        f'Column {col_name!r}: update() values cannot contain window functions without order_by: '
+                        f'{value_expr!s}. Select the window function in a query when you need its value.',
+                        guide='queries',
+                    ) from None
                 # expression values aren't validated, so every key of the expression's type must be in the column type
                 if not closed_type.is_supertype_of(value_expr.col_type.with_closed_dicts(), ignore_nullable=True):
                     raise excs.RequestError(
