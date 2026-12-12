@@ -1,7 +1,7 @@
 name: Risk assessment
 
 # Every hour, the plan job finds the open, non-draft team PRs whose head commit has no assessment yet: PRs whose author
-# is an owner, member or collaborator, or whose branch is in this repository. PRs from external authors are assessed
+# has write access to this repository, or whose branch is in it. PRs from external authors are assessed
 # only by a manual run with their numbers. For each, Claude compares the change with the critical components register
 # (docs/design/critical-components.md) and decides whether 1 or 2 humans must be involved. The verdict goes into a
 # neutral "Risk assessment" check run on the head commit: its title is the verdict and its summary is the report. The
