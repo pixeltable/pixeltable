@@ -45,6 +45,7 @@ def has_write_access(repo: str, login: str) -> bool:
     try:
         permission = gh('api', f'repos/{repo}/collaborators/{login}/permission', '--jq', '.permission').strip()
     except subprocess.CalledProcessError:
+        print(f'{login}: the permission lookup failed, so this run skips their PR')
         return False
     return permission in WRITE_PERMISSIONS
 
@@ -58,14 +59,10 @@ def scheduled_prs(repo: str, retry_failed: bool) -> list[int]:
         '.[] | select(.draft == false) | [.number, .user.login, .head.repo.full_name // "", .head.sha] | @tsv',
     ).splitlines()
     prs = []
-    writers: dict[str, bool] = {}
     for line in lines:
         number, login, head_repo, head_sha = line.split('\t')
-        if head_repo != repo:
-            if login not in writers:
-                writers[login] = has_write_access(repo, login)
-            if not writers[login]:
-                continue
+        if head_repo != repo and not has_write_access(repo, login):
+            continue
         failed = assessment(repo, head_sha)
         if failed is not None and not (retry_failed and failed):
             print(f'#{number}: {head_sha[:10]} is already assessed')
