@@ -31,7 +31,7 @@ LARGE_PLATFORM = 'ubuntu-large'  # A paid runner, for the resource_intensive tes
 # The GitHub event names that pytest.yml is triggered on
 TRIGGERS = ('pull_request', 'merge_group', 'schedule', 'workflow_dispatch')
 
-# (matrix entry name, stress-tests.sh options)
+# (matrix entry name, stress-tests.sh flags)
 RANDOM_OPS_VARIANTS = (('random-ops', ''), ('random-ops-operational', '--operational-only'))
 
 DEFAULT_XDIST_WORKERS = 'logical'  # one worker per vCPU; -n auto would be 2 on windows-2025 (physical cores)
@@ -48,7 +48,7 @@ class MatrixConfig(NamedTuple):
     xdist_workers: str = DEFAULT_XDIST_WORKERS
     pre_test_cmd: str = ''  # Extra bash command to be run just before tests
     random_ops_seconds: int = 1800
-    random_ops_options: str = ''
+    stress_tests_flags: str = ''
 
     @property
     def display_name(self) -> str:
@@ -66,7 +66,7 @@ class MatrixConfig(NamedTuple):
             'xdist-workers': self.xdist_workers,
             'pre-test-cmd': self.pre_test_cmd,
             'random-ops-seconds': str(self.random_ops_seconds),
-            'random-ops-options': self.random_ops_options,
+            'stress-tests-flags': self.stress_tests_flags,
         }
 
 
@@ -103,9 +103,9 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
                 '3.11',
                 uv_options='--no-dev',
                 random_ops_seconds=600,
-                random_ops_options=options,
+                stress_tests_flags=flags,
             )
-            for name, options in RANDOM_OPS_VARIANTS
+            for name, flags in RANDOM_OPS_VARIANTS
         )
 
     else:
@@ -114,8 +114,8 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
         configs.extend(MatrixConfig('standard', 'py', platform, '3.11') for platform in BASIC_PLATFORMS)
 
         configs.extend(
-            MatrixConfig(name, 'random-ops', MAIN_PLATFORM, '3.11', uv_options='--no-dev', random_ops_options=options)
-            for name, options in RANDOM_OPS_VARIANTS
+            MatrixConfig(name, 'random-ops', MAIN_PLATFORM, '3.11', uv_options='--no-dev', stress_tests_flags=flags)
+            for name, flags in RANDOM_OPS_VARIANTS
         )
         configs.append(
             MatrixConfig('otel', 'otel', MAIN_PLATFORM, '3.11', uv_options='--no-dev --extra otel --extra serve')
