@@ -1,4 +1,5 @@
 import datetime
+import errno
 import io
 import platform
 from pathlib import Path
@@ -144,6 +145,35 @@ class TestLanceDb:
         # appending an empty result is a no-op
         pxt.io.export_lancedb(query, db_path, 'test', if_exists='append')
         assert lancedb.connect(str(db_path)).open_table('test').count_rows() == 0
+
+    @pytest.mark.parametrize('creates_dir', [False, True])
+    def test_export_connect_error(
+        self, db_root: DatabaseRoot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, creates_dir: bool
+    ) -> None:
+        """A failure in lancedb.connect() surfaces unchanged, with or without a partially created database."""
+        skip_test_if_not_installed('lance', 'lancedb')
+        import lancedb
+
+        t = pxt.create_table(db_root.make_catalog_path('test_connect_error'), {'i': pxt.Int})
+
+        def failing_connect(uri: str) -> None:
+            if creates_dir:
+                Path(uri).mkdir(exist_ok=True)
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        monkeypatch.setattr(lancedb, 'connect', failing_connect)
+        new_db_path = tmp_path / 'new_db'
+        with pytest.raises(OSError, match='No space left on device') as exc_info:
+            pxt.io.export_lancedb(t, new_db_path, 'test')
+        assert exc_info.value.errno == errno.ENOSPC
+        assert not new_db_path.exists()
+
+        # a directory that existed before the export is not removed
+        existing_db_path = tmp_path / 'existing_db'
+        existing_db_path.mkdir()
+        with pytest.raises(OSError, match='No space left on device'):
+            pxt.io.export_lancedb(t, existing_db_path, 'test')
+        assert existing_db_path.exists()
 
     def test_export_query_udf(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
         """An export that calls a query UDF in every batch succeeds and leaves no event loop open."""
