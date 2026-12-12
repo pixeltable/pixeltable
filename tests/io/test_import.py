@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 
@@ -133,6 +134,36 @@ class TestImport:
         assert t2.count() == 10000
         t2.insert(jeopardy)
         assert t2.count() == 20000
+
+    @pytest.mark.parametrize('directory', ['import', 'import.csv'])
+    def test_insert_json_with_explicit_format(self, db_root: DatabaseRoot, tmp_path: Path, directory: str) -> None:
+        source_dir = tmp_path / directory
+        source_dir.mkdir()
+        source = source_dir / 'data.json'
+        source.write_text('[{"value": 1}, {"value": 2}]', encoding='utf-8')
+
+        table = pxt.create_table(db_root.make_catalog_path('json_rows'), {'value': pxt.Int})
+        table.insert(source, source_format='json')
+        assert [row['value'] for row in table.order_by(table.value).collect()] == [1, 2]
+
+    @pytest.mark.parametrize('directory', ['import', 'import.csv'])
+    def test_insert_json_inferred_from_filename(self, db_root: DatabaseRoot, tmp_path: Path, directory: str) -> None:
+        source_dir = tmp_path / directory
+        source_dir.mkdir()
+        source = source_dir / 'data.json'
+        source.write_text('[{"value": 1}, {"value": 2}]', encoding='utf-8')
+
+        table = pxt.create_table(db_root.make_catalog_path('json_inferred'), {'value': pxt.Int})
+        table.insert(source)
+        assert [row['value'] for row in table.order_by(table.value).collect()] == [1, 2]
+
+        # pandas.read_csv decompresses one trailing compression suffix; inference must still see .csv
+        gz_path = source_dir / 'data.csv.gz'
+        with gzip.open(gz_path, 'wt', encoding='utf-8') as fh:
+            fh.write('value\n1\n2\n')
+        gz_table = pxt.create_table(db_root.make_catalog_path('csv_gz'), {'value': pxt.Int})
+        gz_table.insert(gz_path)
+        assert [row['value'] for row in gz_table.order_by(gz_table.value).collect()] == [1, 2]
 
     def test_insert_file_reader_options(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
         """A file source's reader options (kwargs) and schema_overrides are honored, including for a table

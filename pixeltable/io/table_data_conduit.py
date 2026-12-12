@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import sys
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Literal, Sequence, cast
@@ -41,6 +43,27 @@ if TYPE_CHECKING:
     import datasets  # type: ignore[import-untyped]
 
     from pixeltable.api import RowData, TableDataSource
+
+
+def _source_name_suffix(source: str) -> str:
+    """Extension of the file name, using the same path split as fetch_url().
+
+    A URL contributes only its path, so a query, a fragment, or a directory
+    name cannot select the reader. A local path contributes its own last
+    component. One trailing compression suffix (.gz, .bz2, .xz, .zst, .zip)
+    is removed first, so data.csv.gz is still csv.
+    """
+    parsed = urllib.parse.urlparse(source)
+    if len(parsed.scheme) > 1 and parsed.path:
+        name_path = urllib.parse.unquote(urllib.request.url2pathname(parsed.path))
+    else:
+        name_path = source
+    name = Path(name_path).name.lower()
+    for compression in ('.gz', '.bz2', '.xz', '.zst', '.zip'):
+        if name.endswith(compression):
+            name = name[: -len(compression)]
+            break
+    return Path(name).suffix
 
 
 def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
@@ -115,15 +138,14 @@ class TableDataConduit:
             return PandasTableDataConduit.from_tds(tds)
         if HFTableDataConduit.is_applicable(tds):
             return HFTableDataConduit.from_tds(tds)
-        if tds.source_format == 'csv' or (isinstance(tds.source, str) and '.csv' in tds.source.lower()):
+        suffix = _source_name_suffix(tds.source) if tds.source_format is None and isinstance(tds.source, str) else ''
+        if tds.source_format == 'csv' or suffix == '.csv':
             return CSVTableDataConduit.from_tds(tds)
-        if tds.source_format == 'excel' or (isinstance(tds.source, str) and '.xls' in tds.source.lower()):
+        if tds.source_format == 'excel' or suffix in ('.xls', '.xlsx', '.xlsm', '.xlsb'):
             return ExcelTableDataConduit.from_tds(tds)
-        if tds.source_format == 'json' or (isinstance(tds.source, str) and '.json' in tds.source.lower()):
+        if tds.source_format == 'json' or suffix in ('.json', '.jsonl'):
             return JsonTableDataConduit.from_tds(tds)
-        if tds.source_format == 'parquet' or (
-            isinstance(tds.source, str) and any(s in tds.source.lower() for s in ['.parquet', '.pq', '.parq'])
-        ):
+        if tds.source_format == 'parquet' or suffix in ('.parquet', '.pq', '.parq'):
             return ParquetTableDataConduit.from_tds(tds)
         if tds.is_rowdata_structure(tds.source) or isinstance(tds.source, Iterator):
             return RowDataTableDataConduit.from_tds(tds)
