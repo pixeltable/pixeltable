@@ -5,11 +5,17 @@ The control plane stores these and the management protocol sends them, so the wi
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixeltable.service.resources import DatabaseCapacity
 from pixeltable.utils.project import ProjectFingerprint
 from pixeltable_cli.types import DbState
+
+# the image that a hosted database's pods run: 'default' for the shared default image, which has no project packages,
+# and 'project' for an image built from the project
+ImageKind = Literal['default', 'project']
 
 
 class DatabaseResources(DatabaseCapacity):
@@ -22,6 +28,12 @@ class DatabaseResources(DatabaseCapacity):
 
     pxt_md_version: int = Field(
         default=0, description='metadata schema version of the Pixeltable that packaged the archive'
+    )
+    image: ImageKind | None = Field(
+        default=None,
+        description="the image that the pods run: 'default' for the shared default image, and 'project' for an image "
+        "built from the project; null from a control plane that does not report it. A submission sets 'default' to "
+        "send the project's files alone, and 'project' to build an image from the project",
     )
     default_bucket: str | None = None
 

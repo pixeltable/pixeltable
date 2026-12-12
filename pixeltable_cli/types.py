@@ -24,6 +24,21 @@ def _summary(changes: list[str]) -> str:
     return f'{"; ".join(changes[:3])} and {len(changes) - 3} more'
 
 
+def _upload_description(changes: list[str] | None, image_versions: str | None, *, restarts: str) -> str:
+    """Describe a project upload to a database that runs the default image."""
+    state = 'the database has no project files' if changes is None else _summary(changes)
+    image = 'the default image' if image_versions is None else f'the default image ({image_versions})'
+    return f'{state}, and update uploads the project files to {image}, which restarts {restarts}'
+
+
+def _needs_project_image_description(missing: list[str], command: str) -> str:
+    """Describe a project that the default image cannot run."""
+    return (
+        f'the default image lacks what the project declares ({_summary(missing)}), so run {command} to build an '
+        'image from the project'
+    )
+
+
 class ChangeOp(pydantic.BaseModel):
     """One reconciliation operation against a target."""
 
@@ -61,6 +76,8 @@ class SchemaChangeOpDetails(pydantic.BaseModel):
     stored: bool | None = None  # altered computed columns only: whether the column is stored
     index_ref: SchemaChangeIndexRef | None = None  # the new index for an index add or alter
     command: str | None = None  # a blocked op: the command that clears it
+    changes: str | None = None  # a project upload: the changed files
+    missing: str | None = None  # a project op on the default image: what the project declares and the image lacks
 
 
 class SchemaChangeOp(ChangeOp):
@@ -86,6 +103,34 @@ class SchemaChangeOp(ChangeOp):
             description=f'the udf definitions in the database are out of date ({_summary(changes)}); '
             f'run {command} first',
             details=SchemaChangeOpDetails(command=command),
+        )
+
+    @classmethod
+    def upload_project(cls, changes: list[str], image_versions: str | None) -> SchemaChangeOp:
+        """The database runs the default image and lacks the current udf sources, which the update uploads.
+
+        image_versions: DefaultImage.versions; None from a control plane that does not report the default image.
+        """
+        return cls(
+            target='project',
+            name='upload',
+            op='alter',
+            severity='additive',
+            description=_upload_description(changes, image_versions, restarts='the database'),
+            details=SchemaChangeOpDetails(changes='; '.join(changes)),
+            requires_restart=True,
+        )
+
+    @classmethod
+    def needs_project_image(cls, missing: list[str], command: str) -> SchemaChangeOp:
+        """The database runs the default image, which lacks what the project declares."""
+        return cls(
+            target='project',
+            name='project',
+            op='alter',
+            severity='blocked',
+            description=_needs_project_image_description(missing, command),
+            details=SchemaChangeOpDetails(command=command, missing='; '.join(missing)),
         )
 
     @classmethod
@@ -218,6 +263,50 @@ class ServiceChangeOp(ChangeOp):
             severity='blocked',
             description=f'run {command} to build the project image and upload its files',
             details={'command': command},
+        )
+
+    @classmethod
+    def needs_project_image(cls, missing: list[str], command: str) -> ServiceChangeOp:
+        """The database runs the default image, which lacks what the project declares."""
+        return cls(
+            target='project',
+            name='project',
+            op='alter',
+            severity='blocked',
+            description=_needs_project_image_description(missing, command),
+            details={'command': command, 'missing': '; '.join(missing)},
+        )
+
+    @classmethod
+    def upload_project(cls, changes: list[str] | None, image_versions: str | None) -> ServiceChangeOp:
+        """The database runs the default image and lacks the current project files, which the update uploads.
+
+        changes: ProjectFingerprint.changes() of the files; None when the database has no project files yet.
+        image_versions: DefaultImage.versions; None from a control plane that does not report the default image.
+        """
+        return cls(
+            target='project',
+            name='upload',
+            op='alter',
+            severity='additive',
+            description=_upload_description(changes, image_versions, restarts='the database and the service'),
+            details={} if changes is None else {'changes': '; '.join(changes)},
+            requires_restart=True,
+        )
+
+    @classmethod
+    def upload_needs_new_release(cls, changes: list[str] | None) -> ServiceChangeOp:
+        """The database runs the default image and lacks the current project files, and --keep-release keeps the
+        update from uploading them."""
+        state = 'the database has no project files' if changes is None else _summary(changes)
+        return cls(
+            target='project',
+            name='upload',
+            op='alter',
+            severity='blocked',
+            description=f'{state}, and an update with --keep-release does not upload them, so update without '
+            '--keep-release',
+            details={} if changes is None else {'changes': '; '.join(changes)},
         )
 
     @classmethod
@@ -544,12 +633,13 @@ class SchemaPlan(pydantic.BaseModel):
     status: OpStatus | None = None
 
     @pydantic.computed_field(  # type: ignore[prop-decorator]
-        description='true when no table needs a create or an update, and no operation is blocked; extras do not count'
+        description='true when no table needs a create or an update, and no operation is blocked or changes the '
+        "database's project; extras do not count"
     )
     @property
     def in_agreement(self) -> bool:
-        """True if no table needs a create or an update; extras don't count."""
-        if any(op.severity == 'blocked' for op in self.ops):
+        """True if no table needs a create or an update, and the project needs no change; extras don't count."""
+        if any(op.severity == 'blocked' or op.target == 'project' for op in self.ops):
             return False
         return all(t.resolution == 'up_to_date' for t in self.tables)
 
@@ -811,6 +901,11 @@ class ServicePlan(pydantic.BaseModel):
     extras: list[str] = pydantic.Field(default_factory=list)  # services at the target the file does not declare
 
     ops: list[ServiceChangeOp] = pydantic.Field(default_factory=list)  # on whole services, unlike ServiceDiff.ops
+    database_receipt: GenerationReceipt | None = pydantic.Field(
+        default=None,
+        description='the receipt of the database generation that the update submitted with the services, which puts '
+        "the project's files on the default image",
+    )
     status: OpStatus | None = None
 
     @pydantic.computed_field  # type: ignore[prop-decorator]
