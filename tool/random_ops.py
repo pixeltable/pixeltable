@@ -334,12 +334,12 @@ class RandomTableOps:
             for i in range(i_start, i_start + num_rows)
         ]
 
-        us = t.insert(rows)
+        status = t.insert(rows)
         arrays = sum(1 for row in rows if row['bc_array'] is not None)
         jsons = sum(1 for row in rows if row['bc_json'] is not None)
         imgs = sum(1 for row in rows if row['bc_image'] is not None)
         return success(
-            f'Inserted {us.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
+            f'Inserted {status.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
             f'(with {arrays} arrays, {jsons} jsons, {imgs} images).'
         )
 
@@ -387,30 +387,32 @@ class RandomTableOps:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
         # TODO: We should also do updates/deletes that can be carried out without a full table scan.
-        us = t.where(t.bc_int % p == 0).update(self.update_params(t))
+        status = t.where(t.bc_int % p == 0).update(self.update_params(t))
         return success(
-            f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
+            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
         )
 
     def update_hot_row(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         key = random.randrange(self.config.num_hot_rows)
-        us = t.where(t.bc_int == key).update(self.update_params(t))
-        return success(f'Updated {us.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.')
+        status = t.where(t.bc_int == key).update(self.update_params(t))
+        return success(
+            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.'
+        )
 
     def delete_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
-        us = t.where(t.bc_int % p == 0).delete()
-        n_del = us.row_count_stats.deleted_rows
+        status = t.where(t.bc_int % p == 0).delete()
+        n_del = status.row_count_stats.deleted_rows
         tbl = self.tbl_descr(t)
         return success(f'Deleted {n_del} rows from {tbl} where bc_int % {p} == 0.')
 
     def reinsert_hot_row(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         key = random.randrange(self.config.num_hot_rows)
-        us = t.where(t.bc_int == key).delete()
-        n_del = us.row_count_stats.deleted_rows
+        status = t.where(t.bc_int == key).delete()
+        n_del = status.row_count_stats.deleted_rows
         t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
         return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
 
