@@ -30,6 +30,7 @@ import psutil
 import pytest
 import requests
 import sqlalchemy as sql
+from tenacity import RetryCallState
 
 import pixeltable as pxt
 from pixeltable import exceptions as excs
@@ -1363,25 +1364,37 @@ class TestGatewayRetries:
         assert len(requests) == 3
 
     @pytest.mark.parametrize(
-        'retry_after',
+        ('retry_after', 'shortest', 'longest'),
         [
-            # a Retry-After of 0 would otherwise resend at once for the whole budget
-            0,
+            # a Retry-After of 0 would otherwise resend at once for the whole budget: the shortest exponential backoff
+            # is 0.5 s, plus up to 1 s of jitter
+            (0, 0.5, 1.5),
             # a Retry-After longer than the budget waits only as long as the budget
-            3600,
+            (3600, proxy_client._RETRY_MAX_DELAY, proxy_client._RETRY_MAX_DELAY),
         ],
     )
-    def test_the_wait_for_a_retry_after_is_bounded(self, retry_after: int, short_retry_budget: None) -> None:
+    def test_the_wait_for_a_retry_after_is_bounded(
+        self, retry_after: int, shortest: float, longest: float, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Records each wait instead of sleeping through it. The budget counts from the start of the first try: a budget
+        short enough to sleep through in a test can run out during a slow first try, before any retry."""
+        waits: list[float] = []
+        wait = proxy_client._wait
+
+        def record_wait(retry_state: RetryCallState) -> float:
+            waits.append(wait(retry_state))
+            return 0.0
+
+        monkeypatch.setattr(proxy_client, '_wait', record_wait)
         answers = [
             _gateway_answer(429, 'RATE_LIMITED', 'Too many requests with this API key.', True, retry_after),
             httpx.Response(200),
         ]
         with _gateway(answers) as (transport, requests):
-            started_at = time.monotonic()
             transport.post(b'body')
-            # the shortest exponential backoff and the budget are both 0.5 s
-            assert 0.5 <= time.monotonic() - started_at < 5.0
         assert len(requests) == 2
+        [waited] = waits
+        assert shortest <= waited <= longest
 
     def test_a_starting_database_is_waited_for(self, short_retry_budget: None) -> None:
         """A database takes about 2 minutes to start, which is longer than the budget for other retries. A failed
@@ -1418,13 +1431,24 @@ class TestGatewayRetries:
         answer: httpx.Response,
         error_code: excs.ErrorCode,
         message: str,
-        short_retry_budget: None,
+        monkeypatch: pytest.MonkeyPatch,
         init_env: None,
     ) -> None:
         """The gateway answered, so the error is its own, without advice about the network."""
+        tries = 0
+
+        def credential() -> Credential:
+            # the budget counts from the start of the first try, which can take longer than 0.5 s on a busy machine, so
+            # it drops from 90 s to 0.5 s only at the start of the second try
+            nonlocal tries
+            tries += 1
+            if tries == 2:
+                monkeypatch.setattr(proxy_client, '_RETRY_MAX_DELAY', 0.5)
+            return _KEY
+
         # a longer budget gets to the third answer, which succeeds
         answers = [answer, answer, httpx.Response(200, content=b'third')]
-        with _gateway(answers) as (transport, requests), pxt_raises(error_code, match=message):
+        with _gateway(answers, credential) as (transport, requests), pxt_raises(error_code, match=message):
             if method == 'GET':
                 transport.fetch(transport.media_url('a/b.jpg'))
             else:
@@ -1572,7 +1596,13 @@ class TestGatewayRetries:
                 self.end_headers()
                 self.wfile.write(b'ok')
 
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Daemon) as server:
+        class Server(http.server.ThreadingHTTPServer):
+            # a listen backlog with room for every request at once. Past socketserver's 5, Linux drops a SYN, which the
+            # client resends a second later, or answers with a SYN cookie, which can end in a reset before the daemon
+            # accepts the connection; the client does not resend a reset POST.
+            request_queue_size = concurrent_requests
+
+        with Server(('127.0.0.1', 0), Daemon) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             transport = GatewayTransport(
                 'org1', 'db1', lambda: _KEY, f'http://127.0.0.1:{server.server_port}', 'svc.pxt.run'

@@ -144,8 +144,11 @@ def exp(self: float) -> float:
 
 @exp.to_sql
 def _(self: sql.ColumnElement) -> sql.ColumnElement:
+    # Postgres raises 'value out of range: underflow' when the result rounds to zero; Python returns 0.0. The cutoff is
+    # the input at which the result drops to half the smallest subnormal double (2**-1075) and rounds to zero.
+    underflow = sql.literal(-1075 * math.log(2.0), sql.Float)
     # without type_, SQLAlchemy leaves the element's type as NullType
-    return sql.func.exp(self, type_=sql.Float)
+    return sql.case((self <= underflow, sql.literal(0.0, sql.Float)), else_=sql.func.exp(self, type_=sql.Float))
 
 
 @pxt.udf(is_method=True)

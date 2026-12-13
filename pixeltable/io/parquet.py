@@ -30,7 +30,7 @@ def export_parquet(
 
     - String: string
     - Int: int64
-    - Float: float32
+    - Float: float64
     - Bool: bool
     - Timestamp: timestamp[us, tz=UTC]
     - Date: date32

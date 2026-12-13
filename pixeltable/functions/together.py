@@ -5,6 +5,7 @@ first `pip install together` and configure your Together AI credentials, as desc
 the [Working with Together AI](https://docs.pixeltable.com/howto/providers/working-with-together) tutorial.
 """
 
+import asyncio
 import base64
 import io
 from typing import TYPE_CHECKING, Any
@@ -221,7 +222,7 @@ async def image_generations(prompt: str, *, model: str, model_kwargs: dict[str, 
         return img
     elif url is not None:
         try:
-            resp = requests.get(url, timeout=60.0)
+            resp = await asyncio.to_thread(requests.get, url, timeout=60.0)
             resp.raise_for_status()
             with io.BytesIO(resp.content) as fp:
                 image = PIL.Image.open(fp)

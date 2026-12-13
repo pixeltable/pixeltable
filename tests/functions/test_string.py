@@ -204,6 +204,31 @@ class TestString:
         o = len(t.where(t.s3.contains('Mohan')).collect())
         assert n == o
 
+    @pytest.mark.parametrize('n', [None, 0, 1, -1])
+    def test_replace_count_and_empty_pattern(self, uses_db: None, n: int | None) -> None:
+        t = pxt.create_table(
+            'test_tbl', {'s': pxt.String | None, 'substr': pxt.String | None, 'repl': pxt.String | None}
+        )
+        rows = [
+            ('aba', '', '-'),
+            ('aba', 'a', '-'),
+            ('', '', '-'),
+            ('é🙂', '', r'\1'),
+            ('aba', '', ''),
+            (None, '', '-'),
+            ('aba', None, '-'),
+            ('', '', None),
+            ('aba', '', None),
+        ]
+        t.insert({'s': s, 'substr': substr, 'repl': repl} for s, substr, repl in rows)
+
+        replaced = t.s.replace(t.substr, t.repl) if n is None else t.s.replace(t.substr, t.repl, n)
+        result = t.select(t.s, t.substr, t.repl, replaced=replaced).collect()
+        for row in result:
+            s, substr, repl = row['s'], row['substr'], row['repl']
+            expected = None if None in (s, substr, repl) else s.replace(substr, repl, -1 if n is None else n)
+            assert row['replaced'] == expected
+
     def test_slice_replace(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
         validate_update_status(t.insert({'s': s} for s in self.TEST_STRS), expected_rows=len(self.TEST_STRS))

@@ -90,6 +90,8 @@ class Notes(TableModel, name='notes'):
 - `openai.responses()` takes an image as `{'type': 'input_image', 'image_url': photo}`.
 - `openai.vision()` is deprecated and warns with `PixeltableDeprecationWarning`; `chat_completions()` and
   `responses()` take images as above.
+- `openrouter.chat_completions()` forwards `model_kwargs['extra_body']` to OpenRouter. The explicit `provider` and
+  `transforms` arguments take precedence over the corresponding keys in that body.
 
 ## Replies
 

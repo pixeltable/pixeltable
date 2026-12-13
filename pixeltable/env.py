@@ -981,6 +981,9 @@ class Env:
             'opentelemetry.instrumentation.fastapi', library_name='opentelemetry-instrumentation-fastapi'
         )
         self.__register_package(
+            'opentelemetry.instrumentation.logging', library_name='opentelemetry-instrumentation-logging'
+        )
+        self.__register_package(
             'opentelemetry.instrumentation.pixeltable', library_name='opentelemetry-instrumentation-pixeltable'
         )
         self.__register_package(
