@@ -128,8 +128,8 @@ def _topological_sort(graph: dict[int, set[int]]) -> list[int]:
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
-class TableWrite:
-    """An insert into a table, an update of its rows, or both at the same version.
+class ViewPropagationInfo:
+    """Metadata needed to propagate an insert/update to the target's views.
 
     The fields refer to the original write target.
     """
@@ -142,10 +142,9 @@ class TableWrite:
     # The stored, user-visible columns in updated_cols that the update doesn't assign. Empty for an insert.
     recomputed_cols: list[Column]
 
-    # The table's next_row_id before the insert. Among the rows created at the current version:
+    # The table's next_row_id before the insert. For rows created at the current version:
     # rowid < first_inserted_rowid: updated row
     # rowid >= first_inserted_rowid: inserted row
-    # Views at every depth use the same split: a view row's first rowid column is the rowid of its base table row.
     # None for a write without inserts and for an operational table.
     first_inserted_rowid: int | None
 
@@ -1378,10 +1377,10 @@ class TableVersion:
                 skip_existing_keys=skip_existing_keys,
             )
             if self.is_data_versioned:
-                write = TableWrite(
+                propagate = ViewPropagationInfo(
                     updated_cols=[], recomputed_cols=[], first_inserted_rowid=first_inserted_rowid, timestamp=timestamp
                 )
-                result += self._propagate_to_views([self.version], write, print_stats=print_stats)
+                result += self._propagate_to_views([self.version], propagate, print_stats=print_stats)
                 self._record_version(result)
             if print_stats:
                 plan.ctx.profile.print(num_rows=result.num_rows)
@@ -1476,17 +1475,17 @@ class TableVersion:
             )
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
-        write = TableWrite(
+        propagate = ViewPropagationInfo(
             updated_cols=update_plan.updated_cols,
             recomputed_cols=update_plan.recomputed_cols,
             first_inserted_rowid=None,
             timestamp=time.time(),
         )
         if self.is_data_versioned:
-            self.bump_version(write.timestamp, bump_schema_version=False)
+            self.bump_version(propagate.timestamp, bump_schema_version=False)
         result = self._update_rows(update_plan, return_rows=return_rows)
         if self.is_data_versioned:
-            result += self._propagate_to_views([self.version], write)
+            result += self._propagate_to_views([self.version], propagate)
             self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1554,13 +1553,13 @@ class TableVersion:
                     first_inserted_rowid, new_rowids = self._new_rowids()
                 result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
             if self.is_data_versioned:
-                write = TableWrite(
+                propagate = ViewPropagationInfo(
                     updated_cols=update_plan.updated_cols,
                     recomputed_cols=update_plan.recomputed_cols,
                     first_inserted_rowid=first_inserted_rowid,
                     timestamp=timestamp,
                 )
-                result += self._propagate_to_views([self.version], write)
+                result += self._propagate_to_views([self.version], propagate)
                 self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1692,14 +1691,14 @@ class TableVersion:
 
         result = self._update_rows(update_plan, return_rows=False)
         if self.is_data_versioned:
-            write = TableWrite(
+            propagate = ViewPropagationInfo(
                 updated_cols=update_plan.updated_cols,
                 recomputed_cols=update_plan.recomputed_cols,
                 first_inserted_rowid=None,
                 # created_at: produced by the preceding bump_version() call
                 timestamp=self.created_at,
             )
-            result += self._propagate_to_views([self.version], write)
+            result += self._propagate_to_views([self.version], propagate)
             self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1765,7 +1764,7 @@ class TableVersion:
     def _propagate_to_views(
         self,
         base_versions: list[int | None],
-        write: TableWrite,
+        propagate: ViewPropagationInfo,
         *,
         base_membership_change: bool = False,
         print_stats: bool = False,
@@ -1779,13 +1778,18 @@ class TableVersion:
                 'pixeltable.view_load', set_current=telemetry.current_span() is not None, view=view_tv.name
             ):
                 status = view_tv._propagate_from_bases(
-                    base_versions, write, base_membership_change=base_membership_change, print_stats=print_stats
+                    base_versions, propagate, base_membership_change=base_membership_change, print_stats=print_stats
                 )
             result += status.to_cascade()
         return result
 
     def _propagate_from_bases(
-        self, base_versions: list[int | None], write: TableWrite, *, base_membership_change: bool, print_stats: bool
+        self,
+        base_versions: list[int | None],
+        propagate: ViewPropagationInfo,
+        *,
+        base_membership_change: bool,
+        print_stats: bool,
     ) -> UpdateStatus:
         """Propagate the bases' rows created at their current versions to this view, and from it to its views.
 
@@ -1801,25 +1805,27 @@ class TableVersion:
         from pixeltable.plan import Planner
 
         assert self.is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
-        updated_qids = {c.qid for c in write.updated_cols}
+        updated_qids = {c.qid for c in propagate.updated_cols}
         membership_change = base_membership_change or (
             # an update can move a row in or out of a filtered view, but only if it changed a column in the filter;
             # a view without a predicate still gains its base's new rows
             self.predicate is not None
             and len(exprs.Expr.get_refd_column_ids(self.predicate.as_dict()) & updated_qids) > 0
         )
-        replace_plans = self._create_replace_plans(base_versions, write, membership_change)
+        replace_plans = self._create_replace_plans(base_versions, propagate, membership_change)
         insert_plans: list[exec.ExecNode] = []
-        if write.first_inserted_rowid is not None:
+        if propagate.first_inserted_rowid is not None:
             insert_plans.append(
                 Planner.create_view_load_plan(
-                    self.path, created_at_current_version=self.path.get_bases(), min_rowid=write.first_inserted_rowid
+                    self.path,
+                    created_at_current_version=self.path.get_bases(),
+                    min_rowid=propagate.first_inserted_rowid,
                 )
             )
 
         has_plans = len(replace_plans) > 0 or len(insert_plans) > 0
         if has_plans:
-            self.bump_version(write.timestamp, bump_schema_version=False)
+            self.bump_version(propagate.timestamp, bump_schema_version=False)
         # These plans were built before the version bump, but read their inputs when executed. _replace_rows() retires
         # the old view rows first; update plans read those rows to preserve unchanged stored values.
         result = self._replace_rows(replace_plans, None, base_versions)
@@ -1828,7 +1834,7 @@ class TableVersion:
         # A descendant can depend on changed base columns even when this view has no rows to rewrite.
         result += self._propagate_to_views(
             [None if len(replace_plans) == 0 else self.version, *base_versions],
-            write,
+            propagate,
             base_membership_change=membership_change,
             print_stats=print_stats,
         )
@@ -1840,7 +1846,7 @@ class TableVersion:
         return result
 
     def _create_replace_plans(
-        self, base_versions: list[int | None], write: TableWrite, membership_change: bool
+        self, base_versions: list[int | None], propagate: ViewPropagationInfo, membership_change: bool
     ) -> list[exec.ExecNode]:
         """Create the plans that replace this view's rows derived from updated base rows.
 
@@ -1853,14 +1859,14 @@ class TableVersion:
         assert len(updated_bases) > 0  # the table of the write always has its version in base_versions
         # any and all are equivalent since all iterator columns share the same input columns meaning
         # if one is recomputed they all are. However any is more efficient since it can short circuit.
-        needs_iterator_reload = any(self.is_iterator_column(col) for col in write.updated_cols)
+        needs_iterator_reload = any(self.is_iterator_column(col) for col in propagate.updated_cols)
         if needs_iterator_reload:
             return [
                 Planner.create_view_load_plan(
-                    self.path, created_at_current_version=updated_bases, max_rowid=write.first_inserted_rowid
+                    self.path, created_at_current_version=updated_bases, max_rowid=propagate.first_inserted_rowid
                 )
             ]
-        recomputed_cols = [col for col in write.recomputed_cols if col.get_tbl().id == self.id]
+        recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
         if membership_change:
             return [
                 # rows already in the view that still satisfy the predicate; their stored columns that aren't
@@ -1873,7 +1879,7 @@ class TableVersion:
                     self.path,
                     created_at_current_version=updated_bases,
                     exclude_existing_rows=True,
-                    max_rowid=write.first_inserted_rowid,
+                    max_rowid=propagate.first_inserted_rowid,
                 ),
             ]
         if len(recomputed_cols) > 0:
