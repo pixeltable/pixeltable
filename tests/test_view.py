@@ -1569,6 +1569,23 @@ class TestView:
         assert sorted(r['own'] for r in v2.collect()) == [50, 90]
         assert sorted(r['own3'] for r in v3.collect()) == [51, 91]
 
+    def test_view_filter_on_unstored_column(self, db_root: DatabaseRoot) -> None:
+        """update() and batch_update() move rows in and out of a view whose filter reads an unstored computed column."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'n': pxt.Int}, primary_key='id')
+        t.add_computed_column(n1=t.n + 1, stored=False)
+        t.insert([{'id': 1, 'n': 1}, {'id': 2, 'n': 10}])
+        v = pxt.create_view(p('view'), t.where(t.n1 > 5))
+        assert [r['id'] for r in v.select(v.id).collect()] == [2]
+
+        t.update({'n': 10}, where=t.id == 1)
+        assert sorted(r['id'] for r in v.select(v.id).collect()) == [1, 2]
+        t.update({'n': 0}, where=t.id == 2)
+        assert [r['id'] for r in v.select(v.id).collect()] == [1]
+
+        t.batch_update([{'id': 1, 'n': 0}, {'id': 2, 'n': 10}, {'id': 3, 'n': 10}], if_not_exists='insert')
+        assert sorted(r['id'] for r in v.select(v.id).collect()) == [2, 3]
+
     def test_upsert_propagation(self, db_root: DatabaseRoot) -> None:
         """batch_update(if_not_exists='insert') propagates its updates and inserts to every kind of view, in one version
         of the table and of each view."""

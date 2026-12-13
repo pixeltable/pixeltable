@@ -58,11 +58,16 @@ class UpdatePlan(NamedTuple):
     # Data-versioned tables only: the rows to soft-delete before inserting their new versions
     # None for operational tables
     soft_delete_where_clause: sql.ColumnElement[bool] | None
-    # columns that are getting updated, including the recomputed ones
+
+    # The columns changed by the write operation, directly or transitively: the columns named in the update (assigned,
+    # or recomputed on request), and every column of the table and its views that transitively depends on them through
+    # a value expression or iterator arguments. Includes unstored columns and iterator columns.
     updated_cols: list[Column]
-    # user-visible columns that are being recomputed
+
+    # The stored, user-visible columns in updated_cols that the update doesn't assign.
     recomputed_cols: list[Column]
-    # columns the plan produces new values for
+
+    # columns for which the plan produces new values
     set_cols: list[Column]
 
 
@@ -617,7 +622,7 @@ class Planner:
 
     @classmethod
     def _build_update_columns(
-        cls, target: catalog.TableVersion, updated_cols: set[Column], recomputed_cols: set[Column], return_rows: bool
+        cls, target: catalog.TableVersion, assigned_cols: set[Column], recomputed_cols: set[Column], return_rows: bool
     ) -> tuple[list[Column], list[exprs.Expr], list[Column]]:
         """Classifies columns for an update plan and builds recomputed/remap expressions.
 
@@ -641,25 +646,25 @@ class Planner:
             if info.val_col is not None
         )
 
-        # We always need to update all indices on any updated/recomputed column
-        modified_base_cols = {c for c in updated_cols | recomputed_cols if c.get_tbl().id == target.id}
-        modified_val_cols = target.get_idx_val_columns(modified_base_cols)
-        recomputed_cols |= modified_val_cols
+        # We always need to update all indices on any assigned/recomputed column
+        target_updated_cols = {c for c in assigned_cols | recomputed_cols if c.get_tbl().id == target.id}
+        updated_val_cols = target.get_idx_val_columns(target_updated_cols)
+        recomputed_cols |= updated_val_cols
 
         # Building exclude lists for non-identity cols
-        unmodified_val_cols = target.idx_val_cols - modified_val_cols
+        unchanged_val_cols = target.idx_val_cols - updated_val_cols
 
         # we only need to recompute stored columns (unstored ones are substituted away)
         recomputed_cols -= {c for c in recomputed_cols if not c.is_stored}
-        recomputed_base_cols = {col for col in recomputed_cols if col.get_tbl().id == target.id}
+        target_recomputed_cols = {col for col in recomputed_cols if col.get_tbl().id == target.id}
 
-        # an unmodified val col is restored from its undo col if it has one, and otherwise keeps its value
+        # an unchanged val col is restored from its undo col if it has one, and otherwise keeps its value
         remapped_val_cols = {
             info.val_col
             for info in target.idxs.values()
-            if info.val_col in unmodified_val_cols and info.undo_col is not None
+            if info.val_col in unchanged_val_cols and info.undo_col is not None
         }
-        excluded = updated_cols | recomputed_cols | target.idx_undo_cols | remapped_val_cols
+        excluded = assigned_cols | recomputed_cols | target.idx_undo_cols | remapped_val_cols
         identity_cols = (
             [col for col in target.cols_by_id.values() if col.is_stored and col not in excluded]
             if target.is_data_versioned or return_rows
@@ -670,10 +675,11 @@ class Planner:
         select_list: list[exprs.Expr] = []
 
         recomputed_exprs = [
-            c.value_expr.copy().resolve_computed_cols(resolve_cols=recomputed_base_cols) for c in recomputed_base_cols
+            c.value_expr.copy().resolve_computed_cols(resolve_cols=target_recomputed_cols)
+            for c in target_recomputed_cols
         ]
-        # recomputed cols reference the new values of the updated cols
-        evaluated_cols.extend(recomputed_base_cols)
+        # recomputed cols reference the new values of the assigned cols
+        evaluated_cols.extend(target_recomputed_cols)
         select_list.extend(recomputed_exprs)
 
         # Mapping undo columns into corresponding value columns
@@ -698,8 +704,8 @@ class Planner:
         The plan:
         - retrieves rows that are visible at the current version of the table
         - materializes all stored columns and the update targets
-        - recomputes all computed columns that transitively depend on the updated columns and copies the values of
-          all other stored columns
+        - recomputes the recompute targets and all computed columns that transitively depend on the update or recompute
+          targets, and copies the values of all other stored columns
 
         Args:
             where: restricts the update to the rows satisfying this predicate, which must be expressible in SQL
@@ -711,13 +717,15 @@ class Planner:
         assert len(update_targets) == 0 or len(recompute_targets) == 0
 
         target = tbl.tbl_version.get()  # the one we need to update
-        # Updated cols are columns for which a new value is explicitly provided
-        # Recomputed cols are columns for which we need to compute a new value (not necessarily due to upstream change)
-        updated_cols = set(update_targets.keys())
-        recomputed_cols = set(recompute_targets) | target.get_dependent_columns(updated_cols | set(recompute_targets))
+        assigned_cols = set(update_targets.keys())
+        target_cols = [*update_targets.keys(), *recompute_targets]
+        # all transitively updated cols
+        updated_cols = list(dict.fromkeys([*target_cols, *target.get_dependent_columns(target_cols)]))
+        # a new set: _build_update_columns() mutates it
+        recomputed_cols = set(updated_cols) - assigned_cols
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
-            target, updated_cols, recomputed_cols, return_rows
+            target, assigned_cols, recomputed_cols, return_rows
         )
 
         cls.__check_valid_columns(target, recomputed_cols, 'updated in')
@@ -762,7 +770,7 @@ class Planner:
         return UpdatePlan(
             root=plan,
             soft_delete_where_clause=soft_delete_where_clause,
-            updated_cols=list(update_targets.keys()) + recomputed_user_cols,
+            updated_cols=updated_cols,
             recomputed_cols=recomputed_user_cols,
             set_cols=evaluated_cols,
             row_update_node=None,
@@ -933,7 +941,7 @@ class Planner:
         return_rows: bool,
     ) -> UpdatePlan:
         """Creates a plan to materialize the rows updated by batch, recomputing all computed columns that transitively
-        depend on the updated columns.
+        depend on the assigned columns.
 
         Args:
             return_rows: if True, the plan produces complete rows to be returned to the user
@@ -951,19 +959,22 @@ class Planner:
             key_vals = [tuple(row[col].val for col in pk_cols) for row in batch]
 
         # retrieve all stored cols and all target exprs
-        updated_cols = batch[0].keys() - target.primary_key_columns()
-        recomputed_cols = target.get_dependent_columns(updated_cols)
+        assigned_cols = batch[0].keys() - target.primary_key_columns()
+        # Materialize as a list once for stable iteration order across parallel lists
+        assigned_cols_list = list(assigned_cols)
+        # all transitively updated cols
+        updated_cols = [*assigned_cols_list, *target.get_dependent_columns(assigned_cols)]
+        # a new set: _build_update_columns() mutates it
+        recomputed_cols = set(updated_cols) - assigned_cols
 
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
-            target, updated_cols, recomputed_cols, return_rows
+            target, assigned_cols, recomputed_cols, return_rows
         )
 
-        # Materialize as a list once for stable iteration order across parallel lists
-        updated_cols_list = list(updated_cols)
-        # Prepend updated cols as ColumnRefs (RowUpdateNode modifies them in-place; no further substitution needed)
-        evaluated_cols: list[Column] = updated_cols_list + eval_cols
+        # Prepend assigned cols as ColumnRefs (RowUpdateNode modifies them in-place; no further substitution needed)
+        evaluated_cols: list[Column] = assigned_cols_list + eval_cols
         select_list: list[exprs.Expr] = [
-            exprs.ColumnRef(col.column_version_md()) for col in updated_cols_list
+            exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list
         ] + eval_exprs
 
         # ExecNode tree (from bottom to top):
@@ -972,15 +983,15 @@ class Planner:
         # - ExprEvalNode to evaluate the remaining output exprs
         analyzer = Analyzer(FromClause(tbls=[tbl]), select_list)
 
-        # SqlLookupNode reads the old row values, and RowUpdateNode then writes the new values of the updated cols
-        # into their ColumnRef slots. Anything else that reads an updated col must therefore be evaluated by
+        # SqlLookupNode reads the old row values, and RowUpdateNode then writes the new values of the assigned cols
+        # into their ColumnRef slots. Anything else that reads an assigned col must therefore be evaluated by
         # ExprEvalNode; excluding it here makes the traversal descend into it and fetch its inputs instead.
         def is_sql_expr(e: exprs.Expr) -> bool:
             if not analyzer.sql_elements.contains(e):
                 return False
             if isinstance(e, exprs.ColumnRef):
                 return True
-            return not any(ref.col in updated_cols for ref in e.subexprs(expr_class=exprs.ColumnRef))
+            return not any(ref.col in assigned_cols for ref in e.subexprs(expr_class=exprs.ColumnRef))
 
         sql_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_expr, traverse_matches=False))
         row_builder = exprs.RowBuilder(analyzer.all_exprs, [], sql_exprs)
@@ -1000,7 +1011,7 @@ class Planner:
             cell_md_col_refs=cell_md_col_refs,
             deleted_at_current_version=[tbl.tbl_version] if target.is_data_versioned else None,
         )
-        col_vals = [{col: row[col].val for col in updated_cols} for row in batch]
+        col_vals = [{col: row[col].val for col in assigned_cols} for row in batch]
         row_update_node = exec.RowUpdateNode(tbl, key_vals, len(rowids) > 0, col_vals, row_builder, sql_lookup_node)
         plan: exec.ExecNode = row_update_node
         if not cls._is_contained_in(analyzer.select_list, sql_exprs):
@@ -1025,7 +1036,7 @@ class Planner:
         return UpdatePlan(
             root=plan,
             soft_delete_where_clause=sql_lookup_node.where_clause_element if target.is_data_versioned else None,
-            updated_cols=updated_cols_list + recomputed_user_cols,
+            updated_cols=updated_cols,
             recomputed_cols=recomputed_user_cols,
             set_cols=evaluated_cols,
             row_update_node=row_update_node,
@@ -1035,13 +1046,13 @@ class Planner:
     def create_view_update_plan(
         cls,
         view: catalog.TableVersionPath,
-        recompute_targets: list[catalog.Column],
+        recomputed_cols: list[catalog.Column],
         created_at_current_version: list[catalog.TableVersionHandle],
     ) -> exec.ExecNode:
         """Creates a plan to materialize updated rows for a view, given that the base table has been updated.
         The plan:
         - retrieves the view rows that were deleted at its current version and satisfy the view predicate
-        - materializes all stored columns and the update targets
+        - materializes all stored columns and recomputed_cols
 
         TODO: unify with create_view_load_plan()
 
@@ -1055,10 +1066,8 @@ class Planner:
         assert isinstance(view, catalog.TableVersionPath)
         assert view.is_view
         target = view.tbl_version.get()
-        recomputed_cols = set(recompute_targets)
-
         eval_cols, select_list, identity_cols = cls._build_update_columns(
-            target, set(), recomputed_cols, return_rows=False
+            target, set(), set(recomputed_cols), return_rows=False
         )
         # Read the just-expired rows (v_max == current_version) to copy stored column values
         plan = cls.create_query_plan(
