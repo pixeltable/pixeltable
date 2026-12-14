@@ -251,9 +251,14 @@ wrappers into `src/generated/`, which takes Python with this repository's `pixel
 ```bash
 npm run build        # generate the wrappers, then compile src/ to dist/
 npm run typecheck    # type-check src/, test/types.ts and examples/
-npm test             # encoding and installer tests, run from the sources
-npm run generate     # the wrappers alone, which typecheck and test need
+npm test             # every test, the proxy tests included
+npm run generate     # the wrappers alone, which typecheck needs
 ```
+
+`test/proxy.test.ts` starts a local proxy with `pxt localproxy start`, creates the tables of `test/proxy/app.tsx` in it
+with `pxt schema update`, reads and writes them, and deletes the proxy, so that a change on the Python side that breaks
+the SDK fails it. It needs the build, which `test/proxy/app.tsx` imports as `@pixeltable/sdk`, and `pxt` on PATH with
+the serve extra. The other tests run from the sources.
 
 `test/types.ts` is never run: each `@ts-expect-error` in it must catch a schema mistake at compile time.
 `examples/films/` is a project to apply with `pxt schema update app.tsx <target>`; its `file:` dependency on this
@@ -261,15 +266,8 @@ package takes the built `dist/`. `tests/test_typescript_models.py` checks that e
 wrapper form, and that `src/rpc.ts` speaks this Pixeltable's protocol version.
 
 The `typescript` legs of `.github/workflows/pytest.yml` (on Node 22.19 and 24) run on every pull request and in the
-merge queue, since a change on the Python side can break the SDK:
-- they build, test and pack the package, and run `test/smoke/smoke.mjs` from the packed package under Node, and under
-  Bun and Deno on one leg;
-- they apply `test/e2e/app.tsx` to a local proxy and run `test/e2e/run.ts` against it:
-
-```bash
-cd test/e2e && pxt localproxy start ts-e2e && pxt schema update app.tsx pxt://local:ts-e2e
-node --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
-```
+merge queue, since a change on the Python side can break the SDK. They build the package and run `npm test`, then pack
+it and run `test/smoke/smoke.mjs` from the packed package under Node, and under Bun and Deno on one leg.
 
 `typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes.
 

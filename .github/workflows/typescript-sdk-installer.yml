@@ -60,7 +60,7 @@ jobs:
           PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
         run: npx pxt --version
       - name: The environment has ffmpeg, and its first daemon start succeeds
-        working-directory: ${{ github.workspace }}/packages/typescript-sdk/test/e2e
+        working-directory: ${{ github.workspace }}/packages/typescript-sdk/test/proxy
         env:
           PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome

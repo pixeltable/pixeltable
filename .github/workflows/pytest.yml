@@ -303,19 +303,19 @@ jobs:
       - name: Test the TypeScript SDK
         # The SDK speaks the daemon's /rpc protocol with Python's own dict forms, so a change on the Python side can
         # break it: a PROTOCOL_VERSION bump, a change to an Expr.as_dict() form or to table metadata, or a function
-        # signature that the generated wrappers cannot type.
+        # signature that the generated wrappers cannot type. The build generates the wrappers, and the proxy tests
+        # (test/proxy.test.ts) import the built package.
         if: ${{ matrix.test-category == 'typescript' }}
         working-directory: packages/typescript-sdk
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run generate
+          npm run build
           npm run typecheck
           npm test
       - name: Smoke-test the packed TypeScript SDK
         if: ${{ matrix.test-category == 'typescript' }}
         working-directory: packages/typescript-sdk
         run: |
-          npm run build
           npm pack --pack-destination "$RUNNER_TEMP"
           mkdir "$RUNNER_TEMP/smoke"
           cp test/smoke/smoke.mjs "$RUNNER_TEMP/smoke"
@@ -328,16 +328,6 @@ jobs:
             npx --yes bun@1.4.5 smoke.mjs
             npx --yes deno@2.9.6 run --allow-all smoke.mjs
           fi
-      - name: Run the TypeScript SDK's end-to-end test
-        # On the package that the step above built: test/e2e/app.tsx applied to a local proxy, and test/e2e/run.ts
-        # reading and writing its tables
-        if: ${{ matrix.test-category == 'typescript' }}
-        working-directory: packages/typescript-sdk/test/e2e
-        run: |
-          pxt localproxy start ts-e2e
-          trap 'pxt localproxy stop ts-e2e || true' EXIT
-          pxt schema update app.tsx pxt://local:ts-e2e
-          node --disable-warning=ExperimentalWarning --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
       - name: Run the notebook tests
         if: ${{ matrix.test-category == 'ipynb' }}
         run: |

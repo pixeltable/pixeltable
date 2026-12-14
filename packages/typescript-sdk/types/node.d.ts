@@ -115,7 +115,13 @@ declare module 'node:child_process' {
     command: string,
     args: readonly string[],
     options?: Options & { readonly encoding?: 'utf8' },
-  ): { readonly status: number | null; readonly signal: string | null; readonly error?: Error; readonly stdout: string };
+  ): {
+    readonly status: number | null;
+    readonly signal: string | null;
+    readonly error?: Error;
+    readonly stdout: string;
+    readonly stderr: string;
+  };
 }
 
 declare module 'node:crypto' {
@@ -170,6 +176,8 @@ declare module 'node:module' {
 
 declare module 'node:test' {
   export function test(name: string, fn: () => void | Promise<void>): void;
+  export function before(fn: () => void | Promise<void>): void;
+  export function after(fn: () => void | Promise<void>): void;
 }
 
 declare module 'node:assert/strict' {
