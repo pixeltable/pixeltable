@@ -609,13 +609,11 @@ def missing_package(e: RequestFailedError) -> str | None:
     """The pip name of the Pixeltable optional package that e reports missing, or None for any other error."""
     if e.error_code != 'PACKAGE_NOT_INSTALLED':
         return None
-    m = re.search(r'`pip install -U ([^`\s]+)`', e.detail)
-    if m is None:
-        return None
-    # imported only here, since it loads Pixeltable
-    from pixeltable.env import OPTIONAL_PACKAGES
-
-    return m[1] if m[1] in OPTIONAL_PACKAGES.values() else None
+    # The daemon reports PACKAGE_NOT_INSTALLED for registered optional packages only (Env.require_package(),
+    # schema._missing_package()), so the client needs no copy of the registry, nor an import of pixeltable for one.
+    # The name pattern keeps a malformed message from reaching pip as an option.
+    m = re.search(r'`pip install -U ([A-Za-z0-9][A-Za-z0-9._-]*)`', e.detail)
+    return None if m is None else m[1]
 
 
 def install_into_ts_sdk_environment(package: str) -> None:

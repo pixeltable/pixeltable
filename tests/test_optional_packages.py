@@ -3,6 +3,7 @@ environment that @pixeltable/sdk's `npx pxt` sets up."""
 
 import importlib.util
 import pathlib
+import subprocess
 import sys
 
 import numpy as np
@@ -92,21 +93,43 @@ class TestOptionalPackages:
         assert schema._missing_package('app.py', chain(ModuleNotFoundError(name='not_a_pixeltable_package'))) is None
         assert schema._missing_package('app.py', chain(ValueError('not a missing package'))) is None
 
-    def test_cli_installs_only_a_registered_package_in_the_sdk_environment(
+    def test_cli_installs_a_reported_package_only_in_the_sdk_environment(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The CLI installs a package that the daemon reports missing only in the environment that @pixeltable/sdk set
-        up, and only a Pixeltable optional package."""
+        """The CLI installs a package that the daemon reports missing, as PACKAGE_NOT_INSTALLED, only in the environment
+        that @pixeltable/sdk set up."""
 
         def error(code: str, detail: str) -> cli_utils.RequestFailedError:
             return cli_utils.RequestFailedError(detail, error_code=code, detail=detail)
 
         hint = 'requires the `transformers` package. To install it, run: `pip install -U {}`'
         assert cli_utils.missing_package(error('PACKAGE_NOT_INSTALLED', hint.format('transformers'))) == 'transformers'
-        assert cli_utils.missing_package(error('PACKAGE_NOT_INSTALLED', hint.format('evil-package'))) is None
+        missing = cli_utils.missing_package(error('PACKAGE_NOT_INSTALLED', hint.format('sentence-transformers')))
+        assert missing == 'sentence-transformers'
         assert cli_utils.missing_package(error('INVALID_SCHEMA', hint.format('transformers'))) is None
+        # never a pip option
+        assert cli_utils.missing_package(error('PACKAGE_NOT_INSTALLED', hint.format('--index-url=http://x'))) is None
 
         monkeypatch.setattr(sys, 'prefix', str(tmp_path))
         assert not cli_utils.in_ts_sdk_environment()
         (tmp_path / 'pixeltable-ts-sdk.json').write_text('{}', encoding='utf-8')
         assert cli_utils.in_ts_sdk_environment()
+
+    def test_cli_client_loads_no_pixeltable(self) -> None:
+        """The CLI client, its commands and its handling of a missing package load nothing of pixeltable, whose import
+        takes about a second; `pxt functions` alone imports it, to list a project's functions."""
+        script = """
+import importlib, pkgutil, sys
+import pixeltable_cli.client.main
+from pixeltable_cli.client import commands, utils
+for m in pkgutil.iter_modules(commands.__path__):
+    if m.name != 'functions':
+        importlib.import_module(f'pixeltable_cli.client.commands.{m.name}')
+hint = 'To install it, run: `pip install -U transformers`'
+error = utils.RequestFailedError(hint, error_code='PACKAGE_NOT_INSTALLED', detail=hint)
+assert utils.missing_package(error) == 'transformers'
+utils.in_ts_sdk_environment()
+print(sorted(m for m in sys.modules if m == 'pixeltable' or m.startswith('pixeltable.')))
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
+        assert result.stdout.strip() == '[]', result.stdout
