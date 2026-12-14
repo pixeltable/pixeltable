@@ -51,7 +51,8 @@ class MatrixConfig(NamedTuple):
 
     @property
     def display_name(self) -> str:
-        return f'{self.display_name_prefix}, {self.os}, {self.python_version}'
+        name = f'{self.display_name_prefix}, {self.os}, {self.python_version}'
+        return f'{name}, node-{self.node_version.split(".")[0]}' if self.node_version else name
 
     @property
     def matrix_entry(self) -> dict[str, str]:
@@ -88,9 +89,7 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
         MatrixConfig('minimal', 'py', MAIN_PLATFORM, '3.15', uv_options='--no-dev'),
         MatrixConfig('minimum-deps', 'py', MAIN_PLATFORM, '3.11', uv_options='--no-dev --resolution lowest-direct'),
         *(
-            MatrixConfig(
-                f'typescript-node-{node}', 'typescript', MAIN_PLATFORM, '3.11', uv_options='--no-dev', node_version=node
-            )
+            MatrixConfig('typescript', 'typescript', MAIN_PLATFORM, '3.11', uv_options='--no-dev', node_version=node)
             for node in NODE_VERSIONS
         ),
     ]
