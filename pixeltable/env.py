@@ -164,6 +164,7 @@ OPTIONAL_PACKAGES: dict[str, str] = {
     'opentelemetry.exporter.otlp.proto.grpc': 'opentelemetry-exporter-otlp-proto-grpc',
     'opentelemetry.exporter.otlp.proto.http': 'opentelemetry-exporter-otlp-proto-http',
     'opentelemetry.instrumentation.fastapi': 'opentelemetry-instrumentation-fastapi',
+    'opentelemetry.instrumentation.logging': 'opentelemetry-instrumentation-logging',
     'opentelemetry.instrumentation.pixeltable': 'opentelemetry-instrumentation-pixeltable',
     'opentelemetry.instrumentation.sqlalchemy': 'opentelemetry-instrumentation-sqlalchemy',
     'opentelemetry.sdk': 'opentelemetry-sdk',
