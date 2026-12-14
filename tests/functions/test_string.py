@@ -416,6 +416,19 @@ class TestString:
             assert isinstance(row['text'], str)
             assert len(row['text']) > 0
 
+    def test_strip_unicode_whitespace(self, uses_db: None) -> None:
+        """`strip`/`lstrip`/`rstrip` without `chars` remove all Unicode whitespace on the SQL path, as in Python
+        (text extracted from PDFs and web pages routinely has no-break and ideographic spaces).
+        """
+        strs = ['\u00a0 abc \u00a0', '\u3000\u0627\u0644\u0639\u0631\u0628\u064a\u0629\u2003', '\x85x\x1c', ' a ']
+        t = pxt.create_table('test_tbl', {'idx': pxt.Int | None, 's': pxt.String | None})
+        validate_update_status(t.insert({'idx': i, 's': s} for i, s in enumerate(strs)), expected_rows=len(strs))
+
+        for pxt_fn, str_fn in [(strip, str.strip), (lstrip, str.lstrip), (rstrip, str.rstrip)]:
+            expected = [str_fn(s) for s in strs]
+            assert t.order_by(t.idx).select(out=pxt_fn(t.s)).collect()['out'] == expected, pxt_fn
+            assert t.order_by(t.idx).select(out=pxt_fn(noop_str(t.s))).collect()['out'] == expected, pxt_fn
+
     UNICODE_STRS = ('café', 'ñoño', 'ÀÉÎÕÜ')
 
     def test_unicode_case(self, uses_db: None) -> None:
