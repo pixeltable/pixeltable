@@ -258,11 +258,11 @@ npm run generate     # the wrappers alone, which typecheck and test need
 package takes the built `dist/`. `tests/test_typescript_models.py` checks that every built-in function still has a
 wrapper form, and that `src/rpc.ts` speaks this Pixeltable's protocol version.
 
-`.github/workflows/typescript-sdk.yml` runs on every pull request, since a change on the Python side can break the
-SDK:
-- it builds, tests and packs the package, and runs `test/smoke/smoke.mjs` from the packed package under Node, Bun and
-  Deno;
-- it applies `test/e2e/app.tsx` to a local proxy and runs `test/e2e/run.ts` against it:
+The `typescript` legs of `.github/workflows/pytest.yml` (on Node 22.19 and 24) run on every pull request and in the
+merge queue, since a change on the Python side can break the SDK:
+- they build, test and pack the package, and run `test/smoke/smoke.mjs` from the packed package under Node, and under
+  Bun and Deno on one leg;
+- they apply `test/e2e/app.tsx` to a local proxy and run `test/e2e/run.ts` against it:
 
 ```bash
 cd test/e2e && pxt localproxy start ts-e2e && pxt schema update app.tsx pxt://local:ts-e2e

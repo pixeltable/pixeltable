@@ -27,6 +27,9 @@ ALL_PLATFORMS = (MAIN_PLATFORM, *BASIC_PLATFORMS)
 EXPENSIVE_PLATFORMS = ('ubuntu-small-t4',)
 ALTERNATIVE_PLATFORMS = ('ubuntu-26.04-arm', 'macos-26-intel')
 LARGE_PLATFORM = 'ubuntu-large'  # A paid runner, for the resource_intensive tests and notebooks only
+# conda-forge nodejs versions for the TypeScript SDK: the oldest build at or above its engines floor (22.18), and the
+# newest LTS line
+NODE_VERSIONS = ('22.19', '24')
 
 # The GitHub event names that pytest.yml is triggered on
 TRIGGERS = ('pull_request', 'merge_group', 'schedule', 'workflow_dispatch')
@@ -37,7 +40,7 @@ LARGE_RUNNER_XDIST_WORKERS = '2'
 
 class MatrixConfig(NamedTuple):
     display_name_prefix: str
-    test_category: Literal['py', 'ipynb', 'lint', 'random-ops', 'otel']
+    test_category: Literal['py', 'ipynb', 'lint', 'random-ops', 'otel', 'typescript']
     os: str
     python_version: str
     uv_options: str = ''
@@ -45,6 +48,7 @@ class MatrixConfig(NamedTuple):
     xdist_workers: str = DEFAULT_XDIST_WORKERS
     pre_test_cmd: str = ''  # Extra bash command to be run just before tests
     random_ops_seconds: int = 1800
+    node_version: str = ''  # For the typescript category
 
     @property
     def display_name(self) -> str:
@@ -62,6 +66,7 @@ class MatrixConfig(NamedTuple):
             'xdist-workers': self.xdist_workers,
             'pre-test-cmd': self.pre_test_cmd,
             'random-ops-seconds': str(self.random_ops_seconds),
+            'node-version': self.node_version,
         }
 
 
@@ -76,12 +81,19 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
     assert trigger in TRIGGERS, trigger
 
     # Run on every trigger: static checks, plus the tests under a no-dev-dependencies install on the oldest and newest
-    # Python, and once with required deps pinned to their minimum versions.
+    # Python, and once with required deps pinned to their minimum versions. Also the TypeScript SDK, which a change on
+    # the Python side can break, against a no-dev-dependencies install.
     configs = [
         MatrixConfig('static-checks', 'lint', MAIN_PLATFORM, '3.11'),
         MatrixConfig('minimal', 'py', MAIN_PLATFORM, '3.11', uv_options='--no-dev'),
         MatrixConfig('minimal', 'py', MAIN_PLATFORM, '3.15', uv_options='--no-dev'),
         MatrixConfig('minimum-deps', 'py', MAIN_PLATFORM, '3.11', uv_options='--no-dev --resolution lowest-direct'),
+        *(
+            MatrixConfig(
+                f'typescript-node-{node}', 'typescript', MAIN_PLATFORM, '3.11', uv_options='--no-dev', node_version=node
+            )
+            for node in NODE_VERSIONS
+        ),
     ]
 
     if trigger == 'pull_request':
