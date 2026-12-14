@@ -34,8 +34,9 @@ SUFFIXES = frozenset(('.ts', '.tsx', '.mts'))
 
 _EXPORT_VERSION = 1
 _NODE_TIMEOUT_S = 120
-# the first release whose Node.js strips TypeScript types without a flag
-_NODE_MIN_VERSION = (22, 18)
+# the TypeScript SDK's floor (its package.json's engines): Node.js strips TypeScript types without a flag from 22.18 on,
+# and 22.19 is conda-forge's oldest build since then, which CI tests
+_NODE_MIN_VERSION = (22, 19)
 _STDERR_TAIL_LINES = 20
 
 # runs from the project root, which resolves the package from its node_modules; a bigint, such as an int64 array
@@ -168,7 +169,8 @@ def _node(app_file: Path) -> str:
         found = '' if version == '' else f', and found Node.js {version}'
         raise excs.RequestError(
             excs.ErrorCode.INVALID_CONFIGURATION,
-            f'{app_file.name} is a TypeScript schema file, which needs Node.js 22.18 or later on PATH{found}',
+            f'{app_file.name} is a TypeScript schema file, which needs Node.js '
+            f'{_NODE_MIN_VERSION[0]}.{_NODE_MIN_VERSION[1]} or later on PATH{found}',
         )
     return node
 

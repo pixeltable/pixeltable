@@ -365,7 +365,7 @@ class TestTypescriptModels:
         monkeypatch.setenv('PATH', str(tmp_path))
         with pxt_raises(
             pxt.ErrorCode.INVALID_CONFIGURATION,
-            match=r'needs Node.js 22.18 or later on PATH, and found Node.js v20.19.0',
+            match=r'needs Node.js 22.19 or later on PATH, and found Node.js v20.19.0',
         ):
             typescript._export_models(tmp_path / 'app.ts', tmp_path)
 

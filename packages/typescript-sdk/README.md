@@ -210,7 +210,7 @@ holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 ## Installing
 
-`npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.18 or later.
+`npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.19 or later.
 
 `npx pxt` runs the Pixeltable CLI, which stays in Python, and needs no Python, pip or virtual environment from the
 user. Its first run sets up the environment the CLI runs in:

@@ -5,7 +5,7 @@
 #
 #   scripts/release-typescript-sdk.sh VERSION
 #
-# Needs Node.js 22.18 or later, a Python with this checkout's Pixeltable (the build generates the SDK's function
+# Needs Node.js 22.19 or later, a Python with this checkout's Pixeltable (the build generates the SDK's function
 # wrappers from it), and an npm login with the right to publish @pixeltable/sdk.
 
 VERSION="$1"
