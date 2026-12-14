@@ -89,6 +89,7 @@ declare module 'node:fs' {
   export function writeFileSync(path: string, data: string | Uint8Array): void;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function mkdtempSync(prefix: string): string;
+  export function readdirSync(path: string): string[];
   export function existsSync(path: string): boolean;
   export function statSync(path: string): { isFile(): boolean; readonly mtimeMs: number; readonly mode: number };
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
@@ -122,6 +123,7 @@ declare module 'node:crypto' {
     update(data: string | Uint8Array): ReturnType<typeof createHash>;
     digest(encoding: 'hex'): string;
   };
+  export function randomBytes(size: number): { toString(encoding: 'hex'): string };
 }
 
 declare module 'node:os' {

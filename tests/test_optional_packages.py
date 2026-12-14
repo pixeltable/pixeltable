@@ -14,6 +14,7 @@ import pixeltable as pxt
 from pixeltable import type_system as ts
 from pixeltable.catalog.model import schema
 from pixeltable.env import Env
+from pixeltable.functions import gemini
 from pixeltable_cli.client import utils as cli_utils
 
 from .utils import pxt_raises
@@ -36,20 +37,20 @@ def _(model: str) -> ts.ArrayType:
     return ts.ArrayType((4,), dtype=ts.FloatType(), nullable=False)
 
 
-def hide_imagehash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Makes require_package('imagehash') find the package missing."""
-    info = Env.get()._Env__optional_packages['imagehash']  # type: ignore[attr-defined]
+def hide_package(monkeypatch: pytest.MonkeyPatch, package: str = 'imagehash') -> None:
+    """Makes require_package(package) find the package missing."""
+    info = Env.get()._Env__optional_packages[package]  # type: ignore[attr-defined]
     monkeypatch.setattr(info, 'is_installed', False)
     find_spec = importlib.util.find_spec
     monkeypatch.setattr(
-        importlib.util, 'find_spec', lambda name, *args: None if name == 'imagehash' else find_spec(name, *args)
+        importlib.util, 'find_spec', lambda name, *args: None if name == package else find_spec(name, *args)
     )
 
 
 class TestOptionalPackages:
     def test_require_package(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """require_package() reports a missing package with its own error code and the pip command."""
-        hide_imagehash(monkeypatch)
+        hide_package(monkeypatch)
         with pxt_raises(
             pxt.ErrorCode.PACKAGE_NOT_INSTALLED,
             match=r'requires the `imagehash` package\. To install it, run: `pip install -U imagehash`',
@@ -59,9 +60,16 @@ class TestOptionalPackages:
     def test_using_reports_a_missing_package(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """using() on an overloaded function whose return type needs a missing package reports the package, rather
         than a signature that does not match."""
-        hide_imagehash(monkeypatch)
+        hide_package(monkeypatch)
         with pxt_raises(pxt.ErrorCode.PACKAGE_NOT_INSTALLED, match=r'requires the `imagehash` package'):
             embed.using(model='m')
+
+    def test_gemini_embedding_type_reports_google_genai(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """gemini.embed_content()'s return type reports google-genai missing itself, since where no google package is
+        installed at all, its import's error names only `google`, which is no registered package."""
+        hide_package(monkeypatch, 'google.genai')
+        with pxt_raises(pxt.ErrorCode.PACKAGE_NOT_INSTALLED, match=r'`pip install -U google-genai`'):
+            gemini.embed_content('hello', model='gemini-embedding-2')
 
     def test_schema_names_a_missing_package(self, init_env: None) -> None:
         """A schema whose evaluation fails for a missing optional package reports that package, with the pip command,

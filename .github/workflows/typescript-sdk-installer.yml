@@ -74,12 +74,20 @@ jobs:
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
       - name: A schema whose functions need an optional package installs it, the first time only
         working-directory: ${{ github.workspace }}/packages/typescript-sdk/examples/films
+        # bash, rather than the default bash -e, for pipefail
+        shell: bash
         env:
           PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
         run: |
-          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2> first.err
-          grep 'installing `transformers`' first.err
-          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2> second.err
-          ! grep 'installing' second.err
+          # the example's file: dependency on the SDK, which the build step above built
+          npm install --no-audit --no-fund
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2>&1 | tee first.log
+          grep 'installing `transformers`' first.log
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2>&1 | tee second.log
+          # an if, since bash -e ignores the status of a command that ! negates
+          if grep 'installing' second.log; then
+            echo 'The second check installed a package again.'
+            exit 1
+          fi
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop

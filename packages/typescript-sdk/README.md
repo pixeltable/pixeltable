@@ -217,15 +217,17 @@ user. Its first run sets up the environment the CLI runs in:
 1. It downloads micromamba and checks it against a SHA-256 shipped in the package. A `micromamba` on `PATH` is used
    instead, if there is one.
 2. It creates an environment with Python 3.12 and ffmpeg 7.1.1 from conda-forge, the ffmpeg Pixeltable's tests use.
-3. It installs the Pixeltable release of the SDK's own version: `@pixeltable/sdk` 0.7.27 installs `pixeltable==0.7.27`.
-   The SDK and the CLI are released together, from the same tag.
+3. It installs the Pixeltable release of the SDK's own version, with the serve extra that `pxt localproxy` needs:
+   `@pixeltable/sdk` 0.7.27 installs `pixeltable[serve]==0.7.27`. The SDK and the CLI are released together, from the
+   same tag.
 
 Later runs start at once. The environment is global, the same in every directory and project, in the user's cache:
 `~/Library/Caches/pixeltable/ts-sdk` on macOS, `~/.cache/pixeltable/ts-sdk` on Linux (or under `$XDG_CACHE_HOME`), and
 `%LOCALAPPDATA%\pixeltable\ts-sdk` on Windows. A new SDK version sets up its own environment beside the old one.
 
-`PIXELTABLE_REQUIREMENT` replaces the Pixeltable it installs with any pip requirement, or with `-e <path>` for a
-pixeltable checkout. An unreleased build of the SDK needs it.
+`PIXELTABLE_REQUIREMENT` replaces the Pixeltable it installs with any pip requirement, such as
+`pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <path>[serve]` for a pixeltable
+checkout; leave out `[serve]` if you won't run `pxt localproxy`. An unreleased build of the SDK needs it.
 
 A few of Pixeltable's functions need an optional package to work out their type, which `pxt schema` does as it reads
 the schema: `huggingface.clip` needs `transformers`, `huggingface.sentence_transformer` needs `sentence-transformers`,

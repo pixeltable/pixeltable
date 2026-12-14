@@ -6,7 +6,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,8 @@ const MICROMAMBA_RELEASES = 'https://github.com/mamba-org/micromamba-releases/re
 // a first run that has not finished in this long is taken to have died, and its lock to be stale
 const STALE_LOCK_MS = 30 * 60_000;
 const LOCK_POLL_MS = 1_000;
+// a takeover's guard is held for microseconds, so one this old was left by a process that died holding it
+const STALE_GUARD_MS = 10_000;
 const MARKER = 'pixeltable-ts-sdk.json';
 
 /** A failure to report as one line, without a stack trace. */
@@ -44,8 +46,8 @@ export interface Requirement {
 }
 
 /**
- * The Pixeltable that SDK version `version` pins: the release of the same version, which the same tag publishes.
- * PIXELTABLE_REQUIREMENT replaces it.
+ * The Pixeltable that SDK version `version` pins: the release of the same version, which the same tag publishes, with
+ * the serve extra, which `pxt localproxy` needs. PIXELTABLE_REQUIREMENT replaces it.
  */
 export function pixeltableRequirement(version: string, env: Env): Requirement {
   const override = env['PIXELTABLE_REQUIREMENT']?.trim();
@@ -56,10 +58,11 @@ export function pixeltableRequirement(version: string, env: Env): Requirement {
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
     throw new InstallerError(
       `@pixeltable/sdk ${version} is not a release, so it pins no Pixeltable. Set PIXELTABLE_REQUIREMENT to the ` +
-        'Pixeltable to install: a pip requirement, or -e <path> for a pixeltable checkout.',
+        'Pixeltable to install, with its serve extra for pxt localproxy: a pip requirement, or -e <path>[serve] for ' +
+        'a pixeltable checkout.',
     );
   }
-  return { requirement: `pixeltable==${version}`, key: version };
+  return { requirement: `pixeltable[serve]==${version}`, key: version };
 }
 
 /** The user cache directory that holds micromamba and the environments. */
@@ -122,10 +125,20 @@ export async function download(url: string, sha256: string, dest: string): Promi
     throw new InstallerError(`${url} has SHA-256 ${actual}, not the expected ${sha256}; it was not used.`);
   }
   mkdirSync(dirOf(dest), { recursive: true });
-  // written beside dest and renamed, so that dest is never a partial file
-  writeFileSync(`${dest}.partial`, bytes);
-  chmodSync(`${dest}.partial`, 0o755);
-  renameSync(`${dest}.partial`, dest);
+  // written beside dest and renamed, so that dest is never a partial file; under a name of this run's own, since first
+  // runs for different requirements share dest
+  const partial = `${dest}.${process.pid}-${randomBytes(4).toString('hex')}.partial`;
+  writeFileSync(partial, bytes);
+  chmodSync(partial, 0o755);
+  try {
+    renameSync(partial, dest);
+  } catch (e) {
+    rmSync(partial, { force: true });
+    // another run put the same checked binary there first, which Windows refuses to replace while it runs
+    if (!existsSync(dest)) {
+      throw e;
+    }
+  }
 }
 
 /** The micromamba on PATH, or the pinned release in the cache, downloaded on first use. */
@@ -149,25 +162,20 @@ async function micromamba(cache: string, platform: string, arch: string, env: En
  */
 export async function withLock<T>(path: string, fn: () => Promise<T>, staleMs = STALE_LOCK_MS): Promise<T> {
   mkdirSync(dirOf(path), { recursive: true });
+  // in the lock, so that a run whose lock was taken over as stale does not release its successor's
+  const token = `${process.pid}-${randomBytes(8).toString('hex')}`;
   let waited = false;
   for (;;) {
     try {
       mkdirSync(path);
       writeFileSync(`${path}/pid`, String(process.pid));
+      writeFileSync(`${path}/token`, token);
       break;
     } catch (e) {
       if ((e as { code?: unknown }).code !== 'EEXIST') {
         throw e;
       }
-      let age: number;
-      try {
-        age = Date.now() - statSync(path).mtimeMs;
-      } catch {
-        // released since mkdir() found it
-        continue;
-      }
-      if (age > staleMs || holderExited(path)) {
-        rmSync(path, { recursive: true, force: true });
+      if (takeOverStale(path, staleMs)) {
         continue;
       }
       if (!waited) {
@@ -180,7 +188,62 @@ export async function withLock<T>(path: string, fn: () => Promise<T>, staleMs = 
   try {
     return await fn();
   } finally {
-    rmSync(path, { recursive: true, force: true });
+    if (readOr(`${path}/token`) === token) {
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * Removes the lock at path if it is stale, and says whether to try for it again. Takeovers happen one at a time, under
+ * a guard, and each checks again under it: two runs that both found the same stale lock would otherwise both remove
+ * it, the second removing the lock that the first had made since.
+ */
+function takeOverStale(path: string, staleMs: number): boolean {
+  const guard = `${path}.takeover`;
+  try {
+    mkdirSync(guard);
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== 'EEXIST') {
+      throw e;
+    }
+    if (ageMs(guard) > STALE_GUARD_MS) {
+      rmSync(guard, { recursive: true, force: true });
+      return true;
+    }
+    return false;
+  }
+  try {
+    const age = ageMs(path);
+    // NaN: released since mkdir() found it
+    if (Number.isNaN(age)) {
+      return true;
+    }
+    if (age > staleMs || holderExited(path)) {
+      rmSync(path, { recursive: true, force: true });
+      return true;
+    }
+    return false;
+  } finally {
+    rmSync(guard, { recursive: true, force: true });
+  }
+}
+
+/** How long ago path was made, or NaN if it is gone. */
+function ageMs(path: string): number {
+  try {
+    return Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/** The text of the file at path, or undefined if there is none. */
+function readOr(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
   }
 }
 
@@ -230,11 +293,12 @@ export async function ensureEnvironment(
     log(`Setting up Pixeltable for TypeScript in ${envDir} (the first run only)`);
     const mm = await micromamba(cache, options.platform, options.arch, options.env);
     const conda = ['--override-channels', '--channel', 'conda-forge', PYTHON_SPEC, FFMPEG_SPEC];
-    run(mm, ['create', '--yes', '--prefix', envDir, ...conda], { ...options.env, MAMBA_ROOT_PREFIX: `${cache}/mamba` });
+    const mambaEnv = { ...options.env, MAMBA_ROOT_PREFIX: `${cache}/mamba` };
+    run('micromamba create', mm, ['create', '--yes', '--prefix', envDir, ...conda], mambaEnv);
     const python = options.platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
     const editable = /^(-e|--editable)\s+(.+)$/.exec(req.requirement);
     const target = editable === null ? [req.requirement] : ['--editable', editable[2]!];
-    run(python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', ...target], options.env);
+    run('pip install', python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', ...target], options.env);
     const marker = { requirement: req.requirement, conda: [PYTHON_SPEC, FFMPEG_SPEC], installed: new Date().toISOString() };
     writeFileSync(`${envDir}/${MARKER}`, JSON.stringify(marker));
   });
@@ -242,11 +306,12 @@ export async function ensureEnvironment(
 }
 
 /** Runs a setup step with its output on stderr, so that stdout carries only what pxt prints. */
-function run(command: string, args: readonly string[], env: Env): void {
+function run(step: string, command: string, args: readonly string[], env: Env): void {
   const result = spawnSync(command, args, { stdio: ['ignore', 2, 2], env });
   if (result.error !== undefined || result.status !== 0) {
     const how = result.error?.message ?? (result.signal ? `signal ${result.signal}` : `exit code ${result.status}`);
-    throw new InstallerError(`Setting up the environment failed: ${command} ${args.join(' ')} (${how})`);
+    // without the arguments, since PIXELTABLE_REQUIREMENT can be a URL with credentials
+    throw new InstallerError(`Setting up the environment failed at ${step} (${how}); its output is above.`);
   }
 }
 
