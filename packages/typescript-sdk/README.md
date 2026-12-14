@@ -271,9 +271,8 @@ node --import @pixeltable/sdk/register run.ts pxt://local:ts-e2e
 
 `typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes.
 
-`make release` publishes the package to npm right after it publishes Pixeltable to PyPI, at the same version, by
-running `scripts/release-typescript-sdk.sh <version>`. A pre-release, such as `0.4.0-pre.1`, is not published to npm. That script needs an `npm login` with the right to publish
-`@pixeltable/sdk`.
+`make release` publishes the package to npm after it publishes Pixeltable to PyPI, at the same version, with a script
+in the admin repository. A pre-release, such as `0.4.0-pre.1`, is not published to npm.
 
 ## Not in the prototype
 
