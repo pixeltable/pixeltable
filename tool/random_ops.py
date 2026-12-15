@@ -92,8 +92,6 @@ WRITE_OPS: TableOps = (
     ('drop_table', 0.25),
 )
 
-VIEW_OP_NAMES = {'create_view', 'rename_view', 'drop_view'}
-
 # Basic schema for all tables created by the random ops workloads. Additional columns may be added or removed as the
 # script progresses, but the basic columns (bc_*) will always be present.
 # For each non-nullable column, the script randomly decides whether to make it nullable.
@@ -603,7 +601,7 @@ class RandomTableOps(RandomOps):
         write_ops = WRITE_OPS
         if config.num_versioned_base_tables == 0:
             # TODO(PXT-1277): keep the view ops once views of operational tables are supported
-            write_ops = tuple(op for op in WRITE_OPS if op[0] not in VIEW_OP_NAMES)
+            write_ops = tuple((name, weight) for name, weight in WRITE_OPS if '_view' not in name)
         return READ_OPS + write_ops
 
     def get_random_base_tbl(self, allow_operational: bool = True) -> pxt.Table:
