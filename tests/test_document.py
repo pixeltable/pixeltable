@@ -386,29 +386,42 @@ class TestDocument:
                         _ = res[md_element]
             pxt.drop_table('chunks')
 
-    def test_doc_splitter_markdown_inline_elements(self, uses_db: None, tmp_path: Path) -> None:
-        # a heading that starts with bold text has no 'raw' on its first inline element, and inline code
-        # in a paragraph has no 'children'; neither may be dropped from the chunk text or heading metadata
-        text = (
-            '# **\u0627\u0644\u0645\u0642\u062f\u0645\u0629** and `code` *title*\n\n'
-            'Use `foo()` to call it.\n\n'
-            '## `bar` section\n\n'
-            '\u0646\u0635 \u0639\u0631\u0628\u064a \u0645\u0639 `baz`\n'
-        )
-        path = tmp_path / 'inline.md'
-        path.write_text(text, encoding='utf-8')
+    def test_doc_splitter_markdown_inline_elements(self, uses_db: None) -> None:
+        # headings that start with bold text have no 'raw' on their first inline element, and inline code
+        # has no 'children'; neither may be dropped from the chunk text or heading metadata
+        skip_test_if_not_installed('mistune')
+        path = next(p for p in get_documents() if p.endswith('inline-elements.md'))
         doc_t = pxt.create_table('docs', {'doc': pxt.Document | None})
-        doc_t.insert(doc=str(path))
+        doc_t.insert(doc=path)
         chunks_t = pxt.create_view(
             'chunks', doc_t, iterator=document_splitter(doc_t.doc, separators='heading', metadata='heading')
         )
         res = chunks_t.order_by(chunks_t.pos).select(chunks_t.text, chunks_t.heading).collect()
+        h1 = '\u0627\u0644\u0645\u0642\u062f\u0645\u0629 and code title'
         assert [r['heading'] for r in res] == [
-            {'h1': '\u0627\u0644\u0645\u0642\u062f\u0645\u0629 and code title'},
-            {'h1': '\u0627\u0644\u0645\u0642\u062f\u0645\u0629 and code title', 'h2': 'bar section'},
+            {'h1': h1},
+            {'h1': h1, 'h2': 'bar section'},
+            {'h1': h1, 'h2': 'bar section', 'h3': 'Link text with nested emphasis'},
+            {'h1': h1, 'h2': 'Section without inline markup'},
         ]
-        assert 'foo()' in res[0]['text']
-        assert 'baz' in res[1]['text']
+        # code spans, including one that contains backticks, survive without their delimiters
+        assert 'Use foo() to call it' in res[0]['text']
+        assert 'a `tick` inside' in res[0]['text']
+        assert res[1]['text'].endswith('\u0645\u0639 baz')
+        # nested emphasis, inline code within emphasis and list items
+        assert 'Plain paragraph with bold code and italic text.' in res[2]['text']
+        assert 'item with list_code' in res[2]['text']
+        assert '*' not in res[2]['text'] and '_' not in res[2]['text'].replace('list_code', '')
+
+        # paragraph separators emit code-only text as its own chunk
+        paragraph_t = pxt.create_view(
+            'paragraph_chunks',
+            doc_t,
+            iterator=document_splitter(doc_t.doc, separators='heading,paragraph', metadata='heading'),
+        )
+        texts = [r['text'] for r in paragraph_t.order_by(paragraph_t.pos).select(paragraph_t.text).collect()]
+        assert 'bar section' in texts
+        assert '\u0646\u0635 \u0639\u0631\u0628\u064a \u0645\u0639 baz' in texts
 
     def test_doc_splitter_txt(self, uses_db: None) -> None:
         """Test the document_splitter with a .txt file
