@@ -28,7 +28,7 @@ const MICROMAMBA_RELEASES = 'https://github.com/mamba-org/micromamba-releases/re
 
 const MARKER = 'pixeltable-ts-sdk.json';
 
-/** A failure to report as one line, without a stack trace. */
+/** A failure to report without a stack trace. */
 export class InstallerError extends Error {}
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -42,19 +42,18 @@ export interface Requirement {
 
 /**
  * The Pixeltable that SDK version `version` pins: the release of the same version, which the same tag publishes, with
- * the serve extra, which `pxt localproxy` needs. PIXELTABLE_REQUIREMENT replaces it.
+ * the serve extra, which `pxt localproxy` needs. PXT_TS_PIN replaces it.
  */
 export function pixeltableRequirement(version: string, env: Env): Requirement {
-  const override = env['PIXELTABLE_REQUIREMENT']?.trim();
+  const override = env['PXT_TS_PIN']?.trim();
   if (override) {
     const digest = createHash('sha256').update([override, PYTHON_SPEC, FFMPEG_SPEC].join('\n')).digest('hex');
     return { requirement: override, key: `custom-${digest.slice(0, 16)}` };
   }
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
     throw new InstallerError(
-      `@pixeltable/sdk ${version} is not a release, so it pins no Pixeltable. Set PIXELTABLE_REQUIREMENT to the ` +
-        'Pixeltable to install, with its serve extra for pxt localproxy: a pip requirement, or -e <path>[serve] for ' +
-        'a pixeltable checkout.',
+      `@pixeltable/sdk ${version} is a dev build of the Pixeltable TypeScript SDK. You must set PXT_TS_PIN in order to ` +
+        "proceed; for example:\nexport PXT_TS_PIN='pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<sha>'",
     );
   }
   return { requirement: `pixeltable[serve]==${version}`, key: version };
@@ -225,7 +224,7 @@ function run(step: string, command: string, args: readonly string[], env: Env): 
   const result = spawnSync(command, args, { stdio: ['ignore', 2, 2], env });
   if (result.error !== undefined || result.status !== 0) {
     const how = result.error?.message ?? (result.signal ? `signal ${result.signal}` : `exit code ${result.status}`);
-    // without the arguments, since PIXELTABLE_REQUIREMENT can be a URL with credentials
+    // without the arguments, since PXT_TS_PIN can be a URL with credentials
     throw new InstallerError(`Setting up the environment failed at ${step} (${how}); its output is above.`);
   }
 }

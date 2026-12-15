@@ -64,12 +64,12 @@ jobs:
       - name: First run of npx pxt, which sets up the environment
         working-directory: ${{ runner.temp }}/app
         env:
-          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+          PXT_TS_PIN: -e ${{ github.workspace }}
         run: npx pxt --version
       - name: The environment has ffmpeg, and its first daemon start succeeds
         working-directory: ${{ github.workspace }}/packages/typescript-sdk/test/proxy
         env:
-          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+          PXT_TS_PIN: -e ${{ github.workspace }}
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
         run: |
           case "$RUNNER_OS" in
@@ -84,7 +84,7 @@ jobs:
         # bash, rather than the default bash -e, for pipefail
         shell: bash
         env:
-          PIXELTABLE_REQUIREMENT: -e ${{ github.workspace }}
+          PXT_TS_PIN: -e ${{ github.workspace }}
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
         run: |
           # the example's file: dependency on the SDK, which the build step above built

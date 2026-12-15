@@ -32,13 +32,16 @@ import {
 
 const scratch = (): string => mkdtempSync(`${tmpdir()}/pxt-installer-`);
 
-test('a release pins the Pixeltable of its own version, and PIXELTABLE_REQUIREMENT replaces it', () => {
+test('a release pins the Pixeltable of its own version, and PXT_TS_PIN replaces it', () => {
   assert.deepEqual(pixeltableRequirement('0.7.27', {}), { requirement: 'pixeltable[serve]==0.7.27', key: '0.7.27' });
-  const custom = pixeltableRequirement('0.7.27', { PIXELTABLE_REQUIREMENT: '-e /src/pixeltable' });
+  const custom = pixeltableRequirement('0.7.27', { PXT_TS_PIN: '-e /src/pixeltable' });
   assert.equal(custom.requirement, '-e /src/pixeltable');
   assert.ok(/^custom-[0-9a-f]{16}$/.test(custom.key));
-  assert.deepEqual(pixeltableRequirement('0.0.0-prototype', { PIXELTABLE_REQUIREMENT: '-e /src/pixeltable' }), custom);
-  assert.throws(() => pixeltableRequirement('0.0.0-prototype', {}), /0\.0\.0-prototype is not a release.*Set PIXELTABLE_REQUIREMENT/);
+  assert.deepEqual(pixeltableRequirement('0.0.0-prototype', { PXT_TS_PIN: '-e /src/pixeltable' }), custom);
+  assert.throws(
+    () => pixeltableRequirement('0.7.28-dev.1', {}),
+    /@pixeltable\/sdk 0\.7\.28-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
+  );
 });
 
 test("the environments live in the user's cache directory", () => {
