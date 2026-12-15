@@ -407,13 +407,19 @@ class document_splitter(pxt.PxtIterator):
         # accumulate pieces then join before emit to avoid quadratic complexity of string concatenation
         headings: dict[str, str] = {}  # current state of observed headings (level -> text)
 
+        def inline_text(el: dict) -> str:
+            # concatenate the text of all inline descendants (text and code spans), ignoring the formatting
+            if el['type'] in ('text', 'codespan'):
+                return el['raw']
+            return ''.join(inline_text(child) for child in el.get('children', []))
+
         def update_headings(heading: dict) -> None:
             # update current state
             nonlocal headings
             assert 'type' in heading and heading['type'] == 'heading'
             lint = heading['attrs']['level']
             level = f'h{lint}'
-            text = heading['children'][0]['raw'].strip()
+            text = inline_text(heading).strip()
             # remove the previously seen lower levels
             lower_levels = [lv for lv in headings if lv > level]
             for lv in lower_levels:
@@ -432,7 +438,7 @@ class document_splitter(pxt.PxtIterator):
             nonlocal accumulated_text, headings, emit_on_heading, emit_on_paragraph
             assert 'type' in el
 
-            if el['type'] == 'text':
+            if el['type'] in ('text', 'codespan'):
                 # accumulate text until we see a separator element
                 text = el['raw'].strip()
                 if len(text) > 0:

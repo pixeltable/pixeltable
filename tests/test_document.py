@@ -386,6 +386,30 @@ class TestDocument:
                         _ = res[md_element]
             pxt.drop_table('chunks')
 
+    def test_doc_splitter_markdown_inline_elements(self, uses_db: None, tmp_path: Path) -> None:
+        # a heading that starts with bold text has no 'raw' on its first inline element, and inline code
+        # in a paragraph has no 'children'; neither may be dropped from the chunk text or heading metadata
+        text = (
+            '# **\u0627\u0644\u0645\u0642\u062f\u0645\u0629** and `code` *title*\n\n'
+            'Use `foo()` to call it.\n\n'
+            '## `bar` section\n\n'
+            '\u0646\u0635 \u0639\u0631\u0628\u064a \u0645\u0639 `baz`\n'
+        )
+        path = tmp_path / 'inline.md'
+        path.write_text(text, encoding='utf-8')
+        doc_t = pxt.create_table('docs', {'doc': pxt.Document | None})
+        doc_t.insert(doc=str(path))
+        chunks_t = pxt.create_view(
+            'chunks', doc_t, iterator=document_splitter(doc_t.doc, separators='heading', metadata='heading')
+        )
+        res = chunks_t.order_by(chunks_t.pos).select(chunks_t.text, chunks_t.heading).collect()
+        assert [r['heading'] for r in res] == [
+            {'h1': '\u0627\u0644\u0645\u0642\u062f\u0645\u0629 and code title'},
+            {'h1': '\u0627\u0644\u0645\u0642\u062f\u0645\u0629 and code title', 'h2': 'bar section'},
+        ]
+        assert 'foo()' in res[0]['text']
+        assert 'baz' in res[1]['text']
+
     def test_doc_splitter_txt(self, uses_db: None) -> None:
         """Test the document_splitter with a .txt file
 
