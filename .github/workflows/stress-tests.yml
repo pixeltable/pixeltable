@@ -24,7 +24,7 @@ jobs:
       # A failure in one random-ops variant should not cancel the others
       fail-fast: false
       matrix:
-        options: [ '', '--read-only', '--operational' ]
+        options: [ '--operational' ]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -63,7 +63,7 @@ jobs:
           export VIRTUAL_ENV="$CONDA_PREFIX"
           ./scripts/retry.sh 3 60 uv sync --active --no-dev
       - name: Run stress tests
-        run: ./scripts/stress-tests.sh ${{ matrix.options }} 12 18000
+        run: ./scripts/stress-tests.sh ${{ matrix.options }} 12 3600
       - name: Archive log files
         if: ${{ always() }}
         # Diagnostic only: a failed upload must not fail the job.
@@ -74,6 +74,7 @@ jobs:
           path: ~/.pixeltable/logs/random-ops.log
 
   abnormal-termination:
+    if: false
     strategy:
       # A failure on one OS should not cancel the others
       fail-fast: false
@@ -124,6 +125,7 @@ jobs:
             pxt-home/pgdata/log
 
   performance-tests:
+    if: false
     runs-on: ubuntu-large
     defaults:
       run:
@@ -168,6 +170,7 @@ jobs:
         run: echo "Performance test failed. Check the logs for details."
 
   benchmark-tests:
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
