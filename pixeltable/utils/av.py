@@ -6,7 +6,6 @@ import logging
 import os
 import re
 import subprocess
-import time
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -216,7 +215,7 @@ def estimate_segment_duration(path: str, approx_decoded_bytes: int) -> float | N
     return frames_per_segment / fps
 
 
-def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+def run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess[str]:
     """
     Run ffmpeg with args and capture its output; raises subprocess.CalledProcessError on a nonzero exit status.
 
@@ -227,8 +226,7 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
 
     ffmpeg 7.1 and 8.0 have scheduler deadlocks, so an ffmpeg process that for a minute neither uses CPU time nor
     advances the frame count, output time or output size of its -progress reports is killed, and InternalError reports
-    its state and its last -progress report. timeout bounds the total running time; exceeding it raises
-    subprocess.TimeoutExpired.
+    its state and its last -progress report.
     """
     progress_path = TempStore.create_path(extension='.txt')
     cmd = ['ffmpeg', '-nostdin', '-progress', str(progress_path), *args]
@@ -238,7 +236,7 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         ) as proc:
             try:
-                stdout, stderr = _communicate(proc, cmd, timeout, progress_path)
+                stdout, stderr = _communicate(proc, cmd, progress_path)
             except BaseException:
                 # Popen.__exit__() waits for the process
                 proc.kill()
@@ -262,25 +260,16 @@ _PROGRESS_COUNTERS = ('frame=', 'out_time_us=', 'total_size=')
 _PROGRESS_TAIL_BYTES = 8192
 
 
-def _communicate(
-    proc: subprocess.Popen[str], cmd: list[str], timeout: float | None, progress_path: Path
-) -> tuple[str, str]:
-    """Return proc's stdout and stderr like Popen.communicate(); kill proc once it exceeds timeout or stalls."""
-    deadline = None if timeout is None else time.monotonic() + timeout
+def _communicate(proc: subprocess.Popen[str], cmd: list[str], progress_path: Path) -> tuple[str, str]:
+    """Return proc's stdout and stderr like Popen.communicate(), but kill proc and raise InternalError if it stalls."""
     cpu_seconds = 0.0
     counters: list[str] = []
     stalled_polls = 0
     while True:
-        poll_seconds = _STALL_POLL_SECONDS
-        if deadline is not None:
-            poll_seconds = max(0.0, min(poll_seconds, deadline - time.monotonic()))
         try:
-            return proc.communicate(timeout=poll_seconds)
+            return proc.communicate(timeout=_STALL_POLL_SECONDS)
         except subprocess.TimeoutExpired:
-            if deadline is not None and time.monotonic() >= deadline:
-                proc.kill()
-                stdout, stderr = proc.communicate()
-                raise subprocess.TimeoutExpired(cmd, timeout, stdout, stderr) from None
+            pass
         try:
             ps_proc = psutil.Process(proc.pid)
             with ps_proc.oneshot():

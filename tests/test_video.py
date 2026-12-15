@@ -4,7 +4,6 @@ import contextlib
 import math
 import os
 import platform
-import socket
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -2696,9 +2695,7 @@ class TestVideo:
         os.dup2(read_fd, 0)
         try:
             # a refused overwrite exits with status 1 before ffmpeg 6.1 and 0 from 6.1 on
-            stderr = av_utils.run_ffmpeg(
-                ['-i', get_video_files()[0], '-c', 'copy', str(output_path)], timeout=60
-            ).stderr
+            stderr = av_utils.run_ffmpeg(['-i', get_video_files()[0], '-c', 'copy', str(output_path)]).stderr
         except subprocess.CalledProcessError as e:
             stderr = e.stderr
         finally:
@@ -2709,26 +2706,28 @@ class TestVideo:
         assert os.read(read_fd, 2) == b'y\n'
         os.close(read_fd)
 
-    def test_run_ffmpeg_stall(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
-        # ffmpeg waits without using CPU time for input from a peer that never sends any
-        with socket.create_server(('127.0.0.1', 0)) as server:
-            port = server.getsockname()[1]
-            args = ['-f', 's16le', '-i', f'tcp://127.0.0.1:{port}', '-f', 'null', '-']
-            with pytest.raises(subprocess.TimeoutExpired):
-                av_utils.run_ffmpeg(args, timeout=2)
+    @pytest.mark.db_roots('local', reason='patches the stall window in the test process')
+    def test_ffmpeg_stall(self, uses_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # a 2 s stall window instead of 60 s
+        monkeypatch.setattr(av_utils, '_STALL_POLL_SECONDS', 0.5)
+        monkeypatch.setattr(av_utils, '_STALL_POLLS', 4)
+        video = generate_test_video(tmp_path, duration=4.0, size='320x180')
+        t = pxt.create_table('ffmpeg_stall', {'video': pxt.Video})
+        validate_update_status(t.insert([{'video': video}]), expected_rows=1)
 
-            monkeypatch.setattr(av_utils, '_STALL_POLL_SECONDS', 0.5)
-            monkeypatch.setattr(av_utils, '_STALL_POLLS', 3)
-            with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='ffmpeg made no progress for 2 seconds') as exc_info:
-                av_utils.run_ffmpeg(args)
-            assert 'Its last progress report: none' in str(exc_info.value)
-            assert f'tcp://127.0.0.1:{port}' in str(exc_info.value)
+        # at speed=0.001, realtime holds the second frame for 40 s, without CPU time or progress
+        stalled = t.video.ffmpeg_filter(vf='realtime=limit=3600:speed=0.001')
+        assert t.add_computed_column(stalled=stalled, on_error='ignore').num_excs == 1
+        res = t.select(t.stalled.errortype, t.stalled.errormsg).collect()
+        assert res['stalled_errortype'] == ['InternalError']
+        assert 'ffmpeg made no progress for 2 seconds' in res['stalled_errormsg'][0]
 
-        # realtime paces frames to the clock: little CPU time for longer than the stall window, but a rising frame count
-        result = av_utils.run_ffmpeg(
-            ['-f', 'lavfi', '-i', 'color=size=16x16:rate=10:duration=4', '-vf', 'realtime', '-f', 'null', '-']
+        # realtime paces the 4 s video with little CPU time, but the frame count rises; zerolatency makes x264 emit
+        # each frame right away instead of after its lookahead
+        paced = t.video.ffmpeg_filter(
+            vf='realtime', video_encoder='libx264', video_encoder_args={'tune': 'zerolatency'}
         )
-        assert result.returncode == 0
+        validate_update_status(t.add_computed_column(paced=paced), expected_rows=1)
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_ffmpeg_filter(self, uses_db: None) -> None:
