@@ -2685,7 +2685,7 @@ class TestVideo:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'transition duration.*exceeds duration'):
             u2.select(transition(u2.v1, u2.v2, duration=1.0)).collect()
 
-    def test_run_ffmpeg_ignores_stdin(self, tmp_path: Path) -> None:
+    def test_run_ffmpeg_ignores_stdin(self, init_env: None, tmp_path: Path) -> None:
         """ffmpeg's overwrite prompt must neither read nor wait on the caller's stdin."""
         output_path = tmp_path / 'existing.mp4'
         output_path.touch()
@@ -2709,7 +2709,7 @@ class TestVideo:
         assert os.read(read_fd, 2) == b'y\n'
         os.close(read_fd)
 
-    def test_run_ffmpeg_stall(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_run_ffmpeg_stall(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
         # ffmpeg waits without using CPU time for input from a peer that never sends any
         with socket.create_server(('127.0.0.1', 0)) as server:
             port = server.getsockname()[1]

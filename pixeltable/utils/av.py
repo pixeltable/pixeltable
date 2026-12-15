@@ -6,7 +6,6 @@ import logging
 import os
 import re
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, NoReturn
@@ -17,6 +16,7 @@ import psutil
 import pixeltable as pxt
 from pixeltable import exceptions as excs
 from pixeltable.env import Env
+from pixeltable.utils.local_store import TempStore
 
 _logger = logging.getLogger(__name__)
 
@@ -230,10 +230,8 @@ def run_ffmpeg(args: list[str], timeout: float | None = None) -> subprocess.Comp
     its state and its last -progress report. timeout bounds the total running time; exceeding it raises
     subprocess.TimeoutExpired.
     """
-    fd, progress_file = tempfile.mkstemp(prefix='ffmpeg-progress-', suffix='.txt')
-    os.close(fd)
-    progress_path = Path(progress_file)
-    cmd = ['ffmpeg', '-nostdin', '-progress', progress_file, *args]
+    progress_path = TempStore.create_path(extension='.txt')
+    cmd = ['ffmpeg', '-nostdin', '-progress', str(progress_path), *args]
     _logger.debug(f'running ffmpeg commandline: {" ".join(cmd)}')
     try:
         with subprocess.Popen(
