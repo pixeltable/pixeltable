@@ -167,7 +167,13 @@ class OperationalTableOps(RandomOps):
         keys = self.hot_keys()
         # batch_update() can't update media columns
         rows = [{k: v for k, v in self.make_row(key).items() if k != 'bc_image'} for key in keys]
-        status = t.batch_update(rows, if_not_exists='insert')
+        try:
+            status = t.batch_update(rows, if_not_exists='insert')
+        except pxt.RequestError as e:
+            if e.error_code != pxt.ErrorCode.CONSTRAINT_VIOLATION:
+                raise
+            # TODO(PXT-1930): remove once batch_update() handles a key that another worker inserts concurrently
+            return success(f'Could not upsert ids {keys} in {self.tbl_descr(t)}: another worker inserted one first.')
         stats = status.row_count_stats
         return success(
             f'Updated {stats.updated_rows} and inserted {stats.inserted_rows} rows in {self.tbl_descr(t)} '
