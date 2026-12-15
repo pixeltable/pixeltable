@@ -67,30 +67,29 @@ def is_expected(e: Exception) -> tuple[bool, str]:
     return False, sanitized
 
 
-# (operation_name, weight, is_read_op)
-TableOps = tuple[tuple[str, float, bool], ...]
+# (operation_name, weight)
+TableOps = tuple[tuple[str, float], ...]
 
-# List of table operations that can be performed by RandomTableOps.
-# The probability of selecting an operation is proportional to its weight. In read-only workers, only the operations
-# with is_read_op=True are considered.
-TABLE_OPS: TableOps = (
-    ('query', 100, True),
-    ('similarity_query', 20, True),
-    ('insert_rows', 30, False),
-    ('update_rows', 15, False),
-    ('update_hot_row', 15, False),
-    ('delete_rows', 15, False),
-    ('reinsert_hot_row', 5, False),
-    ('add_data_column', 5, False),
-    ('add_computed_column', 5, False),
-    ('drop_column', 3, False),
-    ('add_embedding_index', 2, False),
-    ('drop_embedding_index', 1, False),
-    ('create_view', 5, False),
-    ('rename_view', 5, False),
-    ('alter_column_nullable', 0.5, False),
-    ('drop_view', 1, False),
-    ('drop_table', 0.25, False),
+# Table operations that can be performed by RandomTableOps. The probability of selecting an operation is proportional
+# to its weight. Read-only workers run only READ_OPS; the other workers run READ_OPS and WRITE_OPS.
+READ_OPS: TableOps = (('query', 100), ('similarity_query', 20))
+
+WRITE_OPS: TableOps = (
+    ('insert_rows', 30),
+    ('update_rows', 15),
+    ('update_hot_row', 15),
+    ('delete_rows', 15),
+    ('reinsert_hot_row', 5),
+    ('add_data_column', 5),
+    ('add_computed_column', 5),
+    ('drop_column', 3),
+    ('add_embedding_index', 2),
+    ('drop_embedding_index', 1),
+    ('create_view', 5),
+    ('rename_view', 5),
+    ('alter_column_nullable', 0.5),
+    ('drop_view', 1),
+    ('drop_table', 0.25),
 )
 
 VIEW_OP_NAMES = {'create_view', 'rename_view', 'drop_view'}
@@ -172,8 +171,8 @@ class RandomOps:
     and how an operation picks its table in `get_random_tbl()`. This class provides the operations that are common to
     all workloads, and the machinery to select and run them.
 
-    Optionally, the worker can be configured to be read-only, in which case it will be limited to running queries (no
-    operations that modify table data or schemas).
+    Optionally, the worker can be read-only, in which case `table_ops()` limits it to running queries (no operations
+    that modify table data or schemas).
 
     At each iteration, the following steps take place:
     - Select a random operation. The operations will occur with varying frequencies as defined in `table_ops()`.
@@ -194,7 +193,7 @@ class RandomOps:
     def __init__(
         self,
         worker_id: int,
-        read_only: bool,
+        ops: TableOps,
         include_only_ops: list[str],
         exclude_ops: list[str],
         config: RandomOpsConfig,
@@ -202,11 +201,9 @@ class RandomOps:
         stats_file: str | None = None,
     ) -> None:
         self.worker_id = worker_id
-        self.read_only = read_only
         self.config = config
         self.stats_file = stats_file
-        table_ops = self.table_ops(config)
-        self._op_counts: dict[str, int] = {name: 0 for name, *_ in table_ops}
+        self._op_counts: dict[str, int] = {name: 0 for name, _ in ops}
         self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
         self._last_flush_ts: float = 0.0
 
@@ -216,11 +213,7 @@ class RandomOps:
         else:
             selected_ops = set(self._op_counts) - set(exclude_ops)
 
-        op_weights = {
-            (op_name, weight)
-            for op_name, weight, is_read_op in table_ops
-            if op_name in selected_ops and (is_read_op or not read_only)
-        }
+        op_weights = {(op_name, weight) for op_name, weight in ops if op_name in selected_ops}
 
         # Initialize random_ops.
         self.random_ops = []
@@ -257,8 +250,8 @@ class RandomOps:
         logging.getLogger('sqlalchemy.engine').setLevel(logging.INFO)
 
     @classmethod
-    def table_ops(cls, config: RandomOpsConfig) -> TableOps:
-        """Returns the operations of the workload with the given configuration, and their weights."""
+    def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
+        """Returns the operations, and their weights, of a worker with the given configuration."""
         raise NotImplementedError
 
     def get_random_tbl(self, allow_view: bool = True) -> pxt.Table | None:
@@ -528,7 +521,14 @@ class RandomOps:
         os.environ['PXTTEST_RANDOM_TBL_OPS'] = str(worker_id)
         config = cls.CONFIG_CLS(**json.loads(config_str))
 
-        ops = cls(worker_id, read_only, include_only_ops or [], exclude_ops or [], config, stats_file=stats_file)
+        worker = cls(
+            worker_id,
+            cls.table_ops(config, read_only),
+            include_only_ops or [],
+            exclude_ops or [],
+            config,
+            stats_file=stats_file,
+        )
 
         def _handle_sigterm(*_: object) -> None:
             raise SystemExit(0)
@@ -538,11 +538,11 @@ class RandomOps:
         signal.signal(signal.SIGTERM, _handle_sigterm)
 
         try:
-            ops.run()
+            worker.run()
         except KeyboardInterrupt:
             pass
         finally:
-            ops._flush_stats(force=True)
+            worker._flush_stats(force=True)
 
 
 class RandomTableOps(RandomOps):
@@ -572,7 +572,7 @@ class RandomTableOps(RandomOps):
     def __init__(
         self,
         worker_id: int,
-        read_only: bool,
+        ops: TableOps,
         include_only_ops: list[str],
         exclude_ops: list[str],
         config: RandomOpsConfig,
@@ -582,15 +582,18 @@ class RandomTableOps(RandomOps):
         assert isinstance(config, RandomTableOpsConfig)
         self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
         self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
-        super().__init__(worker_id, read_only, include_only_ops, exclude_ops, config, stats_file=stats_file)
+        super().__init__(worker_id, ops, include_only_ops, exclude_ops, config, stats_file=stats_file)
 
     @classmethod
-    def table_ops(cls, config: RandomOpsConfig) -> TableOps:
+    def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
         assert isinstance(config, RandomTableOpsConfig)
+        if read_only:
+            return READ_OPS
+        write_ops = WRITE_OPS
         if config.num_versioned_base_tables == 0:
             # TODO(PXT-1277): keep the view ops once views of operational tables are supported
-            return tuple(op for op in TABLE_OPS if op[0] not in VIEW_OP_NAMES)
-        return TABLE_OPS
+            write_ops = tuple(op for op in WRITE_OPS if op[0] not in VIEW_OP_NAMES)
+        return READ_OPS + write_ops
 
     def get_random_tbl(
         self, allow_view: bool = True, allow_base_tbl: bool = True, allow_operational: bool = True
@@ -680,7 +683,7 @@ class RandomTableOps(RandomOps):
 
 
 def _print_stats(stats_files: list[Path], table_ops: TableOps) -> None:
-    total_ops: dict[str, int] = {name: 0 for name, *_ in table_ops}
+    total_ops: dict[str, int] = {name: 0 for name, _ in table_ops}
     # op_name -> {sanitized_msg -> count}
     total_err_detail: dict[str, dict[str, int]] = {}
     for path in stats_files:
@@ -782,8 +785,8 @@ def main(ops_cls: type[RandomOps]) -> None:
         print(f'-D: {config_error}')
         sys.exit(1)
 
-    table_ops = ops_cls.table_ops(config)
-    op_names = {name for name, *_ in table_ops}
+    table_ops = ops_cls.table_ops(config, read_only=False)
+    op_names = {name for name, _ in table_ops}
     if args.exclude is not None:
         for op_name in args.exclude:
             if op_name not in op_names:

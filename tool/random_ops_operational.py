@@ -14,31 +14,36 @@ from pixeltable.config import Config
 from tool.random_ops import INITIAL_ROWS, OpResult, RandomOps, RandomOpsConfig, TableOps, main, success
 from tool.random_ops_udfs import slow_scale
 
-# (operation_name, weight, is_read_op); see random_ops.TABLE_OPS
-TABLE_OPS: TableOps = (
-    # point reads and writes by primary key, on a few hot keys that all workers write to
-    ('query_hot_row', 30, True),
-    ('update_hot_row', 15, False),
-    ('reinsert_hot_row', 5, False),
-    ('insert_hot_rows', 10, False),
-    ('upsert_hot_rows', 10, False),
-    # inserts of new keys, which make the tables grow
-    ('insert_rows', 30, False),
-    # reads and writes that scan the whole table
-    ('query', 5, True),
-    ('count_rows', 5, True),
-    ('update_rows', 10, False),
-    ('delete_rows', 10, False),
+# See random_ops.READ_OPS and random_ops.WRITE_OPS
+READ_OPS: TableOps = (
+    # a point read by primary key, on a few hot keys that all workers write to
+    ('query_hot_row', 30),
+    # reads that scan the whole table
+    ('query', 5),
+    ('count_rows', 5),
     # a query that uses the embedding index, if the table has one
-    ('similarity_query', 10, True),
+    ('similarity_query', 10),
+)
+
+WRITE_OPS: TableOps = (
+    # point writes by primary key, on a few hot keys that all workers write to
+    ('update_hot_row', 15),
+    ('reinsert_hot_row', 5),
+    ('insert_hot_rows', 10),
+    ('upsert_hot_rows', 10),
+    # inserts of new keys, which make the tables grow
+    ('insert_rows', 30),
+    # writes that scan the whole table
+    ('update_rows', 10),
+    ('delete_rows', 10),
     # schema changes, which take longer as the tables grow
-    ('add_data_column', 3, False),
-    ('add_computed_column', 0.5, False),
-    ('drop_column', 2, False),
-    ('add_embedding_index', 0.25, False),
-    ('drop_embedding_index', 0.25, False),
-    ('alter_column_nullable', 0.5, False),
-    ('drop_table', 0.005, False),
+    ('add_data_column', 3),
+    ('add_computed_column', 0.5),
+    ('drop_column', 2),
+    ('add_embedding_index', 0.25),
+    ('drop_embedding_index', 0.25),
+    ('alter_column_nullable', 0.5),
+    ('drop_table', 0.005),
 )
 
 KEY_COL = 'id'
@@ -83,7 +88,7 @@ class OperationalTableOps(RandomOps):
     def __init__(
         self,
         worker_id: int,
-        read_only: bool,
+        ops: TableOps,
         include_only_ops: list[str],
         exclude_ops: list[str],
         config: RandomOpsConfig,
@@ -92,11 +97,11 @@ class OperationalTableOps(RandomOps):
     ) -> None:
         assert isinstance(config, OperationalTableOpsConfig)
         self.table_names = tuple(f'op_tbl_{i}' for i in range(config.num_tables))
-        super().__init__(worker_id, read_only, include_only_ops, exclude_ops, config, stats_file=stats_file)
+        super().__init__(worker_id, ops, include_only_ops, exclude_ops, config, stats_file=stats_file)
 
     @classmethod
-    def table_ops(cls, config: RandomOpsConfig) -> TableOps:
-        return TABLE_OPS
+    def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
+        return READ_OPS if read_only else READ_OPS + WRITE_OPS
 
     def make_schema(self) -> dict[str, Any]:
         # a primary key column must be non-nullable
