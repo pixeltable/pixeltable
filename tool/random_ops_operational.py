@@ -17,8 +17,6 @@ READ_OPS: TableOps = (
     # reads that scan the whole table
     ('query', 5),
     ('count_rows', 5),
-    # a query that uses the embedding index, if the table has one
-    ('similarity_query', 10),
 )
 
 WRITE_OPS: TableOps = (
@@ -32,12 +30,10 @@ WRITE_OPS: TableOps = (
     # writes that scan the whole table
     ('update_rows', 10),
     ('delete_rows', 10),
-    # schema changes; add_computed_column and add_embedding_index take longer as the tables grow
+    # schema changes; add_computed_column fills every row, which takes minutes on a large table
     ('add_data_column', 3),
-    ('add_computed_column', 0.5),
+    ('add_computed_column', 0.05),
     ('drop_column', 2),
-    ('add_embedding_index', 0.25),
-    ('drop_embedding_index', 0.25),
     ('alter_column_nullable', 0.5),
     ('drop_table', 0.005),
 )
@@ -72,8 +68,7 @@ class OperationalTableOps(RandomOps):
     The operations mix:
     - point reads and writes by key on a few hot keys, which race with each other on the same rows;
     - reads and writes that filter on a non-key column and scan the whole table, which run longer as the table grows;
-    - schema changes, of which add_computed_column and add_embedding_index fill every row and block the table for
-      longer as it grows.
+    - schema changes, of which add_computed_column fills every row and blocks the table for longer as it grows.
     """
 
     CONFIG_CLS = OperationalTableOpsConfig

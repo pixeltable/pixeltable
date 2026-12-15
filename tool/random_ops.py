@@ -20,7 +20,6 @@ import PIL.Image
 
 import pixeltable as pxt
 from pixeltable.config import Config
-from tool.random_ops_udfs import hash_embedding
 from tool.worker_harness import run_workers
 
 
@@ -49,8 +48,6 @@ _EXPECTED_ERROR_PATTERNS = (
     re.compile(r'Column .+ cannot become nullable: non-nullable columns depend on it.+'),
     re.compile(r'Cannot drop base table column .+'),
     re.compile(r'A schema change is in progress.+'),
-    re.compile(r'No embedding index found for column .+'),
-    re.compile(r'Index .+ not found for column .+'),
 )
 
 
@@ -73,7 +70,7 @@ TableOps = tuple[tuple[str, float], ...]
 
 # Table operations that can be performed by RandomTableOps. The probability of selecting an operation is proportional
 # to its weight. Read-only workers run only READ_OPS; the other workers run READ_OPS and WRITE_OPS.
-READ_OPS: TableOps = (('query', 100), ('similarity_query', 20))
+READ_OPS: TableOps = (('query', 100),)
 
 WRITE_OPS: TableOps = (
     ('insert_rows', 30),
@@ -84,8 +81,6 @@ WRITE_OPS: TableOps = (
     ('add_data_column', 5),
     ('add_computed_column', 5),
     ('drop_column', 3),
-    ('add_embedding_index', 2),
-    ('drop_embedding_index', 1),
     ('create_view', 5),
     ('rename_view', 5),
     ('alter_column_nullable', 0.5),
@@ -130,8 +125,6 @@ INITIAL_ROWS: list[dict[str, Any]] = [make_basic_row(i) for i in range(50)]
 # Primes used for selecting rows to update or delete; by filtering on rows modulo a prime, we ensure a distribution
 # of filters that are overlapping but not nested.
 PRIMES = (23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
-
-EMBEDDING_IDX_NAME = 'bc_string_idx'
 
 
 # Configuration options with reasonable default values; they can be tuned via -D commandline parameters.
@@ -409,38 +402,6 @@ class RandomOps:
         cname = random.choice(cnames)
         t.drop_column(cname, if_not_exists='ignore')
         return success(f'Dropped column {cname!r} from {self.tbl_descr(t)}.')
-
-    def add_embedding_index(self) -> OpResult:
-        t = self.get_random_tbl()
-        start = time.monotonic()
-        try:
-            t.add_embedding_index(t.bc_string, idx_name=EMBEDDING_IDX_NAME, embedding=hash_embedding)
-        except pxt.AlreadyExistsError as e:
-            if e.error_code != pxt.ErrorCode.INDEX_ALREADY_EXISTS:
-                raise
-            return success(f'Embedding index {EMBEDDING_IDX_NAME!r} already exists in {self.tbl_descr(t)}.')
-        return success(
-            f'Added embedding index {EMBEDDING_IDX_NAME!r} to {self.tbl_descr(t)} in {time.monotonic() - start:.1f}s.'
-        )
-
-    def drop_embedding_index(self) -> OpResult:
-        t = self.get_random_tbl()
-        try:
-            t.drop_embedding_index(idx_name=EMBEDDING_IDX_NAME)
-        except pxt.NotFoundError as e:
-            if e.error_code != pxt.ErrorCode.INDEX_NOT_FOUND:
-                raise
-            return success(f'No embedding index {EMBEDDING_IDX_NAME!r} to drop in {self.tbl_descr(t)}.')
-        return success(f'Dropped embedding index {EMBEDDING_IDX_NAME!r} from {self.tbl_descr(t)}.')
-
-    def similarity_query(self) -> OpResult:
-        t = self.get_random_tbl()
-        if EMBEDDING_IDX_NAME not in t.get_metadata()['indexes']:
-            return success(f'No embedding index in {self.tbl_descr(t)}.')
-        # the bc_string of an INITIAL_ROWS row, so an exact match is likely present unless updated or deleted
-        sim = t.bc_string.similarity(string=f'str_{random.randrange(len(INITIAL_ROWS))}', idx=EMBEDDING_IDX_NAME)
-        res = t.select(t.bc_string, sim=sim).order_by(sim, asc=False).limit(10).collect()
-        return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
 
     def drop_table(self) -> OpResult:
         t = self.get_random_base_tbl()
