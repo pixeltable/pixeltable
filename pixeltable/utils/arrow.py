@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, ca
 import numpy as np
 import PIL.Image
 import pyarrow as pa
+import pyarrow.compute as pc
 
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
@@ -162,8 +163,18 @@ def _to_record_batch(
                     f'schema_overrides type {field.type} does not fit the data for column {field.name!r}: {e}',
                 ) from e
         elif isinstance(field.type, pa.FixedShapeTensorType):
-            stacked_arr = np.stack(column_vals[field.name])
-            pa_arrays.append(pa.FixedShapeTensorArray.from_numpy_ndarray(stacked_arr))
+            values = column_vals[field.name]
+            if any(value is None for value in values):
+                if int(pa.__version__.split('.')[0]) < 26:
+                    raise excs.RequestError(
+                        excs.ErrorCode.UNSUPPORTED_OPERATION,
+                        f'Cannot export fixed-shape array column {field.name!r} with null values using '
+                        f'PyArrow {pa.__version__}; upgrade to PyArrow 26 or later, or filter out null rows.',
+                    )
+                pa_arrays.append(pa.array(values, type=field.type))
+            else:
+                stacked_arr = np.stack(values)
+                pa_arrays.append(pa.FixedShapeTensorArray.from_numpy_ndarray(stacked_arr))
         elif pxt_type.is_array_type() and isinstance(field.type, pa.ListType):
             # convert ragged arrays to nested lists
             list_col_vals = [val.tolist() if val is not None else None for val in column_vals[field.name]]
@@ -344,19 +355,26 @@ def find_null_fields(schema: pa.Schema) -> list[str]:
     return paths
 
 
-def to_pydict(batch: pa.Table | pa.RecordBatch) -> dict[str, list | np.ndarray]:
+def to_pydict(batch: pa.Table | pa.RecordBatch) -> dict[str, list[Any] | np.ndarray]:
     """Convert a RecordBatch to a dictionary of lists
 
     FixedShapeTensor columns are converted to numpy arrays with the correct shape.
     """
-    out: dict[str, list | np.ndarray] = {}
+    out: dict[str, list[Any] | np.ndarray] = {}
     for k, name in enumerate(batch.schema.names):
         col = batch.column(k)
         if isinstance(col.type, pa.FixedShapeTensorType):
             # we want a list of ndarrays of the correct shape
             if isinstance(col, pa.ChunkedArray):
                 col = col.combine_chunks()
-            out[name] = list(cast(pa.FixedShapeTensorArray, col).to_numpy_ndarray())
+            tensor_array = cast(pa.FixedShapeTensorArray, col)
+            if tensor_array.null_count:
+                # to_numpy_ndarray() rejects nulls; convert non-null values and reinsert None.
+                null_mask = tensor_array.is_null()
+                values = iter(tensor_array.filter(pc.invert(null_mask)).to_numpy_ndarray())
+                out[name] = [None if is_null else next(values) for is_null in null_mask.to_pylist()]
+            else:
+                out[name] = list(tensor_array.to_numpy_ndarray())
         else:
             # for the rest, use pydict to preserve python types
             out[name] = col.to_pylist()

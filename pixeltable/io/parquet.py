@@ -39,7 +39,7 @@ def export_parquet(
     - Image: binary (when `inline_images=True`)
     - Audio, Video, Document: string (file paths)
     - Array (requires shape to be known):
-        - fixed_shape_tensor for fixed-shape arrays
+        - fixed_shape_tensor for fixed-shape arrays (null elements require PyArrow 26 or later)
         - list for ragged arrays (one or more dimensions are None)
     - Json: struct
 
@@ -162,6 +162,8 @@ def import_parquet(
     **kwargs: Any,
 ) -> pxt.Table:
     """Creates a new base table from a Parquet file or set of files. Requires pyarrow to be installed.
+
+    Reading fixed-shape tensor columns that contain null values requires PyArrow 26 or later.
 
     Args:
         table: Fully qualified name of the table to import the data into.
