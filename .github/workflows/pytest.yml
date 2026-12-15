@@ -12,7 +12,7 @@ name: tests
 #   - A minimal installation of Pixeltable (--no-dev) with Python 3.11 and 3.15 on ubuntu-26.04.
 #   - A minimal installation with all required dependencies pinned to their minimums (--resolution lowest-direct).
 #   - The TypeScript SDK in packages/typescript-sdk, on Node 22.19 and 24, against a minimal installation with the
-#     serve extra, as `npx pxt` installs it, with Python 3.11.
+#     serve extra, as `npx pxt-install` installs it, with Python 3.11.
 #
 # On PR updates, additionally:
 #   - A minimal installation with Python 3.11 on macos-26 and windows-2025 runners.

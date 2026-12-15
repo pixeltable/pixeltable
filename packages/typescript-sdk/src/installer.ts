@@ -1,17 +1,16 @@
 /**
- * What `npx pxt` runs: the Pixeltable CLI, from an environment that the first run sets up in the user's cache. The
- * environment is global CLI support for the SDK, the same in every directory: Python and ffmpeg from conda-forge, as
- * a hosted database's image has them, and the Pixeltable release this SDK release pins, which micromamba and pip
- * install.
+ * `npx pxt-install` and `npx pxt`. The first installs the Pixeltable CLI into this package's own folder, and the second
+ * runs it: Python and ffmpeg from conda-forge, as a hosted database's image has them, and the Pixeltable release that
+ * this SDK release pins. Nothing is kept outside the folder, apart from pip's usual cache, so whatever replaces or
+ * removes the package, such as `npm ci` or `npm uninstall`, removes the CLI with it.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-/** The conda-forge packages of every environment. The ffmpeg spec is the one Pixeltable's CI tests with. */
+/** The conda-forge packages of the CLI's environment. The ffmpeg spec is the one Pixeltable's CI tests with. */
 export const PYTHON_SPEC = 'python=3.12';
 export const FFMPEG_SPEC = 'ffmpeg==7.1.1=gpl*';
 
@@ -26,6 +25,7 @@ const MICROMAMBA_SHA256: Readonly<Record<string, string>> = {
 };
 const MICROMAMBA_RELEASES = 'https://github.com/mamba-org/micromamba-releases/releases/download';
 
+// written into the environment last; the CLI also recognizes the environment by it
 const MARKER = 'pixeltable-ts-sdk.json';
 
 /** A failure to report without a stack trace. */
@@ -33,41 +33,23 @@ export class InstallerError extends Error {}
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** What the environment installs, and the name of its directory under `envs/`. */
-export interface Requirement {
-  /** A pip requirement, or `-e <path>` for an editable checkout. */
-  readonly requirement: string;
-  readonly key: string;
+/** Where a CLI is installed, or to be installed, and for what. */
+export interface Target {
+  /** This package's folder for the CLI. */
+  readonly cliDir: string;
+  /** This package's version. */
+  readonly version: string;
+  readonly platform: string;
+  readonly arch: string;
+  readonly env: Env;
 }
 
 /**
- * The Pixeltable that SDK version `version` pins: the release of the same version, which the same tag publishes, with
- * the serve extra, which `pxt localproxy` needs. PXT_TS_PIN replaces it.
+ * The Pixeltable for this SDK: PXT_TS_PIN, or else the release of the same version, which the same tag publishes, with
+ * the serve extra, which `pxt localproxy` needs. A dev build has no such release, so without PXT_TS_PIN it has none.
  */
-export function pixeltableRequirement(version: string, env: Env): Requirement {
-  const override = env['PXT_TS_PIN']?.trim();
-  if (override) {
-    const digest = createHash('sha256').update([override, PYTHON_SPEC, FFMPEG_SPEC].join('\n')).digest('hex');
-    return { requirement: override, key: `custom-${digest.slice(0, 16)}` };
-  }
-  if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new InstallerError(
-      `@pixeltable/sdk ${version} is a dev build of the Pixeltable TypeScript SDK. You must set PXT_TS_PIN in order to ` +
-        "proceed; for example:\nexport PXT_TS_PIN='pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<sha>'",
-    );
-  }
-  return { requirement: `pixeltable[serve]==${version}`, key: version };
-}
-
-/** The user cache directory that holds micromamba and the environments. */
-export function cacheDir(platform: string, env: Env, home: string): string {
-  if (platform === 'darwin') {
-    return `${home}/Library/Caches/pixeltable/ts-sdk`;
-  }
-  if (platform === 'win32') {
-    return `${env['LOCALAPPDATA'] || `${home}\\AppData\\Local`}\\pixeltable\\ts-sdk`;
-  }
-  return `${env['XDG_CACHE_HOME'] || `${home}/.cache`}/pixeltable/ts-sdk`;
+export function pixeltablePin({ version, env }: Pick<Target, 'version' | 'env'>): string | undefined {
+  return env['PXT_TS_PIN']?.trim() || (/^\d+\.\d+\.\d+$/.test(version) ? `pixeltable[serve]==${version}` : undefined);
 }
 
 /** The micromamba release asset for a platform; Windows on arm runs the x64 binary. */
@@ -118,105 +100,74 @@ export async function download(url: string, sha256: string, dest: string): Promi
   if (actual !== sha256) {
     throw new InstallerError(`${url} has SHA-256 ${actual}, not the expected ${sha256}; it was not used.`);
   }
-  mkdirSync(dirOf(dest), { recursive: true });
-  // written beside dest and renamed, so that dest is never a partial file; under a name of this run's own, since first
-  // runs for different requirements share dest
-  const partial = `${dest}.${process.pid}-${randomBytes(4).toString('hex')}.partial`;
-  writeFileSync(partial, bytes);
-  chmodSync(partial, 0o755);
+  writeFileSync(dest, bytes);
+  chmodSync(dest, 0o755);
+}
+
+/** Installs the CLI, replacing the one that is there. */
+export async function installCli(target: Target): Promise<void> {
+  const { cliDir, version, platform, arch, env } = target;
+  const pin = pixeltablePin(target);
+  if (pin === undefined) {
+    throw new InstallerError(
+      `@pixeltable/sdk ${version} is a dev build of the Pixeltable TypeScript SDK. You must set PXT_TS_PIN in order to ` +
+        "proceed; for example:\nexport PXT_TS_PIN='pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<sha>'",
+    );
+  }
+  const envDir = `${cliDir}/env`;
+  // micromamba and its downloads; not kept, since the environment shares files with them
+  const setupDir = `${cliDir}/setup`;
+  rmSync(cliDir, { recursive: true, force: true });
+  mkdirSync(setupDir, { recursive: true });
   try {
-    renameSync(partial, dest);
-  } catch (e) {
-    rmSync(partial, { force: true });
-    // another run put the same checked binary there first, which Windows refuses to replace while it runs
-    if (!existsSync(dest)) {
-      throw e;
+    log('Installing Python and ffmpeg (step 1 of 2)...');
+    let micromamba = onPath('micromamba', platform, env);
+    if (micromamba === undefined) {
+      const asset = micromambaAsset(platform, arch);
+      micromamba = `${setupDir}/micromamba${platform === 'win32' ? '.exe' : ''}`;
+      await download(`${MICROMAMBA_RELEASES}/${MICROMAMBA_VERSION}/micromamba-${asset}`, MICROMAMBA_SHA256[asset]!, micromamba);
     }
+    const conda = ['--override-channels', '--channel', 'conda-forge', PYTHON_SPEC, FFMPEG_SPEC];
+    const mambaEnv = { ...env, MAMBA_ROOT_PREFIX: `${setupDir}/mamba` };
+    run('micromamba create', micromamba, ['create', '--quiet', '--yes', '--prefix', envDir, ...conda], mambaEnv);
+
+    log('Installing Pixeltable (step 2 of 2)...');
+    const python = platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
+    const editable = /^(-e|--editable)\s+(.+)$/.exec(pin);
+    const requirement = editable === null ? [pin] : ['--editable', editable[2]!];
+    const pip = ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input', ...requirement];
+    run('pip install', python, pip, env);
+  } finally {
+    rmSync(setupDir, { recursive: true, force: true });
   }
+  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ pin, envDir }));
+  log('Installed the Pixeltable CLI. Run `npx pxt --help` to see its commands.');
 }
 
-/** The micromamba on PATH, or the pinned release in the cache, downloaded on first use. */
-async function micromamba(cache: string, platform: string, arch: string, env: Env): Promise<string> {
-  const found = onPath('micromamba', platform, env);
-  if (found !== undefined) {
-    return found;
-  }
-  const dest = `${cache}/micromamba/${MICROMAMBA_VERSION}/micromamba${platform === 'win32' ? '.exe' : ''}`;
-  if (!existsSync(dest)) {
-    const asset = micromambaAsset(platform, arch);
-    log(`Downloading micromamba ${MICROMAMBA_VERSION}`);
-    await download(`${MICROMAMBA_RELEASES}/${MICROMAMBA_VERSION}/micromamba-${asset}`, MICROMAMBA_SHA256[asset]!, dest);
-  }
-  return dest;
-}
-
-/** Whether envDir holds a finished installation of requirement, with the pxt that runPxt() runs. */
-export function isInstalled(envDir: string, requirement: string, platform: string): boolean {
+/** The environment of the installed CLI. */
+export function installedEnv(target: Target): string {
+  const envDir = `${target.cliDir}/env`;
+  let marker: { pin?: unknown; envDir?: unknown } = {};
   try {
-    const marker = JSON.parse(readFileSync(`${envDir}/${MARKER}`, 'utf8')) as { requirement?: unknown };
-    return marker.requirement === requirement && existsSync(pxtCommand(envDir, platform, {}).command);
+    marker = JSON.parse(readFileSync(`${envDir}/${MARKER}`, 'utf8')) as typeof marker;
   } catch {
-    return false;
+    // not installed, or not completely
   }
-}
-
-/**
- * The environment for req, which the first run sets up, in a directory of its own. First runs at the same time each set
- * one up, and those that finish later remove theirs and use the first. Two that finish at the same moment both stay,
- * which costs only disk space: later runs all use the one whose name sorts first.
- */
-export async function ensureEnvironment(
-  req: Requirement,
-  options: { platform: string; arch: string; env: Env; home: string },
-): Promise<string> {
-  const cache = cacheDir(options.platform, options.env, options.home);
-  const envs = `${cache}/envs`;
-  mkdirSync(envs, { recursive: true });
-  // named <key>-<pid of the run that set it up>-<random>
-  const candidates = () => readdirSync(envs).filter((name) => name.startsWith(`${req.key}-`)).sort();
-  const installed = () => candidates().find((name) => isInstalled(`${envs}/${name}`, req.requirement, options.platform));
-
-  let name = installed();
-  if (name !== undefined) {
-    return `${envs}/${name}`;
+  // an environment holds absolute paths, so one whose project has moved since does not run
+  if (marker.envDir !== envDir || !existsSync(pxtCommand(envDir, target.platform, {}).command)) {
+    throw new InstallerError(
+      'Please install the Pixeltable CLI before running `npx pxt`. To do this, run `npx pxt-install`.',
+    );
   }
-  for (const other of candidates()) {
-    // what a run that died left behind; in this order, since a run can finish its environment just before it exits
-    if (hasExited(Number(other.split('-').at(-2))) && !isInstalled(`${envs}/${other}`, req.requirement, options.platform)) {
-      rmSync(`${envs}/${other}`, { recursive: true, force: true });
-    }
+  // a dev build without PXT_TS_PIN runs the CLI that it was given when it was installed
+  const pin = pixeltablePin(target);
+  if (pin !== undefined && marker.pin !== pin) {
+    throw new InstallerError(
+      'The installed version of the TypeScript SDK has changed; please run `npx pxt-install` again to update the ' +
+        'Pixeltable CLI.',
+    );
   }
-
-  const envDir = `${envs}/${req.key}-${process.pid}-${randomBytes(4).toString('hex')}`;
-  log(`Setting up Pixeltable for TypeScript in ${envDir} (the first run only)`);
-  const mm = await micromamba(cache, options.platform, options.arch, options.env);
-  const conda = ['--override-channels', '--channel', 'conda-forge', PYTHON_SPEC, FFMPEG_SPEC];
-  const mambaEnv = { ...options.env, MAMBA_ROOT_PREFIX: `${cache}/mamba` };
-  run('micromamba create', mm, ['create', '--yes', '--prefix', envDir, ...conda], mambaEnv);
-  const python = options.platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
-  const editable = /^(-e|--editable)\s+(.+)$/.exec(req.requirement);
-  const target = editable === null ? [req.requirement] : ['--editable', editable[2]!];
-  run('pip install', python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', ...target], options.env);
-
-  name = installed();
-  if (name !== undefined) {
-    // another run finished first
-    rmSync(envDir, { recursive: true, force: true });
-    return `${envs}/${name}`;
-  }
-  const marker = { requirement: req.requirement, conda: [PYTHON_SPEC, FFMPEG_SPEC], installed: new Date().toISOString() };
-  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify(marker));
   return envDir;
-}
-
-/** Whether no process has this pid. */
-function hasExited(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (e) {
-    return (e as { code?: unknown }).code === 'ESRCH';
-  }
 }
 
 /** Runs a setup step with its output on stderr, so that stdout carries only what pxt prints. */
@@ -225,7 +176,7 @@ function run(step: string, command: string, args: readonly string[], env: Env): 
   if (result.error !== undefined || result.status !== 0) {
     const how = result.error?.message ?? (result.signal ? `signal ${result.signal}` : `exit code ${result.status}`);
     // without the arguments, since PXT_TS_PIN can be a URL with credentials
-    throw new InstallerError(`Setting up the environment failed at ${step} (${how}); its output is above.`);
+    throw new InstallerError(`Could not install the Pixeltable CLI: ${step} failed (${how}). Its output is above.`);
   }
 }
 
@@ -264,31 +215,38 @@ export function runPxt(
   });
 }
 
-function dirOf(path: string): string {
-  return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
+function log(message: string): void {
+  process.stderr.write(`pxt-install: ${message}\n`);
 }
 
-function log(message: string): void {
-  process.stderr.write(`pxt: ${message}\n`);
+/** `npx pxt-install`. */
+export function installMain(): Promise<void> {
+  return exitOnError('pxt-install', installCli);
 }
 
 /** `npx pxt <args>`. */
-export async function main(args: readonly string[]): Promise<void> {
-  try {
-    const packageJson = fileURLToPath(new URL('../package.json', import.meta.url));
-    const { version } = JSON.parse(readFileSync(packageJson, 'utf8')) as { version: string };
-    const options = { platform: process.platform, arch: process.arch, env: process.env, home: homedir() };
-    const envDir = await ensureEnvironment(pixeltableRequirement(version, process.env), options);
-    const { code, signal } = await runPxt(envDir, args, process.platform, process.env);
+export function pxtMain(args: readonly string[]): Promise<void> {
+  return exitOnError('pxt', async (target) => {
+    const { code, signal } = await runPxt(installedEnv(target), args, target.platform, target.env);
     if (signal !== null) {
       process.kill(process.pid, signal);
     }
     process.exit(code ?? 1);
+  });
+}
+
+/** Runs a command on this package's CLI, and reports an InstallerError as the command's error. */
+async function exitOnError(command: string, fn: (target: Target) => Promise<void>): Promise<void> {
+  try {
+    const packageJson = fileURLToPath(new URL('../package.json', import.meta.url));
+    const { version } = JSON.parse(readFileSync(packageJson, 'utf8')) as { version: string };
+    const cliDir = fileURLToPath(new URL('../cli', import.meta.url));
+    await fn({ cliDir, version, platform: process.platform, arch: process.arch, env: process.env });
   } catch (e) {
     if (!(e instanceof InstallerError)) {
       throw e;
     }
-    process.stderr.write(`pxt: ${e.message}\n`);
+    process.stderr.write(`${command}: ${e.message}\n`);
     process.exit(1);
   }
 }

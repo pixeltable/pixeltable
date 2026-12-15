@@ -2,53 +2,30 @@
 // script stands in for the environment's pxt.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 
 import {
-  cacheDir,
   download,
-  ensureEnvironment,
   FFMPEG_SPEC,
-  isInstalled,
+  installCli,
+  installedEnv,
   micromambaAsset,
-  pixeltableRequirement,
+  pixeltablePin,
   pxtCommand,
   runPxt,
 } from '../src/installer.ts';
 
 const scratch = (): string => mkdtempSync(`${tmpdir()}/pxt-installer-`);
 
-test('a release pins the Pixeltable of its own version, and PXT_TS_PIN replaces it', () => {
-  assert.deepEqual(pixeltableRequirement('0.7.27', {}), { requirement: 'pixeltable[serve]==0.7.27', key: '0.7.27' });
-  const custom = pixeltableRequirement('0.7.27', { PXT_TS_PIN: '-e /src/pixeltable' });
-  assert.equal(custom.requirement, '-e /src/pixeltable');
-  assert.ok(/^custom-[0-9a-f]{16}$/.test(custom.key));
-  assert.deepEqual(pixeltableRequirement('0.0.0-prototype', { PXT_TS_PIN: '-e /src/pixeltable' }), custom);
-  assert.throws(
-    () => pixeltableRequirement('0.7.28-dev.1', {}),
-    /@pixeltable\/sdk 0\.7\.28-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
-  );
-});
-
-test("the environments live in the user's cache directory", () => {
-  assert.equal(cacheDir('darwin', {}, '/Users/a'), '/Users/a/Library/Caches/pixeltable/ts-sdk');
-  assert.equal(cacheDir('linux', {}, '/home/a'), '/home/a/.cache/pixeltable/ts-sdk');
-  assert.equal(cacheDir('linux', { XDG_CACHE_HOME: '/cache' }, '/home/a'), '/cache/pixeltable/ts-sdk');
-  assert.equal(cacheDir('win32', { LOCALAPPDATA: 'C:\\L' }, 'C:\\Users\\a'), 'C:\\L\\pixeltable\\ts-sdk');
+test('a release installs the Pixeltable of its own version, and PXT_TS_PIN replaces it', () => {
+  assert.equal(pixeltablePin({ version: '0.7.28', env: {} }), 'pixeltable[serve]==0.7.28');
+  assert.equal(pixeltablePin({ version: '0.7.28', env: { PXT_TS_PIN: ' -e /src/pixeltable ' } }), '-e /src/pixeltable');
+  assert.equal(pixeltablePin({ version: '0.7.28-dev.1', env: {} }), undefined);
+  assert.equal(pixeltablePin({ version: '0.7.28-dev.1', env: { PXT_TS_PIN: '-e /src/pixeltable' } }), '-e /src/pixeltable');
 });
 
 test('each platform gets its micromamba release asset', () => {
@@ -70,94 +47,97 @@ test('a download is used only if its SHA-256 is the pinned one', async () => {
   const url = `http://127.0.0.1:${server.address().port}/micromamba`;
   const dir = scratch();
   try {
-    await assert.rejects(download(url, '0'.repeat(64), `${dir}/bad/micromamba`), /has SHA-256 [0-9a-f]{64}, not the expected 0{64}/);
-    assert.equal(existsSync(`${dir}/bad/micromamba`), false);
-    // first runs for different requirements share the download, and may make it at once
-    const sha256 = createHash('sha256').update(body).digest('hex');
-    await Promise.all([download(url, sha256, `${dir}/good/micromamba`), download(url, sha256, `${dir}/good/micromamba`)]);
-    assert.deepEqual(new Uint8Array(readFileSync(`${dir}/good/micromamba`)), body);
-    assert.equal(statSync(`${dir}/good/micromamba`).mode & 0o111, 0o111);
-    assert.deepEqual(readdirSync(`${dir}/good`), ['micromamba']);
+    await assert.rejects(download(url, '0'.repeat(64), `${dir}/micromamba`), /has SHA-256 [0-9a-f]{64}, not the expected 0{64}/);
+    assert.equal(existsSync(`${dir}/micromamba`), false);
+    await download(url, createHash('sha256').update(body).digest('hex'), `${dir}/micromamba`);
+    assert.deepEqual(new Uint8Array(readFileSync(`${dir}/micromamba`)), body);
+    assert.equal(statSync(`${dir}/micromamba`).mode & 0o111, 0o111);
   } finally {
     server.close();
   }
 });
 
+const windows = process.platform === 'win32';
+
+/** A target in dir, with version and env, and with the stand-in for micromamba that install() writes first on PATH. */
+function targetIn(dir: string, version = '0.7.28', env: Record<string, string> = {}): Parameters<typeof installCli>[0] {
+  const path = { PATH: `${dir}/bin:/usr/bin:/bin` };
+  return { cliDir: `${dir}/cli`, version, platform: process.platform, arch: process.arch, env: { ...path, ...env } };
+}
+
 /**
- * Runs ensureEnvironment() in dir with stand-ins for micromamba and for the environment's python, which runs the shell
- * script pip in place of `pip install`.
+ * Runs installCli() in dir with stand-ins for micromamba and for the environment's python, which runs the shell script
+ * pip in place of `pip install`.
  */
-function setUp(dir: string, pip: string, requirement = 'pixeltable'): Promise<string> {
+async function install(dir: string, pip: string, version?: string, env?: Record<string, string>): Promise<void> {
   mkdirSync(`${dir}/bin`, { recursive: true });
   writeFileSync(`${dir}/python`, `#!/bin/sh\nbin=$(dirname "$0")\n${pip}\n`);
   writeFileSync(
     `${dir}/bin/micromamba`,
     `#!/bin/sh
 while [ $# -gt 0 ]; do if [ "$1" = --prefix ]; then prefix=$2; fi; shift; done
-mkdir -p "$prefix/bin" && cp "${dir}/python" "$prefix/bin/python"
+mkdir -p "$prefix/bin" "$MAMBA_ROOT_PREFIX" && cp "${dir}/python" "$prefix/bin/python"
 `,
   );
   chmodSync(`${dir}/python`, 0o755);
   chmodSync(`${dir}/bin/micromamba`, 0o755);
-  const env = { PATH: `${dir}/bin:/usr/bin:/bin`, XDG_CACHE_HOME: dir };
-  const options = { platform: process.platform, arch: process.arch, env, home: dir };
-  return ensureEnvironment({ requirement, key: 'custom-0' }, options);
+  await installCli(targetIn(dir, version, env));
 }
 
-const envsOf = (dir: string): string => `${cacheDir(process.platform, { XDG_CACHE_HOME: dir }, dir)}/envs`;
+const pipWorks = 'touch "$bin/pxt"';
+const notInstalled = /^Error: Please install the Pixeltable CLI before running `npx pxt`\. To do this, run `npx pxt-install`\.$/;
+const changed =
+  /^Error: The installed version of the TypeScript SDK has changed; please run `npx pxt-install` again to update the Pixeltable CLI\.$/;
 
-test('the first run sets up the environment that later runs use, and removes what a run that died left', async () => {
-  if (process.platform === 'win32') {
+test('npx pxt runs the CLI that npx pxt-install installed, and otherwise asks for it', async () => {
+  if (windows) {
     return;
   }
   const dir = scratch();
-  const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
-  mkdirSync(`${envsOf(dir)}/custom-0-${exited.stdout}-dead`, { recursive: true });
-  // another first run, which is still setting up its own
-  const other = `custom-0-${process.pid}-other`;
-  mkdirSync(`${envsOf(dir)}/${other}`);
+  assert.throws(() => installedEnv(targetIn(dir)), notInstalled);
+  // an install that failed, then one that replaces what it left
+  await assert.rejects(install(dir, 'touch "$bin/leftover"; exit 1'));
+  assert.throws(() => installedEnv(targetIn(dir)), notInstalled);
+  await install(dir, pipWorks);
+  assert.equal(installedEnv(targetIn(dir)), `${dir}/cli/env`);
+  assert.deepEqual(readdirSync(`${dir}/cli`), ['env']);
+  assert.deepEqual(readdirSync(`${dir}/cli/env/bin`).sort(), ['pxt', 'python']);
 
-  const env = await setUp(dir, 'touch "$bin/pxt"');
-  assert.deepEqual(readdirSync(envsOf(dir)).sort(), [other, env.slice(envsOf(dir).length + 1)].sort());
-  assert.equal(await setUp(dir, 'exit 1'), env);
+  // in a project that has moved since
+  assert.throws(() => installedEnv({ ...targetIn(dir), cliDir: `${dir}/./cli` }), notInstalled);
+  rmSync(`${dir}/cli/env/bin/pxt`);
+  assert.throws(() => installedEnv(targetIn(dir)), notInstalled);
 });
 
-test('first runs at the same time all use the environment that is finished first', async () => {
-  if (process.platform === 'win32') {
+test('npx pxt asks for a new install when this SDK no longer matches the CLI', async () => {
+  if (windows) {
     return;
   }
   const dir = scratch();
-  // another run finishes its environment during this one's pip install
-  const first = `${envsOf(dir)}/custom-0-1-first`;
-  const marker = JSON.stringify({ requirement: 'pixeltable' });
-  const env = await setUp(
-    dir,
-    `mkdir -p "${first}/bin" && touch "${first}/bin/pxt" "$bin/pxt" && echo '${marker}' > "${first}/pixeltable-ts-sdk.json"`,
+  await install(dir, pipWorks);
+  assert.throws(() => installedEnv(targetIn(dir, '0.7.29')), changed);
+  assert.throws(() => installedEnv(targetIn(dir, '0.7.28', { PXT_TS_PIN: '-e /src/pixeltable' })), changed);
+
+  // a dev build needs PXT_TS_PIN to install the CLI, but not to run it
+  const pin = { PXT_TS_PIN: 'pixeltable[serve] @ git+https://example.com/pixeltable@abc' };
+  await assert.rejects(
+    install(dir, pipWorks, '0.7.29-dev.1'),
+    /@pixeltable\/sdk 0\.7\.29-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
   );
-  assert.equal(env, first);
-  assert.deepEqual(readdirSync(envsOf(dir)), ['custom-0-1-first']);
+  await install(dir, pipWorks, '0.7.29-dev.1', pin);
+  assert.equal(installedEnv(targetIn(dir, '0.7.29-dev.1')), `${dir}/cli/env`);
+  assert.equal(installedEnv(targetIn(dir, '0.7.29-dev.1', pin)), `${dir}/cli/env`);
 });
 
-test("a failed setup step's error leaves out its arguments, which can hold credentials", async () => {
-  if (process.platform === 'win32') {
+test("a failed install's error leaves out the arguments, which can hold credentials", async () => {
+  if (windows) {
     return;
   }
   await assert.rejects(
-    setUp(scratch(), 'exit 1', 'pixeltable @ https://user:secret@example.com/pixeltable.whl'),
-    // the whole message, which has no room for the requirement's password
-    /^Error: Setting up the environment failed at pip install \(exit code 1\); its output is above\.$/,
+    install(scratch(), 'exit 1', '0.7.28', { PXT_TS_PIN: 'pixeltable @ https://user:secret@example.com/pixeltable.whl' }),
+    // the whole message, which has no room for the password
+    /^Error: Could not install the Pixeltable CLI: pip install failed \(exit code 1\)\. Its output is above\.$/,
   );
-});
-
-test('an environment counts as installed only with its pxt, and a marker for the same requirement', () => {
-  const env = scratch();
-  assert.equal(isInstalled(env, 'pixeltable==0.7.27', 'linux'), false);
-  writeFileSync(`${env}/pixeltable-ts-sdk.json`, JSON.stringify({ requirement: 'pixeltable==0.7.27' }));
-  assert.equal(isInstalled(env, 'pixeltable==0.7.27', 'linux'), false);
-  mkdirSync(`${env}/bin`);
-  writeFileSync(`${env}/bin/pxt`, '');
-  assert.equal(isInstalled(env, 'pixeltable==0.7.27', 'linux'), true);
-  assert.equal(isInstalled(env, 'pixeltable==0.7.28', 'linux'), false);
 });
 
 test("pxt runs from the environment, with its bin directory first on PATH, and its exit code is pxt's", async () => {

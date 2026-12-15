@@ -32,6 +32,8 @@ package-lock.json
 !.github/scripts/ts-functions/package-lock.json
 !.github/risk-assessment/package-lock.json
 !packages/typescript-sdk/package-lock.json
+# the Pixeltable CLI that `npx pxt-install` installs, in a project that links this package
+packages/typescript-sdk/cli/
 docs/release/package.json
 
 # Test sample app — lock file is regenerated fresh on each test run

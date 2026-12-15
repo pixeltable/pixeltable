@@ -23,6 +23,7 @@ The `pxt` CLI applies a TypeScript schema file the same way it applies a Python 
 
 ```bash
 npm install @pixeltable/sdk
+npx pxt-install
 npx pxt schema diff app.tsx pxt://org:db
 npx pxt schema update app.tsx pxt://org:db
 ```
@@ -212,31 +213,41 @@ holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 `npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.19 or later.
 
-`npx pxt` runs the Pixeltable CLI, which stays in Python, and needs no Python, pip or virtual environment from the
-user. Its first run sets up the environment the CLI runs in:
+`npx pxt-install` installs the Pixeltable CLI, which is written in Python, and `npx pxt` runs it. You need no Python,
+pip or virtual environment of your own:
+
+```bash
+npm install @pixeltable/sdk
+npx pxt-install
+npx pxt ls
+```
+
+The CLI goes into this package's folder in your project, `node_modules/@pixeltable/sdk/cli`, and takes about 1 GB. To
+get a fresh copy, run `npx pxt-install` again. Because it is part of the package's folder, `npm uninstall
+@pixeltable/sdk` removes it, and so does anything else that replaces the folder, such as `npm ci` or an upgrade of the
+SDK; `npx pxt` then asks you to run `npx pxt-install` again.
+
+`npx pxt-install` takes these steps:
 1. It downloads micromamba and checks it against a SHA-256 shipped in the package. A `micromamba` on `PATH` is used
    instead, if there is one.
 2. It creates an environment with Python 3.12 and ffmpeg 7.1.1 from conda-forge, the ffmpeg Pixeltable's tests use.
 3. It installs the Pixeltable release of the SDK's own version, with the serve extra that `pxt localproxy` needs:
-   `@pixeltable/sdk` 0.7.27 installs `pixeltable[serve]==0.7.27`. The SDK and the CLI are released together, from the
+   `@pixeltable/sdk` 0.7.28 installs `pixeltable[serve]==0.7.28`. The SDK and the CLI are released together, from the
    same tag.
-
-Later runs start at once. The environment is global, the same in every directory and project, in the user's cache:
-`~/Library/Caches/pixeltable/ts-sdk` on macOS, `~/.cache/pixeltable/ts-sdk` on Linux (or under `$XDG_CACHE_HOME`), and
-`%LOCALAPPDATA%\pixeltable\ts-sdk` on Windows. A new SDK version sets up its own environment beside the old one.
 
 `PXT_TS_PIN` replaces the Pixeltable it installs with any pip requirement, such as
 `pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <absolute path>[serve]` for a
-pixeltable checkout; leave out `[serve]` if you won't run `pxt localproxy`. A dev build of the SDK needs it.
+pixeltable checkout; leave out `[serve]` if you won't run `pxt localproxy`. A dev build of the SDK needs it to install
+the CLI.
 
 A few of Pixeltable's functions need an optional package to work out their type, which `pxt schema` does as it reads
 the schema: `huggingface.clip` needs `transformers`, `huggingface.sentence_transformer` needs `sentence-transformers`,
-and `gemini.embedContent` needs `google-genai`. The first time a schema calls one, `npx pxt` installs the package into
-its environment, with `torch` from PyTorch's CPU builds where the package needs it, and then carries on. It installs
-only Pixeltable's own optional packages: a project's own Python functions bring their own Python environment.
+and `gemini.embedContent` needs `google-genai`. The first time a schema calls one, `npx pxt` adds the package to the
+CLI, with `torch` from PyTorch's CPU builds where the package needs it, and then carries on. It installs only
+Pixeltable's own optional packages: a project's own Python functions bring their own Python environment.
 
-`npx pxt` finds the command in a project that depends on `@pixeltable/sdk`. Outside one, npm's `pxt` package is
-Microsoft MakeCode's CLI, so run `npx -p @pixeltable/sdk pxt ...` instead.
+Run `npx pxt` in a project that depends on `@pixeltable/sdk`. Anywhere else, it runs npm's `pxt` package, which is
+Microsoft MakeCode's CLI.
 
 Bun and Deno run the SDK as Node does: `bun main.ts`, or `deno run --allow-all main.ts`. Where the
 `@pixeltable/sdk/register` hook lets Node import `.tsx` files, they import them themselves. `pxt schema` still
@@ -269,7 +280,7 @@ The `typescript` legs of `.github/workflows/pytest.yml` (on Node 22.19 and 24) r
 merge queue, since a change on the Python side can break the SDK. They build the package and run `npm test`, then pack
 it and run `test/smoke/smoke.mjs` from the packed package under Node, and under Bun and Deno on one leg.
 
-`typescript-sdk-installer.yml` runs `npx pxt` from the packed package when the installer changes.
+`typescript-sdk-installer.yml` runs `npx pxt-install` and `npx pxt` from the packed package when the installer changes.
 
 `make release` publishes the package to npm after it publishes Pixeltable to PyPI, at the same version, with a script
 in the admin repository. A pre-release, such as `0.4.0-pre.1`, is not published to npm.

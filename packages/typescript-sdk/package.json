@@ -18,7 +18,8 @@
   ],
   "type": "module",
   "bin": {
-    "pxt": "bin/pxt.js"
+    "pxt": "bin/pxt.js",
+    "pxt-install": "bin/pxt-install.js"
   },
   "engines": {
     "node": ">=22.19"

@@ -1,5 +1,5 @@
 """A Pixeltable optional package that is not installed: the error that names it, and the CLI installing it into the
-environment that @pixeltable/sdk's `npx pxt` sets up."""
+environment that @pixeltable/sdk's `npx pxt-install` sets up."""
 
 import importlib.util
 import io

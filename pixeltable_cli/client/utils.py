@@ -598,8 +598,8 @@ def post_request(
         installed.add(package)
 
 
-# written by @pixeltable/sdk's `npx pxt` into the environment it sets up: the one environment that pxt installs packages
-# into on its own
+# written by @pixeltable/sdk's `npx pxt-install` into the environment it sets up: the one environment that pxt installs
+# packages into on its own
 _TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
 # torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
 # for CUDA that PyPI serves on Linux
@@ -607,22 +607,21 @@ _TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
 
 
 def in_ts_sdk_environment() -> bool:
-    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt` set up."""
+    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt-install` set up."""
     return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
 
 
 def install_into_ts_sdk_environment(package: str) -> None:
-    """pip-installs package into this environment, with pip's output on stderr; exits 1 if that fails."""
+    """pip-installs package into this environment, with pip's errors on stderr; exits 1 if that fails."""
     print(
-        f"pxt: installing `{package}` into the TypeScript SDK's environment, for this schema's functions "
-        '(the first time only)',
+        f'pxt: This schema uses a function that needs the `{package}` package. Installing it (first time only)...',
         file=sys.stderr,
     )
-    pip = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
+    pip = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input']
     if subprocess.run(
         [*pip, '--extra-index-url', _TORCH_CPU_INDEX, package], stdout=sys.stderr, check=False
     ).returncode:
-        print(f'pxt: installing `{package}` failed; see the pip output above', file=sys.stderr)
+        print(f'pxt: Could not install the `{package}` package. See the output of pip above.', file=sys.stderr)
         sys.exit(1)
 
 
