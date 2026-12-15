@@ -623,6 +623,11 @@ class RandomTableOps(RandomOps):
         return success(f'Dropped view {descr}.')
 
 
+def _print_op_stats_row(name: str, n_ops: int, n_errs: int) -> None:
+    err_pct = (100.0 * n_errs / n_ops) if n_ops > 0 else 0.0
+    print(f'{name:<22} {n_ops:>8} {n_errs:>8} {err_pct:>5.0f}%')
+
+
 def _print_stats(stats_files: list[Path], table_ops: TableOps) -> None:
     total_ops: dict[str, int] = {name: 0 for name, _ in table_ops}
     # op_name -> {sanitized_msg -> count}
@@ -644,14 +649,11 @@ def _print_stats(stats_files: list[Path], table_ops: TableOps) -> None:
     total_errs = {op: sum(by_msg.values()) for op, by_msg in total_err_detail.items()}
     print(f'{"Operation":<22} {"Ops":>8} {"Errors":>8} {"Err%":>6}\n')
     print('-' * 48)
-    grand_total = 0
     for name, n_ops in sorted(total_ops.items(), key=lambda item: item[1], reverse=True):
-        n_errs = total_errs.get(name, 0)
-        err_pct = (100.0 * n_errs / n_ops) if n_ops > 0 else 0.0
-        print(f'{name:<22} {n_ops:>8} {n_errs:>8} {err_pct:>5.0f}%')
-        grand_total += n_ops
+        _print_op_stats_row(name, n_ops, total_errs.get(name, 0))
     print('-' * 48)
-    print(f'{"Total":<22} {grand_total:>8}\n')
+    _print_op_stats_row('Total', sum(total_ops.values()), sum(total_errs.values()))
+    print()
 
     print('==== Error stats ====\n')
     # Table 2: error counts by operation and sanitized error message
