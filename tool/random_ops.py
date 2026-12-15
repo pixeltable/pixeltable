@@ -107,9 +107,10 @@ BASIC_SCHEMA: dict[str, Any] = {
     'bc_image': pxt.Image | None,
 }
 
-# Initial rows to populate a newly created table. These will be augmented by additional rows as the script runs.
-INITIAL_ROWS: list[dict[str, Any]] = [
-    {
+
+def make_basic_row(i: int) -> dict[str, Any]:
+    """Returns a row of BASIC_SCHEMA whose values derive from i, without an array, JSON or image."""
+    return {
         'bc_string': f'str_{i}',
         'bc_int': i,
         'bc_float': float(i) * 1.1,
@@ -120,8 +121,10 @@ INITIAL_ROWS: list[dict[str, Any]] = [
         'bc_json': None,
         'bc_image': None,
     }
-    for i in range(50)
-]
+
+
+# Initial rows to populate a newly created table. These will be augmented by additional rows as the script runs.
+INITIAL_ROWS: list[dict[str, Any]] = [make_basic_row(i) for i in range(50)]
 
 # Primes used for selecting rows to update or delete; by filtering on rows modulo a prime, we ensure a distribution
 # of filters that are overlapping but not nested.
@@ -149,7 +152,7 @@ class RandomTableOpsConfig(RandomOpsConfig):
     num_versioned_base_tables: int = 4
     num_operational_base_tables: int = 4
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
-    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), that update_hot_row and reinsert_hot_row write to
+    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), updated by update_hot_row and reinsert_hot_row
 
     def validate(self) -> str | None:
         if self.num_versioned_base_tables < 0 or self.num_operational_base_tables < 0:
@@ -189,14 +192,7 @@ class RandomOps:
     worker_id: int
 
     def __init__(
-        self,
-        worker_id: int,
-        ops: TableOps,
-        include_only_ops: list[str],
-        exclude_ops: list[str],
-        config: RandomOpsConfig,
-        *,
-        stats_file: str | None = None,
+        self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
     ) -> None:
         self.worker_id = worker_id
         self.config = config
@@ -205,19 +201,11 @@ class RandomOps:
         self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
         self._last_flush_ts: float = 0.0
 
-        selected_ops: set[str]
-        if include_only_ops:
-            selected_ops = set(include_only_ops)
-        else:
-            selected_ops = set(self._op_counts) - set(exclude_ops)
-
-        op_weights = {(op_name, weight) for op_name, weight in ops if op_name in selected_ops}
-
         # Initialize random_ops.
         self.random_ops = []
-        total_weight = sum(float(weight) for _, weight in op_weights)
+        total_weight = sum(float(weight) for _, weight in ops)
         cumulative_weight = 0.0
-        for op_name, weight in op_weights:
+        for op_name, weight in ops:
             cumulative_weight += float(weight)
             self.random_ops.append((cumulative_weight / total_weight, getattr(self, op_name)))
 
@@ -297,12 +285,7 @@ class RandomOps:
     def make_row(self, i: int) -> dict[str, Any]:
         """Returns a new row whose values derive from i."""
         return {
-            'bc_string': f'str_{i}',
-            'bc_int': i,
-            'bc_float': float(i) * 1.1,
-            'bc_bool': i % 3 == 0,
-            'bc_timestamp': datetime.now(),
-            'bc_date': f'2025-10-{i % 30 + 1:02d}',
+            **make_basic_row(i),
             'bc_array': self.random_array(self.config.random_array_freq),
             'bc_json': self.random_json(self.config.random_json_freq),
             'bc_image': self.random_img(self.config.random_img_freq),
@@ -530,14 +513,13 @@ class RandomOps:
         os.environ['PXTTEST_RANDOM_TBL_OPS'] = str(worker_id)
         config = cls.CONFIG_CLS(**json.loads(config_str))
 
-        worker = cls(
-            worker_id,
-            cls.table_ops(config, read_only),
-            include_only_ops or [],
-            exclude_ops or [],
-            config,
-            stats_file=stats_file,
+        ops = tuple(
+            (name, weight)
+            for name, weight in cls.table_ops(config, read_only)
+            if (include_only_ops is None or name in include_only_ops)
+            and (exclude_ops is None or name not in exclude_ops)
         )
+        worker = cls(worker_id, ops, config, stats_file=stats_file)
 
         def _handle_sigterm(*_: object) -> None:
             raise SystemExit(0)
@@ -579,19 +561,12 @@ class RandomTableOps(RandomOps):
     operational_base_table_names: tuple[str, ...]
 
     def __init__(
-        self,
-        worker_id: int,
-        ops: TableOps,
-        include_only_ops: list[str],
-        exclude_ops: list[str],
-        config: RandomOpsConfig,
-        *,
-        stats_file: str | None = None,
+        self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
     ) -> None:
         assert isinstance(config, RandomTableOpsConfig)
         self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
         self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
-        super().__init__(worker_id, ops, include_only_ops, exclude_ops, config, stats_file=stats_file)
+        super().__init__(worker_id, ops, config, stats_file=stats_file)
 
     @classmethod
     def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
@@ -655,7 +630,7 @@ class RandomTableOps(RandomOps):
         key = random.randrange(self.config.num_hot_rows)
         status = t.where(t.bc_int == key).delete()
         n_del = status.row_count_stats.deleted_rows
-        t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
+        t.insert([make_basic_row(key)])
         return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
 
     def create_view(self) -> OpResult:

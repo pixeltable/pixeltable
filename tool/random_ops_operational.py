@@ -15,7 +15,7 @@ from tool.random_ops_udfs import slow_scale
 
 # See random_ops.READ_OPS and random_ops.WRITE_OPS
 READ_OPS: TableOps = (
-    # a point read by primary key, on a few hot keys that all workers write to
+    # a point read by primary key, on a few hot keys shared by all workers
     ('query_hot_row', 30),
     # reads that scan the whole table
     ('query', 5),
@@ -25,7 +25,7 @@ READ_OPS: TableOps = (
 )
 
 WRITE_OPS: TableOps = (
-    # point writes by primary key, on a few hot keys that all workers write to
+    # point writes by primary key, on a few hot keys shared by all workers
     ('update_hot_row', 15),
     ('reinsert_hot_row', 5),
     ('insert_hot_rows', 10),
@@ -85,18 +85,11 @@ class OperationalTableOps(RandomOps):
     table_names: tuple[str, ...]
 
     def __init__(
-        self,
-        worker_id: int,
-        ops: TableOps,
-        include_only_ops: list[str],
-        exclude_ops: list[str],
-        config: RandomOpsConfig,
-        *,
-        stats_file: str | None = None,
+        self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
     ) -> None:
         assert isinstance(config, OperationalTableOpsConfig)
         self.table_names = tuple(f'op_tbl_{i}' for i in range(config.num_tables))
-        super().__init__(worker_id, ops, include_only_ops, exclude_ops, config, stats_file=stats_file)
+        super().__init__(worker_id, ops, config, stats_file=stats_file)
 
     @classmethod
     def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
