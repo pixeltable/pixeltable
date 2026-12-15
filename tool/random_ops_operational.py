@@ -32,7 +32,7 @@ WRITE_OPS: TableOps = (
     ('delete_rows', 10),
     # schema changes; add_computed_column fills every row, which takes minutes on a large table
     ('add_data_column', 3),
-    ('add_computed_column', 0.05),
+    ('add_computed_column', 0.01),
     ('drop_column', 2),
     ('alter_column_nullable', 0.5),
     ('drop_table', 0.005),
