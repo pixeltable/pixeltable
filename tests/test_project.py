@@ -15,6 +15,7 @@ from pixeltable.config import ConfigSections, DatabaseConfig
 from pixeltable.utils.project import (
     ProjectPart,
     _archive_files,
+    _locked_pixeltable,
     archive_object_name,
     create_image_context,
     digest,
@@ -32,6 +33,18 @@ ARCHIVE, IMAGE, CONFIG = ProjectPart.ARCHIVE, ProjectPart.IMAGE, ProjectPart.CON
 
 def _some(files: dict[str, str], *paths: str) -> dict[str, str]:
     return {path: files[path] for path in paths}
+
+
+def _cp1252_read_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make Path.read_text() without an encoding decode as Windows' cp1252, so a test fails on any host."""
+    real_read_text = pathlib.Path.read_text
+
+    def read_text(self: pathlib.Path, *args: Any, **kwargs: Any) -> str:
+        if 'encoding' not in kwargs and not args:
+            return self.read_bytes().decode('cp1252')
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
 
 
 def _bound(dest: str, **sections: dict[str, Any]) -> ConfigSections:
@@ -55,6 +68,15 @@ class TestProject:
         return sorted(p.relative_to(root).as_posix() for p in _archive_files(root, config))
 
     def test_gitignore(self, project: pathlib.Path) -> None:
+        assert self._names(project) == ['.gitignore', 'app.py', 'uv.lock']
+
+    def test_gitignore_utf8(self, project: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # git reads .gitignore as UTF-8 and skips a BOM; patterns with non-ASCII names still match
+        _cp1252_read_text(monkeypatch)
+        (project / '.gitignore').write_bytes('\ufeffbuild/\n*.log\n数据/\ncafé.txt\n'.encode())
+        (project / '数据').mkdir()
+        (project / '数据' / 'rows.csv').write_text('a\n')
+        (project / 'café.txt').write_text('notes\n')
         assert self._names(project) == ['.gitignore', 'app.py', 'uv.lock']
 
     def test_excluded(self, project: pathlib.Path) -> None:
@@ -222,6 +244,13 @@ class TestProject:
         assert after.changes(before) == ['uv.lock changed']
         assert after.changes(before, {IMAGE}) == ['uv.lock changed']
         assert after.changes(before, {ARCHIVE}) == ['uv.lock changed']
+
+    def test_requirements_pin_utf8(self, project: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # requirements.txt is read as UTF-8 here too; a non-ASCII comment must not hide or break the pin
+        _cp1252_read_text(monkeypatch)
+        (project / 'uv.lock').unlink()
+        (project / 'requirements.txt').write_bytes('# 数据 pipeline, café\npixeltable==0.4.1\n'.encode())
+        assert _locked_pixeltable(project) == ('version', '0.4.1')
 
     def test_pyproject(self, project: pathlib.Path) -> None:
         (project / 'pyproject.toml').write_text('[project]\ndependencies = ["pixeltable"]\n')
