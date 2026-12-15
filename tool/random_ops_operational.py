@@ -79,14 +79,6 @@ class OperationalTableOps(RandomOps):
     CONFIG_CLS = OperationalTableOpsConfig
 
     config: OperationalTableOpsConfig
-    table_names: tuple[str, ...]
-
-    def __init__(
-        self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
-    ) -> None:
-        assert isinstance(config, OperationalTableOpsConfig)
-        self.table_names = tuple(f'op_tbl_{i}' for i in range(config.num_tables))
-        super().__init__(worker_id, ops, config, stats_file=stats_file)
 
     @classmethod
     def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
@@ -98,7 +90,7 @@ class OperationalTableOps(RandomOps):
 
     def get_random_base_tbl(self) -> pxt.Table:
         return pxt.create_table(
-            random.choice(self.table_names),
+            f'op_tbl_{random.randrange(self.config.num_tables)}',
             source=[{**row, KEY_COL: row['bc_int']} for row in INITIAL_ROWS],
             schema_overrides=self.make_schema(),
             primary_key=KEY_COL,

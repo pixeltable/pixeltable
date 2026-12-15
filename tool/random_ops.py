@@ -556,16 +556,6 @@ class RandomTableOps(RandomOps):
     CONFIG_CLS = RandomTableOpsConfig
 
     config: RandomTableOpsConfig
-    versioned_base_table_names: tuple[str, ...]
-    operational_base_table_names: tuple[str, ...]
-
-    def __init__(
-        self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
-    ) -> None:
-        assert isinstance(config, RandomTableOpsConfig)
-        self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
-        self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
-        super().__init__(worker_id, ops, config, stats_file=stats_file)
 
     @classmethod
     def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
@@ -579,17 +569,18 @@ class RandomTableOps(RandomOps):
         return READ_OPS + write_ops
 
     def get_random_base_tbl(self, allow_operational: bool = True) -> pxt.Table:
-        names = self.versioned_base_table_names
-        if allow_operational:
-            names += self.operational_base_table_names
-        name = random.choice(names)
+        versioned_names = [f'tbl_{i}' for i in range(self.config.num_versioned_base_tables)]
+        operational_names = (
+            [f'op_tbl_{i}' for i in range(self.config.num_operational_base_tables)] if allow_operational else []
+        )
+        name = random.choice(versioned_names + operational_names)
         # If the table does not already exist, create it and populate with some initial data
         return pxt.create_table(
             name,
             source=INITIAL_ROWS,
             schema_overrides=self.make_schema(),
             if_exists='ignore',
-            _is_data_versioned=name not in self.operational_base_table_names,
+            _is_data_versioned=name in versioned_names,
         )
 
     def get_random_tbl(self, allow_operational: bool = True) -> pxt.Table:

@@ -1,4 +1,7 @@
-"""UDFs for the random ops workloads"""
+"""UDFs for the random ops workloads.
+
+They need their own module because the workloads run as __main__, and other workers can't import a UDF defined there.
+"""
 
 import zlib
 
