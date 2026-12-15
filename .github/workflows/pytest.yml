@@ -15,13 +15,13 @@ name: tests
 # On PR updates, additionally:
 #   - A minimal installation with Python 3.11 on macos-26 and windows-2025 runners.
 #   - 10 minutes of random ops and the file cache stress test, with a minimal installation on ubuntu-26.04, and
-#     another 10 minutes of random ops on operational tables only.
+#     another 10 minutes of random ops on operational tables.
 #
 # In merge queue, instead of the macos-26 and windows-2025 minimal installations and the 10-minute random ops:
 #   - Python 3.11 on ubuntu-26.04 (standard+, which also runs the expensive tests), macos-26, and windows-2025
 #     runners.
-#   - 30 minutes of random ops and the file cache stress test, 30 minutes of random ops on operational tables only,
-#     and the OpenTelemetry instrumentation tests.
+#   - 30 minutes of random ops and the file cache stress test, 30 minutes of random ops on operational tables, and the
+#     OpenTelemetry instrumentation tests.
 #   - Python 3.15 on ubuntu-26.04, macos-26, and windows-2025 runners.
 #   - Python 3.12, 3.13, and 3.14 on ubuntu-26.04.
 #   - Minimal Pixeltable with an S3 media destination (only when AWS credentials are available).

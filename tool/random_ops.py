@@ -12,7 +12,7 @@ import time
 from argparse import ArgumentParser
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, ClassVar
 
 import numpy as np
 import PIL.Image
@@ -67,11 +67,13 @@ def is_expected(e: Exception) -> tuple[bool, str]:
     return False, sanitized
 
 
-# List of table operations that can be performed by RandomTableOps.
 # (operation_name, weight, is_read_op)
+TableOps = tuple[tuple[str, float, bool], ...]
+
+# List of table operations that can be performed by RandomTableOps.
 # The probability of selecting an operation is proportional to its weight. In read-only workers, only the operations
 # with is_read_op=True are considered.
-TABLE_OPS = (
+TABLE_OPS: TableOps = (
     ('query', 100, True),
     ('similarity_query', 20, True),
     ('insert_rows', 30, False),
@@ -91,11 +93,10 @@ TABLE_OPS = (
     ('drop_table', 0.25, False),
 )
 
-OP_NAMES = {name for name, _, _ in TABLE_OPS}
 VIEW_OP_NAMES = {'create_view', 'rename_view', 'drop_view'}
 
-# Basic schema for all tables created by RandomTableOps. Additional columns may be added or removed as the script
-# progresses, but the basic columns (bc_*) will always be present.
+# Basic schema for all tables created by the random ops workloads. Additional columns may be added or removed as the
+# script progresses, but the basic columns (bc_*) will always be present.
 # For each non-nullable column, the script randomly decides whether to make it nullable.
 BASIC_SCHEMA: dict[str, Any] = {
     'bc_string': pxt.String,
@@ -134,47 +135,58 @@ EMBEDDING_IDX_NAME = 'bc_string_idx'
 
 # Configuration options with reasonable default values; they can be tuned via -D commandline parameters.
 @dataclasses.dataclass
-class RandomTableOpsConfig:
-    # number of data-versioned and operational base tables to maintain (they will be occasionally dropped and recreated)
-    num_versioned_base_tables: int = 4
-    num_operational_base_tables: int = 4
+class RandomOpsConfig:
     num_column_names: int = 100  # number of possible column names (c0 ... c{n-1})
-    num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
-    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), that update_hot_row and reinsert_hot_row write to
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
     random_json_freq: float = 0.1  # probability of including a JSON object when inserting a row
     random_img_freq: float = 0.1  # probability of including an image when inserting a row
 
+    def validate(self) -> str | None:
+        """Returns an error message if the configuration is invalid."""
+        return None
 
-class RandomTableOps:
+
+@dataclasses.dataclass
+class RandomTableOpsConfig(RandomOpsConfig):
+    # number of data-versioned and operational base tables to maintain (they will be occasionally dropped and recreated)
+    num_versioned_base_tables: int = 4
+    num_operational_base_tables: int = 4
+    num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
+    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), that update_hot_row and reinsert_hot_row write to
+
+    def validate(self) -> str | None:
+        if self.num_versioned_base_tables < 0 or self.num_operational_base_tables < 0:
+            return 'num_versioned_base_tables and num_operational_base_tables must be non-negative'
+        if self.num_versioned_base_tables + self.num_operational_base_tables == 0:
+            return 'at least one of num_versioned_base_tables and num_operational_base_tables must be positive'
+        if not 1 <= self.num_hot_rows <= len(INITIAL_ROWS):
+            return f'num_hot_rows must be between 1 and {len(INITIAL_ROWS)}'
+        return None
+
+
+class RandomOps:
     """
-    Runs random table operations on a single worker.
+    Runs random operations of a workload on a single worker.
 
-    The operations will run over a configurable number of base table names. The base tables will be created and dropped
-    from time to time, but always using the same fixed pool of names: 'tbl_0' ... 'tbl_{n-1}' for data-versioned
-    tables and 'op_tbl_0' ... 'op_tbl_{m-1}' for operational tables. Operational tables have no views, since views of
-    operational tables are not supported yet.
+    A workload subclass defines its operations and their weights in `table_ops()`, its configuration in `CONFIG_CLS`,
+    and how an operation picks its table in `get_random_tbl()`. This class provides the operations that are common to
+    all workloads, and the machinery to select and run them.
 
     Optionally, the worker can be configured to be read-only, in which case it will be limited to running queries (no
     operations that modify table data or schemas).
 
     At each iteration, the following steps take place:
-    - Select a random operation. The operations will occur with varying frequencies as defined in `RANDOM_OPS_DEF`.
-    - Select a random base table for the operation, from 0 to n-1. If the table does not exist (either because it is
-        the first time it has been selected, or because it was recently dropped), it will first be created and
-        populated with some initial data.
-    - If the operation supports only base tables, carry out the operation on the selected table.
-    - If the operation supports views and the table has at least one view, then: 50% of the time, carry out the
-        operation on the selected base table; 50% of the time, carry it out on a random view of the selected table.
+    - Select a random operation. The operations will occur with varying frequencies as defined in `table_ops()`.
+    - Run the operation on a table picked by `get_random_tbl()`.
     - Capture the outcome of the operation in $PIXELTABLE_HOME/logs/random-ops.log and on the console.
     - Sleep for a short random time (0.1 to 0.5 seconds) before starting the next iteration.
     """
 
+    CONFIG_CLS: ClassVar[type[RandomOpsConfig]]
+
     logger = logging.getLogger('pixeltable.random_ops')
 
-    config: RandomTableOpsConfig
-    versioned_base_table_names: tuple[str, ...]
-    operational_base_table_names: tuple[str, ...]
+    config: RandomOpsConfig
     random_ops: list[tuple[float, Callable]]
 
     worker_id: int
@@ -185,7 +197,7 @@ class RandomTableOps:
         read_only: bool,
         include_only_ops: list[str],
         exclude_ops: list[str],
-        config: RandomTableOpsConfig,
+        config: RandomOpsConfig,
         *,
         stats_file: str | None = None,
     ) -> None:
@@ -193,24 +205,20 @@ class RandomTableOps:
         self.read_only = read_only
         self.config = config
         self.stats_file = stats_file
-        self._op_counts: dict[str, int] = {name: 0 for name, *_ in TABLE_OPS}
+        table_ops = self.table_ops(config)
+        self._op_counts: dict[str, int] = {name: 0 for name, *_ in table_ops}
         self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
         self._last_flush_ts: float = 0.0
-        self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
-        self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
 
         selected_ops: set[str]
         if include_only_ops:
             selected_ops = set(include_only_ops)
         else:
-            selected_ops = OP_NAMES - set(exclude_ops)
-        if config.num_versioned_base_tables == 0:
-            # TODO(PXT-1277): keep the view ops once views of operational tables are supported
-            selected_ops -= VIEW_OP_NAMES
+            selected_ops = set(self._op_counts) - set(exclude_ops)
 
         op_weights = {
             (op_name, weight)
-            for op_name, weight, is_read_op in TABLE_OPS
+            for op_name, weight, is_read_op in table_ops
             if op_name in selected_ops and (is_read_op or not read_only)
         }
 
@@ -248,6 +256,15 @@ class RandomTableOps:
 
         logging.getLogger('sqlalchemy.engine').setLevel(logging.INFO)
 
+    @classmethod
+    def table_ops(cls, config: RandomOpsConfig) -> TableOps:
+        """Returns the operations of the workload with the given configuration, and their weights."""
+        raise NotImplementedError
+
+    def get_random_tbl(self, allow_view: bool = True) -> pxt.Table | None:
+        """Returns a random table for an operation, creating it if it doesn't exist."""
+        raise NotImplementedError
+
     def _flush_stats(self, *, force: bool = False) -> None:
         if self.stats_file is None:
             return
@@ -267,8 +284,7 @@ class RandomTableOps:
     def tbl_descr(cls, t: pxt.Table) -> str:
         return f'{t._name()!r} ({t._id.hex[:6]}...)'
 
-    @staticmethod
-    def make_schema() -> dict[str, Any]:
+    def make_schema(self) -> dict[str, Any]:
         """Generates a schema for the new table based on BASIC_SCHEMA."""
         schema: dict[str, Any] = {}
         for col_name, col_type in BASIC_SCHEMA.items():
@@ -277,62 +293,31 @@ class RandomTableOps:
             schema[col_name] = col_type | None if random.random() < 0.2 else col_type
         return schema
 
-    def get_random_tbl(
-        self, allow_base_tbl: bool = True, allow_view: bool = True, allow_operational: bool = True
-    ) -> pxt.Table | None:
-        names = self.versioned_base_table_names
-        if allow_operational:
-            names += self.operational_base_table_names
-        # Occasionally it happens that we get a list of views, but by the time we try to get one of them, it has been
-        # dropped by another process. So we wrap the whole operation in a while loop and keep trying until it succeeds.
-        # (At least 99% of the time it succeeds on the first try.)
-        while True:
-            name = random.choice(names)
-            is_operational = name in self.operational_base_table_names
-            # If the table does not already exist, create it and populate with some initial data
-            t = pxt.create_table(
-                name,
-                source=INITIAL_ROWS,
-                schema_overrides=self.make_schema(),
-                if_exists='ignore',
-                _is_data_versioned=not is_operational,
-            )
-            if not allow_view:
-                return t  # View not allowed
-            if allow_base_tbl and random.uniform(0, 1) < 0.5:
-                return t  # Return base table 50% of the time
-            view_names = t.list_views()
-            if len(view_names) == 0:
-                return t if allow_base_tbl else None  # No views to choose from
-            view_name = random.choice(view_names)
-            view = pxt.get_table(view_name, if_not_exists='ignore')
-            if view is not None:
-                return view
-
     def query(self) -> OpResult:
         t = self.get_random_tbl()
         num_rows = int(random.uniform(50, 100))
         res = t.sample(n=num_rows).collect()
         return success(f'Collected {len(res)} rows from {self.tbl_descr(t)}.')
 
+    def make_row(self, i: int) -> dict[str, Any]:
+        """Returns a new row whose values derive from i."""
+        return {
+            'bc_string': f'str_{i}',
+            'bc_int': i,
+            'bc_float': float(i) * 1.1,
+            'bc_bool': i % 3 == 0,
+            'bc_timestamp': datetime.now(),
+            'bc_date': f'2025-10-{i % 30 + 1:02d}',
+            'bc_array': self.random_array(self.config.random_array_freq),
+            'bc_json': self.random_json(self.config.random_json_freq),
+            'bc_image': self.random_img(self.config.random_img_freq),
+        }
+
     def insert_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         num_rows = int(random.uniform(20, 50))
         i_start = random.randint(100, 1000000000)
-        rows = [
-            {
-                'bc_string': f'str_{i}',
-                'bc_int': i,
-                'bc_float': float(i) * 1.1,
-                'bc_bool': i % 3 == 0,
-                'bc_timestamp': datetime.now(),
-                'bc_date': f'2025-10-{i % 30 + 1:02d}',
-                'bc_array': self.random_array(self.config.random_array_freq),
-                'bc_json': self.random_json(self.config.random_json_freq),
-                'bc_image': self.random_img(self.config.random_img_freq),
-            }
-            for i in range(i_start, i_start + num_rows)
-        ]
+        rows = [self.make_row(i) for i in range(i_start, i_start + num_rows)]
 
         status = t.insert(rows)
         arrays = sum(1 for row in rows if row['bc_array'] is not None)
@@ -392,14 +377,6 @@ class RandomTableOps:
             f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int % {p} == 0.'
         )
 
-    def update_hot_row(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
-        key = random.randrange(self.config.num_hot_rows)
-        status = t.where(t.bc_int == key).update(self.update_params(t))
-        return success(
-            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.'
-        )
-
     def delete_rows(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
         p = random.choice(PRIMES)
@@ -407,14 +384,6 @@ class RandomTableOps:
         n_del = status.row_count_stats.deleted_rows
         tbl = self.tbl_descr(t)
         return success(f'Deleted {n_del} rows from {tbl} where bc_int % {p} == 0.')
-
-    def reinsert_hot_row(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
-        key = random.randrange(self.config.num_hot_rows)
-        status = t.where(t.bc_int == key).delete()
-        n_del = status.row_count_stats.deleted_rows
-        t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
-        return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
 
     def add_data_column(self) -> OpResult:
         t = self.get_random_tbl()
@@ -428,24 +397,29 @@ class RandomTableOps:
             return success(f'Column {cname!r} already exists in {self.tbl_descr(t)}.')
         return success(f'Added data column {cname!r} to {self.tbl_descr(t)}.')
 
+    def computed_column_expr(self, t: pxt.Table) -> Any:
+        """Returns the expression of a column that add_computed_column adds."""
+        return t.bc_int * random.uniform(1.0, 5.0)
+
     def add_computed_column(self) -> OpResult:
         t = self.get_random_tbl()
         n = int(random.uniform(0, self.config.num_column_names))
         cname = f'c{n}'
+        start = time.monotonic()
         try:
-            t.add_computed_column(**{cname: t.bc_int * random.uniform(1.0, 5.0)})
+            t.add_computed_column(**{cname: self.computed_column_expr(t)})
         except pxt.AlreadyExistsError as e:
             if e.error_code != pxt.ErrorCode.COLUMN_ALREADY_EXISTS:
                 raise
             return success(f'Column {cname!r} already exists in {self.tbl_descr(t)}.')
-        return success(f'Added computed column {cname!r} to {self.tbl_descr(t)}.')
+        return success(f'Added computed column {cname!r} to {self.tbl_descr(t)} in {time.monotonic() - start:.1f}s.')
 
     def drop_column(self) -> OpResult:
         t = self.get_random_tbl()
         cnames = [
             col_name
             for col_name, col in t.get_metadata()['columns'].items()
-            if col['defined_in'] == t._name() and col_name not in BASIC_SCHEMA
+            if col['defined_in'] == t._name() and col_name not in BASIC_SCHEMA and not col['is_primary_key']
         ]
         if len(cnames) == 0:
             return success(f'No droppable columns in {self.tbl_descr(t)}.')
@@ -455,13 +429,16 @@ class RandomTableOps:
 
     def add_embedding_index(self) -> OpResult:
         t = self.get_random_tbl()
+        start = time.monotonic()
         try:
             t.add_embedding_index(t.bc_string, idx_name=EMBEDDING_IDX_NAME, embedding=hash_embedding)
         except pxt.AlreadyExistsError as e:
             if e.error_code != pxt.ErrorCode.INDEX_ALREADY_EXISTS:
                 raise
             return success(f'Embedding index {EMBEDDING_IDX_NAME!r} already exists in {self.tbl_descr(t)}.')
-        return success(f'Added embedding index {EMBEDDING_IDX_NAME!r} to {self.tbl_descr(t)}.')
+        return success(
+            f'Added embedding index {EMBEDDING_IDX_NAME!r} to {self.tbl_descr(t)} in {time.monotonic() - start:.1f}s.'
+        )
 
     def drop_embedding_index(self) -> OpResult:
         t = self.get_random_tbl()
@@ -481,44 +458,6 @@ class RandomTableOps:
         sim = t.bc_string.similarity(string=f'str_{random.randrange(len(INITIAL_ROWS))}', idx=EMBEDDING_IDX_NAME)
         res = t.select(t.bc_string, sim=sim).order_by(sim, asc=False).limit(10).collect()
         return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
-
-    def create_view(self) -> OpResult:
-        # TODO(PXT-1277): create views of operational tables once they are supported
-        t = self.get_random_tbl(allow_operational=False)  # Allows views on views
-        n = int(random.uniform(0, self.config.num_view_names))
-        vname = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
-        p = random.choice(PRIMES)
-        pxt.create_view(vname, t.where(t.bc_int % p == 0), if_exists='replace_force')
-        return success(f'Created view {vname!r} on {self.tbl_descr(t)}.')
-
-    def rename_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)  # Must be a view
-        if t is None:
-            return success('No views to rename.')
-        n = int(random.uniform(0, self.config.num_view_names))
-        if f'view_{n}' == t._name():
-            n = (n + 1) % self.config.num_view_names  # Ensure new name is different
-        new_name = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
-        old_descr = self.tbl_descr(t)
-        try:
-            pxt.move(t._name(), new_name)
-        except pxt.AlreadyExistsError as e:
-            if e.error_code != pxt.ErrorCode.PATH_ALREADY_EXISTS:
-                raise
-            return success(f'Cannot rename view {old_descr}: {new_name!r} already exists.')
-        except pxt.NotFoundError as e:
-            if e.error_code != pxt.ErrorCode.PATH_NOT_FOUND:
-                raise
-            return success(f'Cannot rename view {old_descr}: it no longer exists.')
-        return success(f'Renamed view {old_descr} to {new_name!r}.')
-
-    def drop_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)
-        if t is None:
-            return success('No views to drop.')
-        descr = self.tbl_descr(t)  # a dropped handle can't describe itself
-        pxt.drop_table(t, force=True, if_not_exists='ignore')
-        return success(f'Dropped view {descr}.')
 
     def drop_table(self) -> OpResult:
         t = self.get_random_tbl(allow_view=False)
@@ -573,40 +512,175 @@ class RandomTableOps:
             self.random_op()
             time.sleep(random.uniform(0.1, 0.5))
 
+    @classmethod
+    def run_worker(
+        cls,
+        worker_id: int,
+        read_only: bool,
+        include_only_ops: list[str] | None,
+        exclude_ops: list[str] | None,
+        config_str: str,
+        *,
+        stats_file: str | None = None,
+    ) -> None:
+        """Entrypoint for a worker process."""
+        os.environ['PIXELTABLE_VERBOSITY'] = '0'
+        os.environ['PXTTEST_RANDOM_TBL_OPS'] = str(worker_id)
+        config = cls.CONFIG_CLS(**json.loads(config_str))
 
-def run(
-    worker_id: int,
-    read_only: bool,
-    include_only_ops: list[str] | None,
-    exclude_ops: list[str] | None,
-    config_str: str,
-    *,
-    stats_file: str | None = None,
-) -> None:
-    """Entrypoint for a worker process."""
-    os.environ['PIXELTABLE_VERBOSITY'] = '0'
-    os.environ['PXTTEST_RANDOM_TBL_OPS'] = str(worker_id)
-    config = RandomTableOpsConfig(**json.loads(config_str))
+        ops = cls(worker_id, read_only, include_only_ops or [], exclude_ops or [], config, stats_file=stats_file)
 
-    ops = RandomTableOps(worker_id, read_only, include_only_ops or [], exclude_ops or [], config, stats_file=stats_file)
+        def _handle_sigterm(*_: object) -> None:
+            raise SystemExit(0)
 
-    def _handle_sigterm(*_: object) -> None:
-        raise SystemExit(0)
+        # When the worker process receives SIGTERM from the coordinator, this handler will be executed in the current
+        # (main) thread. The finally block below makes sure we flush latest stats before exiting.
+        signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    # When the worker process receives SIGTERM from the coordinator, this handler will be executed in the current
-    # (main) thread. The finally block below makes sure we flush latest stats before exiting.
-    signal.signal(signal.SIGTERM, _handle_sigterm)
-
-    try:
-        ops.run()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        ops._flush_stats(force=True)
+        try:
+            ops.run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            ops._flush_stats(force=True)
 
 
-def _print_stats(stats_files: list[Path]) -> None:
-    total_ops: dict[str, int] = {name: 0 for name, *_ in TABLE_OPS}
+class RandomTableOps(RandomOps):
+    """
+    Runs random operations on a mix of data-versioned and operational tables, and on views of the data-versioned
+    tables.
+
+    The operations will run over a configurable number of base table names. The base tables will be created and dropped
+    from time to time, but always using the same fixed pool of names: 'tbl_0' ... 'tbl_{n-1}' for data-versioned
+    tables and 'op_tbl_0' ... 'op_tbl_{m-1}' for operational tables. Operational tables have no views, since views of
+    operational tables are not supported yet.
+
+    To pick the table for an operation:
+    - Select a random base table. If the table does not exist (either because it is the first time it has been
+        selected, or because it was recently dropped), it will first be created and populated with some initial data.
+    - If the operation supports only base tables, carry out the operation on the selected table.
+    - If the operation supports views and the table has at least one view, then: 50% of the time, carry out the
+        operation on the selected base table; 50% of the time, carry it out on a random view of the selected table.
+    """
+
+    CONFIG_CLS = RandomTableOpsConfig
+
+    config: RandomTableOpsConfig
+    versioned_base_table_names: tuple[str, ...]
+    operational_base_table_names: tuple[str, ...]
+
+    def __init__(
+        self,
+        worker_id: int,
+        read_only: bool,
+        include_only_ops: list[str],
+        exclude_ops: list[str],
+        config: RandomOpsConfig,
+        *,
+        stats_file: str | None = None,
+    ) -> None:
+        assert isinstance(config, RandomTableOpsConfig)
+        self.versioned_base_table_names = tuple(f'tbl_{i}' for i in range(config.num_versioned_base_tables))
+        self.operational_base_table_names = tuple(f'op_tbl_{i}' for i in range(config.num_operational_base_tables))
+        super().__init__(worker_id, read_only, include_only_ops, exclude_ops, config, stats_file=stats_file)
+
+    @classmethod
+    def table_ops(cls, config: RandomOpsConfig) -> TableOps:
+        assert isinstance(config, RandomTableOpsConfig)
+        if config.num_versioned_base_tables == 0:
+            # TODO(PXT-1277): keep the view ops once views of operational tables are supported
+            return tuple(op for op in TABLE_OPS if op[0] not in VIEW_OP_NAMES)
+        return TABLE_OPS
+
+    def get_random_tbl(
+        self, allow_view: bool = True, allow_base_tbl: bool = True, allow_operational: bool = True
+    ) -> pxt.Table | None:
+        names = self.versioned_base_table_names
+        if allow_operational:
+            names += self.operational_base_table_names
+        # Occasionally it happens that we get a list of views, but by the time we try to get one of them, it has been
+        # dropped by another process. So we wrap the whole operation in a while loop and keep trying until it succeeds.
+        # (At least 99% of the time it succeeds on the first try.)
+        while True:
+            name = random.choice(names)
+            is_operational = name in self.operational_base_table_names
+            # If the table does not already exist, create it and populate with some initial data
+            t = pxt.create_table(
+                name,
+                source=INITIAL_ROWS,
+                schema_overrides=self.make_schema(),
+                if_exists='ignore',
+                _is_data_versioned=not is_operational,
+            )
+            if not allow_view:
+                return t  # View not allowed
+            if allow_base_tbl and random.uniform(0, 1) < 0.5:
+                return t  # Return base table 50% of the time
+            view_names = t.list_views()
+            if len(view_names) == 0:
+                return t if allow_base_tbl else None  # No views to choose from
+            view_name = random.choice(view_names)
+            view = pxt.get_table(view_name, if_not_exists='ignore')
+            if view is not None:
+                return view
+
+    def update_hot_row(self) -> OpResult:
+        t = self.get_random_tbl(allow_view=False)
+        key = random.randrange(self.config.num_hot_rows)
+        status = t.where(t.bc_int == key).update(self.update_params(t))
+        return success(
+            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.'
+        )
+
+    def reinsert_hot_row(self) -> OpResult:
+        t = self.get_random_tbl(allow_view=False)
+        key = random.randrange(self.config.num_hot_rows)
+        status = t.where(t.bc_int == key).delete()
+        n_del = status.row_count_stats.deleted_rows
+        t.insert([{**INITIAL_ROWS[key], 'bc_timestamp': datetime.now()}])
+        return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
+
+    def create_view(self) -> OpResult:
+        # TODO(PXT-1277): create views of operational tables once they are supported
+        t = self.get_random_tbl(allow_operational=False)  # Allows views on views
+        n = int(random.uniform(0, self.config.num_view_names))
+        vname = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
+        p = random.choice(PRIMES)
+        pxt.create_view(vname, t.where(t.bc_int % p == 0), if_exists='replace_force')
+        return success(f'Created view {vname!r} on {self.tbl_descr(t)}.')
+
+    def rename_view(self) -> OpResult:
+        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)  # Must be a view
+        if t is None:
+            return success('No views to rename.')
+        n = int(random.uniform(0, self.config.num_view_names))
+        if f'view_{n}' == t._name():
+            n = (n + 1) % self.config.num_view_names  # Ensure new name is different
+        new_name = f'view_{n}'  # This will occasionally lead to name collisions, which is intended
+        old_descr = self.tbl_descr(t)
+        try:
+            pxt.move(t._name(), new_name)
+        except pxt.AlreadyExistsError as e:
+            if e.error_code != pxt.ErrorCode.PATH_ALREADY_EXISTS:
+                raise
+            return success(f'Cannot rename view {old_descr}: {new_name!r} already exists.')
+        except pxt.NotFoundError as e:
+            if e.error_code != pxt.ErrorCode.PATH_NOT_FOUND:
+                raise
+            return success(f'Cannot rename view {old_descr}: it no longer exists.')
+        return success(f'Renamed view {old_descr} to {new_name!r}.')
+
+    def drop_view(self) -> OpResult:
+        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)
+        if t is None:
+            return success('No views to drop.')
+        descr = self.tbl_descr(t)  # a dropped handle can't describe itself
+        pxt.drop_table(t, force=True, if_not_exists='ignore')
+        return success(f'Dropped view {descr}.')
+
+
+def _print_stats(stats_files: list[Path], table_ops: TableOps) -> None:
+    total_ops: dict[str, int] = {name: 0 for name, *_ in table_ops}
     # op_name -> {sanitized_msg -> count}
     total_err_detail: dict[str, dict[str, int]] = {}
     for path in stats_files:
@@ -664,7 +738,8 @@ def make_parser() -> ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main(ops_cls: type[RandomOps]) -> None:
+    """Runs the workload of ops_cls on worker processes, as specified by the commandline."""
     # TODO: Also provide a way to adjust the relative weights via commandline.
     parser = make_parser()
     args = parser.parse_args()
@@ -681,19 +756,7 @@ def main() -> None:
         print('Cannot use both --include-only and --exclude')
         sys.exit(1)
 
-    if args.exclude is not None:
-        for op_name in args.exclude:
-            if op_name not in OP_NAMES:
-                print(f'--exclude: unrecognized op name: {op_name}')
-                sys.exit(1)
-
-    if args.include_only is not None:
-        for op_name in args.include_only:
-            if op_name not in OP_NAMES:
-                print(f'--include-only: unrecognized op name: {op_name}')
-                sys.exit(1)
-
-    config = RandomTableOpsConfig()
+    config = ops_cls.CONFIG_CLS()
     if args.D is not None:
         for kv in args.D:
             assert isinstance(kv, str)
@@ -714,15 +777,24 @@ def main() -> None:
                 )
                 sys.exit(1)
 
-    if config.num_versioned_base_tables < 0 or config.num_operational_base_tables < 0:
-        print('-D: num_versioned_base_tables and num_operational_base_tables must be non-negative')
+    config_error = config.validate()
+    if config_error is not None:
+        print(f'-D: {config_error}')
         sys.exit(1)
-    if config.num_versioned_base_tables + config.num_operational_base_tables == 0:
-        print('-D: at least one of num_versioned_base_tables and num_operational_base_tables must be positive')
-        sys.exit(1)
-    if not 1 <= config.num_hot_rows <= len(INITIAL_ROWS):
-        print(f'-D: num_hot_rows must be between 1 and {len(INITIAL_ROWS)}')
-        sys.exit(1)
+
+    table_ops = ops_cls.table_ops(config)
+    op_names = {name for name, *_ in table_ops}
+    if args.exclude is not None:
+        for op_name in args.exclude:
+            if op_name not in op_names:
+                print(f'--exclude: unrecognized op name: {op_name}')
+                sys.exit(1)
+
+    if args.include_only is not None:
+        for op_name in args.include_only:
+            if op_name not in op_names:
+                print(f'--include-only: unrecognized op name: {op_name}')
+                sys.exit(1)
 
     config_dict = dataclasses.asdict(config)
     print(json.dumps(config_dict, indent=4))
@@ -732,6 +804,9 @@ def main() -> None:
     print('Running pxt.init()...')
     pxt.init()
 
+    # the module that defines ops_cls is __main__ when it runs with `python -m`; its spec has the importable name
+    module_spec = sys.modules[ops_cls.__module__].__spec__
+    assert module_spec is not None
     with tempfile.TemporaryDirectory() as tmp_dir:
         stats_files = [Path(tmp_dir) / f'random_ops_stats_{i}.json' for i in range(args.workers)]
 
@@ -739,16 +814,16 @@ def main() -> None:
             [
                 '-u',  # run workers with unbuffered stdio to reduce buffering-related log reordering
                 '-c',
-                'from tool.random_ops import run; '
-                f'run({i}, {i >= args.workers - args.read_only_workers}, '
+                f'from {module_spec.name} import {ops_cls.__name__}; '
+                f'{ops_cls.__name__}.run_worker({i}, {i >= args.workers - args.read_only_workers}, '
                 f'{args.include_only}, {args.exclude}, {config_str}, stats_file={str(stats_files[i])!r})',
             ]
             for i in range(args.workers)
         ]
 
         run_workers(args.workers, args.duration, worker_args=worker_args)
-        _print_stats(stats_files)
+        _print_stats(stats_files, table_ops)
 
 
 if __name__ == '__main__':
-    main()
+    main(RandomTableOps)

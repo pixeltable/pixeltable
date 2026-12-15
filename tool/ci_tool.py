@@ -32,7 +32,7 @@ LARGE_PLATFORM = 'ubuntu-large'  # A paid runner, for the resource_intensive tes
 TRIGGERS = ('pull_request', 'merge_group', 'schedule', 'workflow_dispatch')
 
 # (matrix entry name, stress-tests.sh flags)
-RANDOM_OPS_VARIANTS = (('random-ops', ''), ('random-ops-operational', '--operational-only'))
+RANDOM_OPS_VARIANTS = (('random-ops', ''), ('random-ops-operational', '--operational'))
 
 DEFAULT_XDIST_WORKERS = 'logical'  # one worker per vCPU; -n auto would be 2 on windows-2025 (physical cores)
 LARGE_RUNNER_XDIST_WORKERS = '2'
