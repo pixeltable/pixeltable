@@ -5,13 +5,10 @@ Usage is the same as for random_ops.py: python -m tool.random_ops_operational <w
 
 import dataclasses
 import random
-import shutil
 from typing import Any
 
 import pixeltable as pxt
-from pixeltable.config import Config
 from tool.random_ops import INITIAL_ROWS, OpResult, RandomOps, RandomOpsConfig, TableOps, main, success
-from tool.random_ops_udfs import slow_scale
 
 # See random_ops.READ_OPS and random_ops.WRITE_OPS
 READ_OPS: TableOps = (
@@ -35,7 +32,7 @@ WRITE_OPS: TableOps = (
     # writes that scan the whole table
     ('update_rows', 10),
     ('delete_rows', 10),
-    # schema changes, which take longer as the tables grow
+    # schema changes; add_computed_column and add_embedding_index take longer as the tables grow
     ('add_data_column', 3),
     ('add_computed_column', 0.5),
     ('drop_column', 2),
@@ -54,7 +51,6 @@ class OperationalTableOpsConfig(RandomOpsConfig):
     num_hot_keys: int = 5  # number of keys (0 ... n-1) that the hot-row ops read and write
     large_insert_freq: float = 0.02  # probability that insert_rows inserts large_insert_rows rows instead of 20 to 49
     large_insert_rows: int = 50_000
-    computed_column_delay_us: int = 0  # per-row delay of the columns that add_computed_column adds
 
     def validate(self) -> str | None:
         if self.num_tables < 1:
@@ -76,7 +72,8 @@ class OperationalTableOps(RandomOps):
     The operations mix:
     - point reads and writes by key on a few hot keys, which race with each other on the same rows;
     - reads and writes that filter on a non-key column and scan the whole table, which run longer as the table grows;
-    - schema changes, which fill every row and block the table for longer as it grows.
+    - schema changes, of which add_computed_column and add_embedding_index fill every row and block the table for
+      longer as it grows.
     """
 
     CONFIG_CLS = OperationalTableOpsConfig
@@ -112,7 +109,7 @@ class OperationalTableOps(RandomOps):
     def make_row(self, i: int) -> dict[str, Any]:
         return {**super().make_row(i), KEY_COL: i}
 
-    def hot_keys(self) -> list[int]:
+    def random_hot_keys(self) -> list[int]:
         """Returns a random non-empty subset of the hot keys."""
         return random.sample(range(self.config.num_hot_keys), random.randint(1, self.config.num_hot_keys))
 
@@ -147,7 +144,7 @@ class OperationalTableOps(RandomOps):
 
     def insert_hot_rows(self) -> OpResult:
         t = self.get_random_base_tbl()
-        keys = self.hot_keys()
+        keys = self.random_hot_keys()
         status = t.insert([self.make_row(key) for key in keys], if_exists='ignore')
         return success(
             f'Inserted {status.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
@@ -156,7 +153,7 @@ class OperationalTableOps(RandomOps):
 
     def upsert_hot_rows(self) -> OpResult:
         t = self.get_random_base_tbl()
-        keys = self.hot_keys()
+        keys = self.random_hot_keys()
         # batch_update() can't update media columns
         rows = [{k: v for k, v in self.make_row(key).items() if k != 'bc_image'} for key in keys]
         try:
@@ -180,11 +177,7 @@ class OperationalTableOps(RandomOps):
     def count_rows(self) -> OpResult:
         t = self.get_random_tbl()
         num_rows = t.count()
-        free_gib = shutil.disk_usage(Config.get().home).free / 2**30
-        return success(f'{self.tbl_descr(t)} has {num_rows} rows; {free_gib:.1f} GiB of disk space is free.')
-
-    def computed_column_expr(self, t: pxt.Table) -> Any:
-        return slow_scale(t.bc_int, random.uniform(1.0, 5.0), self.config.computed_column_delay_us)
+        return success(f'{self.tbl_descr(t)} has {num_rows} rows.')
 
 
 if __name__ == '__main__':

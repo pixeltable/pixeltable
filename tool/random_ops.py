@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import signal
 import sys
 import tempfile
@@ -255,6 +256,8 @@ class RandomOps:
             return
         with open(self.stats_file, 'w', encoding='utf-8') as f:
             json.dump({'op_counts': self._op_counts, 'err_counts': self._err_counts}, f, indent=2)
+        free_gib = shutil.disk_usage(Config.get().home).free / 2**30
+        self.logger.info(f'{free_gib:.1f} GiB of disk space is free.')
         self._last_flush_ts = time.monotonic()
 
     def emit(self, op: Callable, result: OpResult) -> None:
@@ -381,17 +384,13 @@ class RandomOps:
             return success(f'Column {cname!r} already exists in {self.tbl_descr(t)}.')
         return success(f'Added data column {cname!r} to {self.tbl_descr(t)}.')
 
-    def computed_column_expr(self, t: pxt.Table) -> Any:
-        """Returns the expression of a column that add_computed_column adds."""
-        return t.bc_int * random.uniform(1.0, 5.0)
-
     def add_computed_column(self) -> OpResult:
         t = self.get_random_tbl()
         n = int(random.uniform(0, self.config.num_column_names))
         cname = f'c{n}'
         start = time.monotonic()
         try:
-            t.add_computed_column(**{cname: self.computed_column_expr(t)})
+            t.add_computed_column(**{cname: t.bc_int * random.uniform(1.0, 5.0)})
         except pxt.AlreadyExistsError as e:
             if e.error_code != pxt.ErrorCode.COLUMN_ALREADY_EXISTS:
                 raise
