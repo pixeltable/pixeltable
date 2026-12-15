@@ -18,7 +18,7 @@
   ],
   "type": "module",
   "bin": {
-    "pxt": "./bin/pxt.js"
+    "pxt": "bin/pxt.js"
   },
   "engines": {
     "node": ">=22.19"

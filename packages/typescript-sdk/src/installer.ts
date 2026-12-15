@@ -7,7 +7,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -26,11 +26,6 @@ const MICROMAMBA_SHA256: Readonly<Record<string, string>> = {
 };
 const MICROMAMBA_RELEASES = 'https://github.com/mamba-org/micromamba-releases/releases/download';
 
-// a first run that has not finished in this long is taken to have died, and its lock to be stale
-const STALE_LOCK_MS = 30 * 60_000;
-const LOCK_POLL_MS = 1_000;
-// a takeover's guard is held for microseconds, so one this old was left by a process that died holding it
-const STALE_GUARD_MS = 10_000;
 const MARKER = 'pixeltable-ts-sdk.json';
 
 /** A failure to report as one line, without a stack trace. */
@@ -156,153 +151,73 @@ async function micromamba(cache: string, platform: string, arch: string, env: En
   return dest;
 }
 
-/**
- * Holds the lock directory path while fn runs: mkdir() either creates it or finds another process's lock. A lock whose
- * process has exited, such as one a Ctrl-C ended, or one older than STALE_LOCK_MS, is taken over.
- */
-export async function withLock<T>(path: string, fn: () => Promise<T>, staleMs = STALE_LOCK_MS): Promise<T> {
-  mkdirSync(dirOf(path), { recursive: true });
-  // in the lock, so that a run whose lock was taken over as stale does not release its successor's
-  const token = `${process.pid}-${randomBytes(8).toString('hex')}`;
-  let waited = false;
-  for (;;) {
-    try {
-      mkdirSync(path);
-      writeFileSync(`${path}/pid`, String(process.pid));
-      writeFileSync(`${path}/token`, token);
-      break;
-    } catch (e) {
-      if ((e as { code?: unknown }).code !== 'EEXIST') {
-        throw e;
-      }
-      if (takeOverStale(path, staleMs)) {
-        continue;
-      }
-      if (!waited) {
-        log('Waiting for another pxt to finish setting up its environment');
-        waited = true;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, LOCK_POLL_MS));
-    }
-  }
+/** Whether envDir holds a finished installation of requirement, with the pxt that runPxt() runs. */
+export function isInstalled(envDir: string, requirement: string, platform: string): boolean {
   try {
-    return await fn();
-  } finally {
-    if (readOr(`${path}/token`) === token) {
-      rmSync(path, { recursive: true, force: true });
-    }
+    const marker = JSON.parse(readFileSync(`${envDir}/${MARKER}`, 'utf8')) as { requirement?: unknown };
+    return marker.requirement === requirement && existsSync(pxtCommand(envDir, platform, {}).command);
+  } catch {
+    return false;
   }
 }
 
 /**
- * Removes the lock at path if it is stale, and says whether to try for it again. Takeovers happen one at a time, under
- * a guard, and each checks again under it: two runs that both found the same stale lock would otherwise both remove
- * it, the second removing the lock that the first had made since.
+ * The environment for req, which the first run sets up, in a directory of its own. First runs at the same time each set
+ * one up, and those that finish later remove theirs and use the first. Two that finish at the same moment both stay,
+ * which costs only disk space: later runs all use the one whose name sorts first.
  */
-function takeOverStale(path: string, staleMs: number): boolean {
-  const guard = `${path}.takeover`;
-  try {
-    mkdirSync(guard);
-  } catch (e) {
-    if ((e as { code?: unknown }).code !== 'EEXIST') {
-      throw e;
-    }
-    if (ageMs(guard) > STALE_GUARD_MS) {
-      rmSync(guard, { recursive: true, force: true });
-      return true;
-    }
-    return false;
+export async function ensureEnvironment(
+  req: Requirement,
+  options: { platform: string; arch: string; env: Env; home: string },
+): Promise<string> {
+  const cache = cacheDir(options.platform, options.env, options.home);
+  const envs = `${cache}/envs`;
+  mkdirSync(envs, { recursive: true });
+  // named <key>-<pid of the run that set it up>-<random>
+  const candidates = () => readdirSync(envs).filter((name) => name.startsWith(`${req.key}-`)).sort();
+  const installed = () => candidates().find((name) => isInstalled(`${envs}/${name}`, req.requirement, options.platform));
+
+  let name = installed();
+  if (name !== undefined) {
+    return `${envs}/${name}`;
   }
-  try {
-    const age = ageMs(path);
-    // NaN: released since mkdir() found it
-    if (Number.isNaN(age)) {
-      return true;
+  for (const other of candidates()) {
+    // what a run that died left behind; in this order, since a run can finish its environment just before it exits
+    if (hasExited(Number(other.split('-').at(-2))) && !isInstalled(`${envs}/${other}`, req.requirement, options.platform)) {
+      rmSync(`${envs}/${other}`, { recursive: true, force: true });
     }
-    if (age > staleMs || holderExited(path)) {
-      rmSync(path, { recursive: true, force: true });
-      return true;
-    }
-    return false;
-  } finally {
-    rmSync(guard, { recursive: true, force: true });
   }
+
+  const envDir = `${envs}/${req.key}-${process.pid}-${randomBytes(4).toString('hex')}`;
+  log(`Setting up Pixeltable for TypeScript in ${envDir} (the first run only)`);
+  const mm = await micromamba(cache, options.platform, options.arch, options.env);
+  const conda = ['--override-channels', '--channel', 'conda-forge', PYTHON_SPEC, FFMPEG_SPEC];
+  const mambaEnv = { ...options.env, MAMBA_ROOT_PREFIX: `${cache}/mamba` };
+  run('micromamba create', mm, ['create', '--yes', '--prefix', envDir, ...conda], mambaEnv);
+  const python = options.platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
+  const editable = /^(-e|--editable)\s+(.+)$/.exec(req.requirement);
+  const target = editable === null ? [req.requirement] : ['--editable', editable[2]!];
+  run('pip install', python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', ...target], options.env);
+
+  name = installed();
+  if (name !== undefined) {
+    // another run finished first
+    rmSync(envDir, { recursive: true, force: true });
+    return `${envs}/${name}`;
+  }
+  const marker = { requirement: req.requirement, conda: [PYTHON_SPEC, FFMPEG_SPEC], installed: new Date().toISOString() };
+  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify(marker));
+  return envDir;
 }
 
-/** How long ago path was made, or NaN if it is gone. */
-function ageMs(path: string): number {
-  try {
-    return Date.now() - statSync(path).mtimeMs;
-  } catch {
-    return Number.NaN;
-  }
-}
-
-/** The text of the file at path, or undefined if there is none. */
-function readOr(path: string): string | undefined {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether the process that holds the lock at path has exited. */
-function holderExited(path: string): boolean {
-  let pid: number;
-  try {
-    pid = Number(readFileSync(`${path}/pid`, 'utf8'));
-  } catch {
-    // its holder has yet to write it
-    return false;
-  }
+/** Whether no process has this pid. */
+function hasExited(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return false;
   } catch (e) {
     return (e as { code?: unknown }).code === 'ESRCH';
   }
-}
-
-/** Whether envDir holds a finished installation of requirement. */
-export function isInstalled(envDir: string, requirement: string): boolean {
-  try {
-    const marker = JSON.parse(readFileSync(`${envDir}/${MARKER}`, 'utf8')) as { requirement?: unknown };
-    return marker.requirement === requirement;
-  } catch {
-    return false;
-  }
-}
-
-/** The environment for req, which the first call creates. */
-export async function ensureEnvironment(
-  req: Requirement,
-  options: { platform: string; arch: string; env: Env; home: string },
-): Promise<string> {
-  const cache = cacheDir(options.platform, options.env, options.home);
-  const envDir = `${cache}/envs/${req.key}`;
-  if (isInstalled(envDir, req.requirement)) {
-    return envDir;
-  }
-  await withLock(`${envDir}.lock`, async () => {
-    if (isInstalled(envDir, req.requirement)) {
-      return;
-    }
-    // what a run that died left behind
-    rmSync(envDir, { recursive: true, force: true });
-    log(`Setting up Pixeltable for TypeScript in ${envDir} (the first run only)`);
-    const mm = await micromamba(cache, options.platform, options.arch, options.env);
-    const conda = ['--override-channels', '--channel', 'conda-forge', PYTHON_SPEC, FFMPEG_SPEC];
-    const mambaEnv = { ...options.env, MAMBA_ROOT_PREFIX: `${cache}/mamba` };
-    run('micromamba create', mm, ['create', '--yes', '--prefix', envDir, ...conda], mambaEnv);
-    const python = options.platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
-    const editable = /^(-e|--editable)\s+(.+)$/.exec(req.requirement);
-    const target = editable === null ? [req.requirement] : ['--editable', editable[2]!];
-    run('pip install', python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', ...target], options.env);
-    const marker = { requirement: req.requirement, conda: [PYTHON_SPEC, FFMPEG_SPEC], installed: new Date().toISOString() };
-    writeFileSync(`${envDir}/${MARKER}`, JSON.stringify(marker));
-  });
-  return envDir;
 }
 
 /** Runs a setup step with its output on stderr, so that stdout carries only what pxt prints. */

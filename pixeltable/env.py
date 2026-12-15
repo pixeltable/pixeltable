@@ -20,7 +20,7 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from sys import stdout
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, NamedTuple, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping, NamedTuple, TypeVar, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -134,8 +134,8 @@ def validate_db_name(db_name: str) -> None:
 
 
 # The optional packages that some parts of Pixeltable use, by the name they are imported as, with the name that pip
-# installs each by. The CLI reads it without an Env, to know which packages it may install for a schema.
-OPTIONAL_PACKAGES: dict[str, str] = {
+# installs each by. schema._missing_package() reads it to name the package of an import that failed in a schema.
+OPTIONAL_PACKAGES: Mapping[str, str] = {
     'accelerate': 'accelerate',
     'anthropic': 'anthropic',
     'azure.storage.blob': 'azure-storage-blob',
@@ -1015,13 +1015,17 @@ class Env:
             self.__register_package(package_name, library_name)
 
     def __register_package(self, package_name: str, library_name: str) -> None:
-        is_installed: bool
+        self.__optional_packages[package_name] = PackageInfo(
+            is_installed=self.__is_package_installed(package_name), library_name=library_name
+        )
+
+    @staticmethod
+    def __is_package_installed(package_name: str) -> bool:
         try:
-            is_installed = importlib.util.find_spec(package_name) is not None
+            return importlib.util.find_spec(package_name) is not None
         except ModuleNotFoundError:
             # This can happen if the parent of `package_name` is not installed.
-            is_installed = False
-        self.__optional_packages[package_name] = PackageInfo(is_installed=is_installed, library_name=library_name)
+            return False
 
     def require_binary(self, binary_name: str) -> None:
         if not shutil.which(binary_name):
@@ -1048,7 +1052,7 @@ class Env:
                 # We do this so that if a user gets an "optional library not found" error message, they can
                 # `pip install` the library and re-run the Pixeltable operation without having to restart
                 # their Python session.
-                package_info.is_installed = importlib.util.find_spec(package_name) is not None
+                package_info.is_installed = self.__is_package_installed(package_name)
                 if not package_info.is_installed:
                     # Still not found.
                     if not_installed_msg is None:
@@ -1056,7 +1060,9 @@ class Env:
                             f'This feature requires the `{package_name}` package. To install it, run: '
                             f'`pip install -U {package_info.library_name}`'
                         )
-                    raise excs.RequestError(excs.ErrorCode.PACKAGE_NOT_INSTALLED, not_installed_msg)
+                    error = excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
+                    error.missing_package = package_info.library_name
+                    raise error
 
             if min_version is None:
                 return

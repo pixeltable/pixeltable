@@ -226,8 +226,8 @@ Later runs start at once. The environment is global, the same in every directory
 `%LOCALAPPDATA%\pixeltable\ts-sdk` on Windows. A new SDK version sets up its own environment beside the old one.
 
 `PIXELTABLE_REQUIREMENT` replaces the Pixeltable it installs with any pip requirement, such as
-`pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <path>[serve]` for a pixeltable
-checkout; leave out `[serve]` if you won't run `pxt localproxy`. An unreleased build of the SDK needs it.
+`pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <absolute path>[serve]` for a
+pixeltable checkout; leave out `[serve]` if you won't run `pxt localproxy`. An unreleased build of the SDK needs it.
 
 A few of Pixeltable's functions need an optional package to work out their type, which `pxt schema` does as it reads
 the schema: `huggingface.clip` needs `transformers`, `huggingface.sentence_transformer` needs `sentence-transformers`,

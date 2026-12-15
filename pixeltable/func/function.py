@@ -424,7 +424,7 @@ class Function(ABC):
                     templates.append(template)
                 except (TypeError, excs.Error) as e:
                     # a package that the return type needs is missing for every signature, not a mismatch of this one
-                    if isinstance(e, excs.Error) and e.error_code is excs.ErrorCode.PACKAGE_NOT_INSTALLED:
+                    if isinstance(e, excs.RequestError) and e.missing_package is not None:
                         raise
                     continue
             if len(templates) == 0:

@@ -138,23 +138,25 @@ def _model_bases(app_file: str) -> list[TableModelMeta]:
     return bases
 
 
-def _missing_package(app_file: str, e: BaseException) -> excs.Error | None:
+def _missing_package(app_file: str, e: BaseException) -> excs.RequestError | None:
     """The error to report when e, or an exception it was raised from, is a Pixeltable optional package that is not
     installed, such as one a function imports to compute its return type, so that the CLI can name and install it."""
     cause: BaseException | None = e
     while cause is not None:
-        if isinstance(cause, excs.Error) and cause.error_code is excs.ErrorCode.PACKAGE_NOT_INSTALLED:
+        if isinstance(cause, excs.RequestError) and cause.missing_package is not None:
             return cause
         if isinstance(cause, ModuleNotFoundError) and cause.name is not None:
             package = next(
                 (name for name in OPTIONAL_PACKAGES if cause.name == name or cause.name.startswith(f'{name}.')), None
             )
             if package is not None:
-                return excs.RequestError(
-                    excs.ErrorCode.PACKAGE_NOT_INSTALLED,
+                error = excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'{app_file} calls a function that requires the `{package}` package. To install it, run: '
                     f'`pip install -U {OPTIONAL_PACKAGES[package]}`',
                 )
+                error.missing_package = OPTIONAL_PACKAGES[package]
+                return error
         cause = cause.__cause__ or cause.__context__
     return None
 

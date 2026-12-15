@@ -10,7 +10,6 @@ import io
 import json
 import os
 import platform
-import re
 import shlex
 import socket
 import subprocess
@@ -403,6 +402,7 @@ class RequestFailedError(Exception):
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
     guide: str | None  # the topic of the agent guide that explains the error, such as 'tables'
+    missing_package: str | None  # pip's name for the Pixeltable optional package whose absence caused the error
 
     def __init__(
         self,
@@ -416,6 +416,7 @@ class RequestFailedError(Exception):
         as_written: bool = False,
         retry_after: float | None = None,
         guide: str | None = None,
+        missing_package: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -426,6 +427,7 @@ class RequestFailedError(Exception):
         self.as_written = as_written
         self.retry_after = retry_after
         self.guide = guide
+        self.missing_package = missing_package
 
     @classmethod
     def from_response(cls, e: urllib.error.HTTPError) -> 'RequestFailedError':
@@ -440,6 +442,7 @@ class RequestFailedError(Exception):
         error_code = body.get('error_code')
         retry_after = body.get('retry_after')
         guide = body.get('guide')
+        missing_package = body.get('missing_package')
         if not isinstance(error_code, str):
             # the daemon's HTTP layer answers an unknown route, a refused host or an oversized body with no code
             error_code = 'INTERNAL_ERROR' if e.code >= 500 else f'HTTP_{e.code}'
@@ -455,6 +458,7 @@ class RequestFailedError(Exception):
             as_written=as_written,
             retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
             guide=guide if isinstance(guide, str) else None,
+            missing_package=missing_package if isinstance(missing_package, str) else None,
         )
 
     @property
@@ -575,26 +579,28 @@ def post_request(
     install_packages: in the environment that @pixeltable/sdk set up, install a Pixeltable optional package that the
         daemon reports missing, then send the request again.
     """
-    installs = _MAX_PACKAGE_INSTALLS if install_packages and in_ts_sdk_environment() else 0
-    for attempt in range(installs + 1):
+    install_packages = install_packages and in_ts_sdk_environment()
+    installed: set[str] = set()
+    while True:
         try:
             return _send('POST', path, body, None)
         except RequestFailedError as e:
-            package = missing_package(e) if attempt < installs else None
-            if package is None:
+            package = e.missing_package
+            # a package that is still missing once installed is not one that installing it again provides
+            if not install_packages or package is None or package in installed:
                 if raise_on_error:
                     raise
                 e.report()
                 sys.exit(1)
+        # A schema can need several packages, which the daemon reports one at a time. The next request restarts the
+        # daemon, whose packages have changed since it started.
         install_into_ts_sdk_environment(package)
-    raise AssertionError('unreachable')
+        installed.add(package)
 
 
 # written by @pixeltable/sdk's `npx pxt` into the environment it sets up: the one environment that pxt installs packages
 # into on its own
 _TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
-# a schema can need several packages, which the daemon reports one at a time
-_MAX_PACKAGE_INSTALLS = 5
 # torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
 # for CUDA that PyPI serves on Linux
 _TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
@@ -605,19 +611,8 @@ def in_ts_sdk_environment() -> bool:
     return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
 
 
-def missing_package(e: RequestFailedError) -> str | None:
-    """The pip name of the Pixeltable optional package that e reports missing, or None for any other error."""
-    if e.error_code != 'PACKAGE_NOT_INSTALLED':
-        return None
-    # The daemon reports PACKAGE_NOT_INSTALLED for registered optional packages only (Env.require_package(),
-    # schema._missing_package()), so the client needs no copy of the registry, nor an import of pixeltable for one.
-    # The name pattern keeps a malformed message from reaching pip as an option.
-    m = re.search(r'`pip install -U ([A-Za-z0-9][A-Za-z0-9._-]*)`', e.detail)
-    return None if m is None else m[1]
-
-
 def install_into_ts_sdk_environment(package: str) -> None:
-    """pip-installs package into this environment, with pip's output on stderr, and restarts the daemon to import it."""
+    """pip-installs package into this environment, with pip's output on stderr; exits 1 if that fails."""
     print(
         f"pxt: installing `{package}` into the TypeScript SDK's environment, for this schema's functions "
         '(the first time only)',
@@ -629,10 +624,6 @@ def install_into_ts_sdk_environment(package: str) -> None:
     ).returncode:
         print(f'pxt: installing `{package}` failed; see the pip output above', file=sys.stderr)
         sys.exit(1)
-    health = fetch_health()
-    if health is not None:
-        with _daemon_failures():
-            _replace_daemon(health)
 
 
 def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool, install_packages: bool = False) -> None:

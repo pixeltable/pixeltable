@@ -12,11 +12,18 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - packages/typescript-sdk/src/installer.ts
-      - pixeltable_cli/client/utils.py
-      - pixeltable/catalog/model/schema.py
       - packages/typescript-sdk/bin/**
+      - packages/typescript-sdk/examples/films/**
       - packages/typescript-sdk/package.json
+      - packages/typescript-sdk/src/installer.ts
+      - packages/typescript-sdk/src/register.ts
+      - packages/typescript-sdk/test/proxy/**
+      - pixeltable/catalog/model/schema.py
+      - pixeltable/catalog/model/typescript.py
+      - pixeltable/env.py
+      - pixeltable/functions/huggingface.py
+      - pixeltable_cli/client/commands/schema.py
+      - pixeltable_cli/client/utils.py
       - .github/workflows/typescript-sdk-installer.yml
   workflow_dispatch:
 

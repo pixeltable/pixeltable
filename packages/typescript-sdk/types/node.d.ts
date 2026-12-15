@@ -95,7 +95,6 @@ declare module 'node:fs' {
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
   export function renameSync(from: string, to: string): void;
   export function chmodSync(path: string, mode: number): void;
-  export function utimesSync(path: string, atime: Date, mtime: Date): void;
 }
 
 declare module 'node:child_process' {
