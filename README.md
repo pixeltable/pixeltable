@@ -102,8 +102,8 @@ pip install -U 'pixeltable[serve]'
     to SQLAlchemy.
 
 
-- **Native Typescript SDK**
-  - Pixeltable's Typescript SDK offers the full functionality of the Python SDK, also with class-based schemas.
+- **Native TypeScript SDK**
+  - Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
 ## Gen AI application examples
@@ -642,8 +642,9 @@ Run this script from the folder with `photos.py`:
 # train_classifier.py
 import torch
 import torchvision
-from photos import Photos, TableModel
 from torch.utils.data import DataLoader
+
+from photos import Photos, TableModel
 
 NUM_CLASSES = 10
 

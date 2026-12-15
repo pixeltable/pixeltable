@@ -1,7 +1,8 @@
 import torch
 import torchvision
-from photos import Photos, TableModel
 from torch.utils.data import DataLoader
+
+from photos import Photos, TableModel
 
 NUM_CLASSES = 10
 
