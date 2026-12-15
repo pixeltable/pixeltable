@@ -43,7 +43,7 @@ def embed(text: str) -> pxt.Array[(16,), pxt.Float]:
 
 
 pxt.create_dir('kb', if_exists='ignore')
-notes = pxt.create_table('kb.notes', {'id': pxt.Int, 'text': pxt.String, 'tag': pxt.String})
+notes = pxt.create_table('kb/notes', {'id': pxt.Int, 'text': pxt.String, 'tag': pxt.String})
 notes.insert([{'id': 1, 'text': 'red apple pie', 'tag': 'food'}, {'id': 2, 'text': 'blue sky', 'tag': 'sky'}])
 notes.add_embedding_index('text', idx_name='text_idx', embedding=embed)
 notes.add_embedding_index('text', idx_name='text_l2', embedding=embed, metric='l2')
@@ -93,6 +93,7 @@ top = notes.order_by(sim, asc=False).limit(3).select(notes.text, score=sim).coll
 - `similarity()` takes the query value as one keyword argument: `string=`, `image=` (a path, URL or
   `PIL.Image.Image`), `audio=`, `video=` and `document=` (a path or URL), or `vector=` (a 1-dimensional float NumPy
   array of the embedding's length).
+- `similarity(vector=...)` works with every embedding index.
 - A positional query value is deprecated.
 - The query value is a constant or a `@pxt.query` parameter; passing a column raises `similarity(): requires a
   value, not an expression`.
@@ -104,6 +105,8 @@ top = notes.order_by(sim, asc=False).limit(3).select(notes.text, score=sim).coll
 - The metric `'l2'` scores by Euclidean distance: lower is closer.
 - `similarity()` cannot be the value of a computed column: evaluating it raises `similarity(): cannot be used in a
   computed column`.
+- In a model's class body, `similarity()` raises `cannot be called on column ... in a model's class body`; call it
+  in a `@pxt.query` over the model, as `search()` does.
 - A computed column that calls a `@pxt.query` can search: the query passes its parameter to `similarity()`, and the
   column runs the search once per row, on insert. A label table's best match for each image, or an earlier copy of
   the same photo, is such a column (`pxt guide queries` says which rows the search sees).

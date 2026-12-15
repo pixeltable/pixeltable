@@ -6,7 +6,7 @@ import dataclasses
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
-from pixeltable import catalog, exprs, func, type_system as ts
+from pixeltable import catalog, exceptions as excs, exprs, func, type_system as ts
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
 from pixeltable.utils.object_stores import ObjectPath, warn_if_pxtfs_destination
@@ -355,6 +355,17 @@ def _value_dicts_match(model: Any, existing: Any) -> bool:
         # a constant can have the keys of a signature
         if model.get('_classname') == 'Literal':
             return model == existing
+        if model.get('_classname') == 'FunctionCall' and (model['arg_idxs'], model['kwarg_idxs']) != (
+            existing['arg_idxs'],
+            existing['kwarg_idxs'],
+        ):
+            # `round(1)` and `round(digits=1)`: compare what each binds to each parameter
+            model_bound, existing_bound = _by_parameter(model), _by_parameter(existing)
+            return (
+                model_bound is not None
+                and existing_bound is not None
+                and _value_dicts_match(model_bound, existing_bound)
+            )
         has_return_type = model.get('_classname') == 'FunctionCall' or func.Signature.is_signature_dict(model)
         for key, model_val in model.items():
             existing_val = existing[key]
@@ -373,6 +384,35 @@ def _value_dicts_match(model: Any, existing: Any) -> bool:
     if isinstance(model, list) and isinstance(existing, list):
         return len(model) == len(existing) and all(_value_dicts_match(m, e) for m, e in zip(model, existing))
     return model == existing
+
+
+def _by_parameter(call: dict[str, Any]) -> dict[str, Any] | None:
+    """A serialized FunctionCall with its arguments keyed by the parameter each binds to, whether passed by position or
+    by name; None if its function no longer takes them."""
+    try:
+        fn = func.Function.from_dict(call['fn'])
+        bound = fn.signature.py_signature.bind(*call['arg_idxs'], **call['kwarg_idxs']).arguments
+    except (excs.Error, TypeError):
+        return None
+    components = call['components']
+
+    def argument(idx: Any) -> Any:
+        if isinstance(idx, int):
+            return components[idx]
+        if isinstance(idx, dict):
+            return {name: components[i] for name, i in idx.items()}
+        return [components[i] for i in idx]
+
+    # the arguments come first among the components, then any group-by and order-by expressions; the result keeps the
+    # keys of a FunctionCall, its argument indices set to None, so that _value_dicts_match() compares it key by key
+    num_args = len(call['arg_idxs']) + len(call['kwarg_idxs'])
+    return {
+        **call,
+        'arg_idxs': None,
+        'kwarg_idxs': None,
+        'components': components[num_args:],
+        'arguments': {name: argument(i) for name, i in bound.items()},
+    }
 
 
 def validate_models(registered_models: dict[str, TableModelMeta], catalog_dir: str) -> dict[str, TableDiff]:

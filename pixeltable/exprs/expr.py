@@ -38,6 +38,9 @@ class ValidationError:
         """The error to display if this invalid Expr was deserialized from a proxy server request."""
 
 
+UDF_MODULE_HINT = 'Define the function with `@pxt.udf` at the top level of a project module, and import it.'
+
+
 class ExprScope:
     """
     Representation of the scope in which an Expr needs to be evaluated. Used to determine nesting of scopes.
@@ -471,9 +474,9 @@ class Expr(abc.ABC):
             if not fn_call.fn.is_storable:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{context} uses `{fn_call.fn.display_name}()`, which was created with `.apply()` or defined '
-                    f'as a local function. Define it as a module-level `@pxt.udf` and use that instead.\n'
-                    'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+                    f'{context} uses `{fn_call.fn.display_name}()`, which has no module path that Pixeltable can '
+                    f'import, because it was made with `.apply()` or from a lambda. {UDF_MODULE_HINT}',
+                    guide='udfs',
                 )
 
     def check_method_refs(self, error_prefix: str = '') -> None:
@@ -789,9 +792,7 @@ class Expr(abc.ABC):
         return TypeCast(self, col_type)
 
     @deprecated(
-        reason='apply() is deprecated and will be removed in a future version. '
-        'Please define a UDF and use that instead.\n'
-        'For details, see: https://docs.pixeltable.com/platform/udfs-in-pixeltable',
+        reason=f'apply() is deprecated and will be removed in a future version. {UDF_MODULE_HINT}\nSee: pxt guide udfs',
         version='0.5.17',
         category=excs.PixeltableDeprecationWarning,
     )
@@ -824,7 +825,15 @@ class Expr(abc.ABC):
             if any(not _is_valid_array_index(i) for i in index):
                 raise AttributeError(f'Invalid array indices: {index}')
             return ArraySlice(self, index)
-        raise AttributeError(f'Type {self.col_type} is not subscriptable')
+        hint = (
+            ' For a String, `slice()` returns a substring, as in `t.title.slice(0, 50)`.'
+            if self.col_type.is_string_type()
+            else ''
+        )
+        raise AttributeError(
+            f'Type {self.col_type} is not subscriptable: only Json and Array expressions take an index or a '
+            f'slice.{hint}'
+        )
 
     def __getattr__(self, name: str) -> 'exprs.Expr':
         """
@@ -854,7 +863,9 @@ class Expr(abc.ABC):
 
     def __bool__(self) -> bool:
         raise TypeError(
-            f'Pixeltable expressions cannot be used in conjunction with Python boolean operators (and/or/not)\n{self!r}'
+            'Pixeltable expressions cannot be used in conjunction with Python boolean operators (and/or/not), '
+            'chained comparisons such as `0 < t.x < 5`, or an `if` statement. Combine conditions with `&`, `|` and '
+            f'`~`, with each comparison in parentheses, as in `(t.x > 0) & (t.x < 5)`.\n{self!r}'
         )
 
     def __format__(self, format_spec: str) -> NoReturn:
@@ -1103,10 +1114,15 @@ class Expr(abc.ABC):
         """
         from .compound_predicate import CompoundPredicate
 
+        precedence_hint = (
+            '. `&` and `|` bind more tightly than comparisons, so put each comparison in parentheses, as in '
+            "`(t.a == 'x') & (t.b > 5)`."
+        )
         if not self.col_type.is_bool_type():
             raise excs.RequestError(
                 excs.ErrorCode.TYPE_MISMATCH,
-                f'{self!s}: {op} requires Bool operands, but this expression has type `{self.col_type}`',
+                f'{self!s}: {op} requires Bool operands, but this expression has type `{self.col_type}`'
+                f'{precedence_hint}',
             )
         other_expr = other if isinstance(other, Expr) else Expr.from_object(other)
         if other_expr is None:
@@ -1114,7 +1130,8 @@ class Expr(abc.ABC):
         if not other_expr.col_type.is_bool_type():
             raise excs.RequestError(
                 excs.ErrorCode.TYPE_MISMATCH,
-                f'{self!s}: {op} requires Bool operands, but the other operand has type `{other_expr.col_type}`',
+                f'{self!s}: {op} requires Bool operands, but the other operand has type `{other_expr.col_type}`'
+                f'{precedence_hint}',
             )
         return CompoundPredicate(op, [self, other_expr])
 
@@ -1179,8 +1196,9 @@ class Expr(abc.ABC):
         if fn_type is None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column type of `{fn.__name__}` cannot be inferred. '
-                f'Use `.apply({fn.__name__}, col_type=...)` to specify.',
+                f'Column type of `{fn.__name__}` cannot be inferred. `apply()` is deprecated. {UDF_MODULE_HINT} Give '
+                'it a return type hint, such as `-> str`.',
+                guide='udfs',
             )
 
         # TODO(aaron-siegel) Currently we assume that `fn` has exactly one required parameter

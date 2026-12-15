@@ -177,8 +177,8 @@ class ColumnRef(Expr):
         assert tbl is not None
         return tbl
 
-    def recompute(self, *, cascade: bool = True, errors_only: bool = False) -> catalog.UpdateStatus:
-        return self._context_tbl().recompute_columns(self, errors_only=errors_only, cascade=cascade)
+    def recompute(self, *, errors_only: bool = False) -> catalog.UpdateStatus:
+        return self._context_tbl().recompute_columns(self, errors_only=errors_only)
 
     def similarity(
         self,
@@ -437,10 +437,14 @@ class ColumnRef(Expr):
             type_str = expr.col_type._type.name.lower()
             if f'{type_str}_embed' not in idx_md.init_args:
                 article = 'an' if type_str[0] in 'aeiou' else 'a'
+                query_args = [f'`{key.removesuffix("_embed")}=`' for key in idx_md.init_args if key.endswith('_embed')]
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Embedding index {idx_md.name!r} on column {self.col_md.name!r} does not have {article} '
-                    f'{type_str} embedding and does not support {type_str} queries',
+                    f'{type_str} embedding and does not support {type_str} queries; it accepts '
+                    f'{", ".join(query_args)} and `vector=`. To search with {article} {type_str}, use an index whose '
+                    f'`embedding=` or `{type_str}_embed=` function takes {article} {type_str}.',
+                    guide='indexes',
                 )
 
         table_version_key = catalog.TableVersionKey(self.col_md.tbl_id, self.col_md.effective_version)

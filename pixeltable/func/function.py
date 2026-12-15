@@ -14,7 +14,7 @@ from pixeltable import exceptions as excs, type_system as ts
 from pixeltable.config import Config
 from pixeltable.types import FunctionKind, FunctionMetadata
 
-from .signature import Signature
+from .signature import PathArgHint, Signature
 from .symbols import import_error_msg, resolve_symbol
 
 if TYPE_CHECKING:
@@ -199,26 +199,36 @@ class Function(ABC):
     def __call__(self, *args: Any, **kwargs: Any) -> 'exprs.FunctionCall':
         from pixeltable import exprs
 
-        args = [exprs.Expr.from_object(arg) for arg in args]
-        kwargs = {k: exprs.Expr.from_object(v) for k, v in kwargs.items()}
+        arg_exprs, kwarg_exprs = self._create_call_args(args, kwargs)
+        resolved_fn, bound_args = self._bind_to_matching_signature(arg_exprs, kwarg_exprs)
+        return_type = resolved_fn.call_return_type(bound_args)
 
-        for i, expr in enumerate(args):
+        return exprs.FunctionCall(resolved_fn, arg_exprs, kwarg_exprs, return_type)
+
+    def _create_call_args(
+        self, args: Sequence[Any], kwargs: dict[str, Any]
+    ) -> tuple[list[exprs.Expr], dict[str, exprs.Expr]]:
+        from pixeltable import exprs
+
+        arg_exprs: list[exprs.Expr] = []
+        for i, arg in enumerate(args):
+            expr = exprs.Expr.from_object(arg)
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
                     f'Argument {i + 1} in call to {self.self_path!r} is not a valid Pixeltable expression',
                 )
-        for param_name, expr in kwargs.items():
+            arg_exprs.append(expr)
+        kwarg_exprs: dict[str, exprs.Expr] = {}
+        for param_name, arg in kwargs.items():
+            expr = exprs.Expr.from_object(arg)
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
                     f'Argument {param_name!r} in call to {self.self_path!r} is not a valid Pixeltable expression',
                 )
-
-        resolved_fn, bound_args = self._bind_to_matching_signature(args, kwargs)
-        return_type = resolved_fn.call_return_type(bound_args)
-
-        return exprs.FunctionCall(resolved_fn, args, kwargs, return_type)
+            kwarg_exprs[param_name] = expr
+        return arg_exprs, kwarg_exprs
 
     def _bind_to_matching_signature(self, args: Sequence[Any], kwargs: dict[str, Any]) -> tuple[Self, dict[str, Any]]:
         result: int = -1
@@ -234,38 +244,34 @@ class Function(ABC):
                 raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, msg) from e
         else:
             # Multiple signatures: try each signature in declaration order and trap any errors.
-            # If none of them succeed, raise a generic error message.
+            bind_errors: list[str] = []
             for i in range(len(self.signatures)):
                 try:
                     bound_args = self._bind_to_signature(i, args, kwargs)
-                except (TypeError, excs.Error):
+                except TypeError as e:
+                    bind_errors.append(str(e))
+                    continue
+                except excs.Error:
                     continue
                 result = i
                 break
             if result == -1:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Function {self.name!r} has no matching signature for arguments',
-                )
+                msg = f'Function {self.name!r} has no matching signature for arguments ({_arg_types_str(args, kwargs)})'
+                if len(bind_errors) == len(self.signatures) and len(set(bind_errors)) == 1:
+                    msg += f': {bind_errors[0]}'
+                else:
+                    msg += f'; expected one of:\n{self._signatures_str()}'
+                raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg)
         assert result >= 0
         assert bound_args is not None
         return self._resolved_fns[result], bound_args
 
+    def _signatures_str(self) -> str:
+        return '\n'.join(f'  ({sig.params_str()})' for sig in self.signatures)
+
     @staticmethod
     def _bind_error_msg(signature: Signature, args: Sequence[Any], kwargs: dict[str, Any], cause: TypeError) -> str:
-        from pixeltable.exprs import Expr, Literal
-
-        def _arg_desc(v: Any) -> str:
-            if isinstance(v, Literal) and v.val is None:
-                return 'None'
-            # At this point all arguments should have been converted to Exprs
-            assert isinstance(v, Expr)
-            return str(v.col_type)
-
-        arg_descs = (_arg_desc(a) for a in args)
-        kwarg_descs = (f'{k}={_arg_desc(v)}' for k, v in kwargs.items())
-        provided = ', '.join(itertools.chain(arg_descs, kwarg_descs))
-        return f'{cause}; expected ({signature.params_str()}), got ({provided})'
+        return f'{cause}; expected ({signature.params_str()}), got ({_arg_types_str(args, kwargs)})'
 
     def _bind_to_signature(self, signature_idx: int, args: Sequence[Any], kwargs: dict[str, Any]) -> dict[str, Any]:
         from pixeltable import exprs
@@ -279,7 +285,13 @@ class Function(ABC):
     def validate_call(self, bound_args: dict[str, 'exprs.Expr' | None]) -> None:
         """Override this to do custom validation of the arguments"""
         assert not self.is_polymorphic
-        self.signature.validate_args(bound_args, context=f'in function {self.name!r}')
+        self.signature.validate_args(
+            bound_args,
+            context=f'in function {self.name!r}',
+            path_arg_hint=PathArgHint(
+                'Call the function on a file path or URL with `pxt.eval_udf()`.', guide='expressions'
+            ),
+        )
 
     def call_resource_pool(self, bound_args: dict[str, 'exprs.Expr']) -> str:
         """Return the resource pool to use for calling this function with the given arguments"""
@@ -402,7 +414,7 @@ class Function(ABC):
             return ExprTemplateFunction([template])
         else:
             # Multiple signatures: iterate over each signature and generate a template for each
-            # successful binding. If there are no successful bindings, raise a generic error.
+            # successful binding.
             # (Note that the resulting ExprTemplateFunction may have strictly fewer signatures than
             # this Function, in the event that only some of the signatures are successfully bound.)
             templates: list['ExprTemplate'] = []
@@ -413,9 +425,11 @@ class Function(ABC):
                 except (TypeError, excs.Error):
                     continue
             if len(templates) == 0:
+                arg_names = ', '.join(kwargs)
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Function {self.name!r} has no matching signature for arguments',
+                    f'Function {self.name!r} has no matching signature for arguments to using() ({arg_names}); '
+                    f'expected one of:\n{self._signatures_str()}',
                 )
             return ExprTemplateFunction(templates)
 
@@ -654,3 +668,18 @@ def function_metadata(
         doc=doc,
         outputs=outputs,
     )
+
+
+def _arg_types_str(args: Sequence[Any], kwargs: dict[str, Any]) -> str:
+    """Return the types of the call arguments args and kwargs, which are Exprs, as in 'Int, x=String'."""
+    from pixeltable.exprs import Expr, Literal
+
+    def _arg_desc(v: Any) -> str:
+        if isinstance(v, Literal) and v.val is None:
+            return 'None'
+        assert isinstance(v, Expr)
+        return str(v.col_type)
+
+    arg_descs = (_arg_desc(a) for a in args)
+    kwarg_descs = (f'{k}={_arg_desc(v)}' for k, v in kwargs.items())
+    return ', '.join(itertools.chain(arg_descs, kwarg_descs))

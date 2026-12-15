@@ -431,7 +431,10 @@ def create_view(
 
         if iterator is not None and not isinstance(iterator, func.GeneratingFunctionCall):
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_EXPRESSION, 'The specified `iterator` is not a valid Pixeltable iterator'
+                excs.ErrorCode.INVALID_EXPRESSION,
+                'The specified `iterator` is not a valid Pixeltable iterator. Pass an iterator call on a column of the '
+                'base table, as in `iterator=frame_iterator(videos.video, fps=1.0)`; `pxt functions --kind iterator` '
+                'lists the iterators.',
             )
 
         if comment is not None and not isinstance(comment, str):
@@ -1156,11 +1159,7 @@ def eval_udf(fn: pxt.Function, /, *args: Any, **kwargs: Any) -> Any:
         model_cls = fn.template_query.model_cls
         catalog_dir = model_cls._catalog_dir
         if catalog_dir is None:
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'eval_udf(): {fn.name}() is declared over the model `{model_cls.__name__}`, which is not bound to '
-                'a table; call `bind_all()` on its TableModel base first',
-            )
+            raise model_cls._not_bound_error(f'eval_udf() of {fn.name}(): ')
         # bind_query_templates() leaves the column names unresolved
         call = resolve_query_calls(bind_query_templates(call, catalog_dir))
     return call.eval_without_row()
@@ -1207,8 +1206,8 @@ def tools(*args: func.Function | func.tools.Tool) -> func.tools.Tools:
 
     The UDFs can be specified directly or wrapped inside a [pxt.tool()][pixeltable.tool] invocation. If a UDF is
     specified directly, the tool name will be the (unqualified) UDF name, and the tool description will consist of the
-    entire contents of the UDF docstring. If a UDF is wrapped in a `pxt.tool()` invocation, then the name and/or
-    description may be customized.
+    entire contents of the UDF docstring (or the tool name, if there is no docstring). If a UDF is wrapped in a
+    `pxt.tool()` invocation, then the name and/or description may be customized.
 
     A tool's parameters must be of type `String`, `Int`, `Float`, `Bool`, `UUID` or `Json`.
 
@@ -1250,7 +1249,7 @@ def tool(fn: func.Function, name: str | None = None, description: str | None = N
         fn: The UDF to use as a tool.
         name: The name of the tool. If not specified, then the unqualified name of the UDF will be used by default.
         description: The description of the tool. If not specified, then the entire contents of the UDF docstring
-            will be used by default.
+            will be used by default, or the tool name if the UDF has no docstring.
 
     Returns:
         A `Tool` instance that can be passed to an LLM tool-calling API.

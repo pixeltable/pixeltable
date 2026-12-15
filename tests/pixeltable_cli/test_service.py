@@ -329,6 +329,7 @@ class TestService:
         r = cli('service', 'diff', app, target, '--json', check=False)
         assert r.returncode == 2
         assert [(s['name'], s['resolution']) for s in r.json['services']] == [('ingest', 'create')]
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(False, not db_root.is_cloud)]
         assert {op['name'] for op in r.json['services'][0]['ops']} == {
             'POST /docs',
             'POST /preview',
@@ -337,7 +338,9 @@ class TestService:
         }
         assert get_services(cli, target) == {}
 
-        cli('service', 'update', app, target, '-f')
+        # starting a service interrupts nothing, so it needs no -f, even without a terminal
+        r = cli('service', 'update', app, target, '--json')
+        assert [(s['exists'], s['is_local']) for s in r.json['services']] == [(True, not db_root.is_cloud)]
         running = assert_serving(cli, app, target, 'ingest')
         assert running['ingest']['app_module'] == 'apps.basic'  # the app corpus sits at <project>/apps
         assert running['ingest']['catalog_path'] == target
@@ -454,6 +457,7 @@ class TestService:
             ('route', 'add'),
             ('project', 'alter'),
         ], r.stdout
+        assert r.json['summary']['restarts'] == (0 if db_root.is_cloud else 1)
 
         # a dry run reports the same and changes nothing
         r = cli('service', 'update', str(app_file), target, '-n', check=False)
@@ -462,7 +466,17 @@ class TestService:
             # pid is only available for local
             assert get_services(cli, target)['ingest']['pid'] == before['pid']
 
-        r = cli('service', 'update', str(app_file), target, '-f', '--json')
+        if db_root.is_cloud:
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            r = cli('service', 'update', str(app_file), target, '--json')
+        else:
+            # restarting a running local service interrupts its callers, so without a terminal it needs -f
+            r = cli('service', 'update', str(app_file), target, '--json', check=False)
+            assert r.returncode == 3
+            next_command = shlex.join(['pxt', 'service', 'update', str(app_file), target, '--json', '-f'])
+            assert [n['command'] for n in r.json['next']] == [next_command]
+            assert get_services(cli, target)['ingest']['pid'] == before['pid']
+            r = cli('service', 'update', str(app_file), target, '-f', '--json')
         assert [s['status'] for s in r.json['services']] == ['applied']
         after = assert_serving(cli, str(app_file), target, 'ingest')['ingest']
         if not db_root.is_cloud:
@@ -659,7 +673,9 @@ class TestService:
                 ('workers', {'from': '1', 'to': '2'}),
                 ('file_cache_gb', {'from': '2.0', 'to': '4.0'}),
             ]
-            cli('service', 'update', app, target, '-f')
+            # a hosted service keeps serving until its new pods are ready, so the update needs no -f
+            assert r.json['summary']['restarts'] == 0
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 2, 4.0)
 
             # a workers change alone scales the service without a restart
@@ -668,7 +684,7 @@ class TestService:
             [op] = diff['ops']
             assert (op['target'], op['name'], op['requires_restart']) == ('resources', 'workers', False)
             assert op['details'] == {'from': '2', 'to': '3'}
-            cli('service', 'update', app, target, '-f')
+            cli('service', 'update', app, target)
             assert resources_of(assert_serving(cli, app, target, 'ingest')['ingest']) == (1.0, 3072, 3, 4.0)
 
             # an entry for another file's service, or for no service at all, leaves the plan unchanged
@@ -1377,6 +1393,10 @@ class TestService:
         r = cli('service', 'diff', str(empty), target, check=False)
         assert r.returncode == 1
         assert 'at least one FastAPIRouter' in r.stderr
+        assert 'See: pxt guide serving' in r.stderr
+        r = cli('service', 'diff', str(empty), target, '--json', check=False)
+        assert r.returncode == 1
+        assert r.json['guide'] == 'serving'
 
         # stopping something that is not running is reported, not an error
         r = cli('service', 'stop', 'nosuch', '--json')
@@ -1670,6 +1690,7 @@ def _plan(
                 generation=generation,
                 state=state,
                 endpoint=None,
+                is_local=target == '',
                 catalog_path=PxtPath(target),
                 kind='declarative',
                 # a registered instance that is not serving is started, whatever its definition says
@@ -1839,6 +1860,7 @@ class TestServiceUpdateRunning:
             'ingest',
             app_info.services['ingest'],
             ServiceInstance(record, Mock(spec=ServiceManagerProxy)),
+            False,
             app_info,
             PxtPath('pxt://acme:main'),
             otel=False,
@@ -1941,11 +1963,14 @@ class TestServiceUpdateRunning:
         assert control_plane.sent[1].service_mutations[0].pin == 'keep'
 
     def test_hosted_failed(self, monkeypatch: pytest.MonkeyPatch, app_file: str) -> None:
-        """A generation that fails raises with how to try it again, and a restart waits on its own receipt."""
+        """A failed generation raises with how to read its logs and retry, and a restart waits on its own receipt."""
         error = ReceiptError(message='pod did not become ready within 300s', retryable=False)
         changed = ServiceChangeOp.otel(False, True)
         control_plane = self._hosted(monkeypatch, app_file, ServiceState.AVAILABLE, changed, error=error)
-        match = r'pod did not become ready within 300s\nRun `pxt service retry pxt://acme:main/ingest`'
+        match = (
+            r'pod did not become ready within 300s\nRun `pxt service logs pxt://acme:main/ingest`.*'
+            r'Then run `pxt service retry pxt://acme:main/ingest`'
+        )
         with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match=match):
             serving_service.service_update(app_file, PxtPath('pxt://acme:main'), otel=True)
         with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match=match):
@@ -1953,6 +1978,33 @@ class TestServiceUpdateRunning:
         assert [type(r).__name__ for r in control_plane.sent][-2:] == [
             'RestartServiceInstanceRequest',
             'GetReceiptsRequest',
+        ]
+
+    def test_hosted_failed_next_lines(self, capsys: pytest.CaptureFixture[str], app_file: str) -> None:
+        """`pxt service update` ends a failed hosted start with next lines for the service's logs and a retry."""
+        plan = _plan(app_file, 'pxt://acme:main', ServiceState.AVAILABLE, ServiceChangeOp.otel(False, True))
+        applied = plan.model_copy(deep=True)
+        applied.services[0].status = 'accepted'
+        applied.services[0].receipt = GenerationReceipt(
+            kind='service',
+            resource_id='svc-uuid',
+            generation=3,
+            db='main',
+            service_name='ingest',
+            error=ReceiptError(message='pod did not become ready within 300s', retryable=False),
+        )
+        responses = iter([plan.model_dump(mode='json'), applied.model_dump(mode='json')])
+        with (
+            patch.object(service_cmd, 'post_request', side_effect=lambda *args, **kwargs: next(responses)),
+            patch.object(service_cmd, '_await_hosted'),
+            pytest.raises(SystemExit),
+        ):
+            service_cmd.run(['update', app_file, 'pxt://acme:main', '-f'])
+        assert capsys.readouterr().err.splitlines()[-3:] == [
+            'pxt: main/ingest generation 3 failed: pod did not become ready within 300s',
+            'next: pxt service logs pxt://acme:main/ingest  # prints its console output, with the traceback of a '
+            'failed start',
+            'next: pxt service retry pxt://acme:main/ingest  # tries it again as it is',
         ]
 
     def test_local(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2097,6 +2149,7 @@ class TestServiceUpdateHostedSet:
                 generation=3 if name == 'ingest' else 0,
                 state=ServiceState.AVAILABLE if name == 'ingest' else None,
                 endpoint=None,
+                is_local=False,
                 catalog_path=target,
                 kind='declarative',
                 resolution=resolution,

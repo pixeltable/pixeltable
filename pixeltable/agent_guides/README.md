@@ -51,6 +51,7 @@ case. Code in a rule is indented rather than fenced, since the tests run fenced 
   request.
 - A fix for a known issue removes or rewrites its entry.
 - A new public API area gets a guide.
+- An error raised with `guide=` needs that guide to explain the error, or the right way to do the job.
 
 ## Format and tests
 

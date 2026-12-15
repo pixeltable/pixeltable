@@ -272,5 +272,5 @@ class TestPath:
 
         assert Path.parse(Path.dir_prefix('MyDir') + 'mytable') == Path.parse('MyDir.MyTable')
 
-        with pxt_raises(excs.ErrorCode.INVALID_PATH, match='Invalid path: Café'):
+        with pxt_raises(excs.ErrorCode.INVALID_PATH, match="Invalid path: 'Café'"):
             Path.dir_prefix('Café')

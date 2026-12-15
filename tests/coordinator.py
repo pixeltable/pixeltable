@@ -1,5 +1,8 @@
 import logging
+import sys
+import threading
 import time
+import traceback
 from dataclasses import dataclass
 from threading import Event, Lock, Thread, current_thread
 from typing import Any, Callable
@@ -12,6 +15,7 @@ from .fault_injection import BlockFault, Fault
 _logger = logging.getLogger('pixeltable_test')
 
 _POLL_INTERVAL = 0.500
+_ABORT_GRACE_PERIOD = 10.0
 
 
 @dataclass
@@ -88,7 +92,7 @@ class MultiThreadedScenario:
         for fault in self._block_faults:
             fault.unblock()
 
-    def execute(self, timeout: float = 10.0) -> None:
+    def execute(self, timeout: float = 60.0) -> None:
         """Run the scenario. Raises the first exception encountered in any thread."""
         if not self._steps:
             return
@@ -199,9 +203,41 @@ class MultiThreadedScenario:
             remaining = deadline - time.monotonic()
             w.join(timeout=max(remaining, 0))
             if w.is_alive():
+                _log_thread_stacks('Scenario timed out', threading.enumerate())
+                with exc_lock:
+                    first_exc = exceptions[0][1] if exceptions else None
                 abort.set()
                 self._unblock_all()
-                check_exceptions()
-                raise TimeoutError(f'Scenario did not finish within {timeout}s')
+                stuck = self._wait_for_workers(workers)
+                msg = f'Scenario did not finish within {timeout}s'
+                if stuck:
+                    stuck_msg = f'Threads still running {_ABORT_GRACE_PERIOD}s after abort: {[t.name for t in stuck]}'
+                    _log_thread_stacks(stuck_msg, stuck)
+                    msg = f'{msg}. {stuck_msg}'
+                if first_exc is not None:
+                    first_exc.add_note(msg)
+                    raise first_exc
+                raise TimeoutError(msg)
 
         check_exceptions()
+
+    @staticmethod
+    def _wait_for_workers(workers: list[Thread]) -> list[Thread]:
+        """Give aborted workers a chance to exit, so that they don't run into the test's teardown or the next test.
+
+        Returns the workers that are still running.
+        """
+        deadline = time.monotonic() + _ABORT_GRACE_PERIOD
+        for w in workers:
+            w.join(timeout=max(deadline - time.monotonic(), 0))
+        return [w for w in workers if w.is_alive()]
+
+
+def _log_thread_stacks(header: str, threads: list[Thread]) -> None:
+    frames = sys._current_frames()
+    dumps = [
+        f'Thread {t.name} (ident={t.ident}):\n{"".join(traceback.format_stack(frames[t.ident]))}'
+        for t in threads
+        if t.ident in frames
+    ]
+    _logger.warning(f'{header}; thread stacks:\n' + '\n'.join(dumps))

@@ -2626,7 +2626,10 @@ class TestFastAPI:
         from pixeltable.serving import FastAPIRouter, SqlExport
 
         pxt.create_dir(p('test_serve'))
-        t = pxt.create_table(p('test_serve/types'), {'id': pxt.Int, 'prompt': pxt.String | None})
+        t = pxt.create_table(
+            p('test_serve/types'),
+            {'id': pxt.Int, 'prompt': pxt.String | None, 'img': pxt.Image | None, 'photo': pxt.Image},
+        )
         t.add_computed_column(length=t.prompt.len())
         router = FastAPIRouter()
         route = dml_decorator(route_type, router)
@@ -2671,6 +2674,23 @@ class TestFastAPI:
         @route(t, path='/ok2', outputs=['length'])
         def _ok2(*, length: int | None) -> R:
             return R(x=length or 0)
+
+        # a media value arrives as a URL string
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r'annotate it with `str \| None`', guide='serving'):
+
+            @route(t, path='/e5', outputs=['img'])
+            def _(*, img: str) -> R:
+                return R(x=0)
+
+        with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r'annotate it with `str`\.', guide='serving'):
+
+            @route(t, path='/e6', outputs=['photo'])
+            def _(*, photo: int) -> R:
+                return R(x=0)
+
+        @route(t, path='/ok3', outputs=['img', 'photo'])
+        def _ok3(*, img: str | None, photo: str) -> R:
+            return R(x=0)
 
         # export_sql + response model field with an annotation from_python_type can't interpret
         class CustomClass:

@@ -178,7 +178,7 @@ class TestProject:
         (project / 'pkg').mkdir()
         (project / 'pkg' / '.gitignore').write_text('*.tmp\n')
         for path, mode, problem in (
-            (project / 'secret.txt', 0, 'cannot be read'),
+            (project / 'secret.txt', 0, r'cannot be read: .*add it to \.gitignore'),
             (project / 'data', 0, r'cannot be listed: .*add it to \.gitignore'),
             # readable but not searchable: listing works, stat() on an entry fails
             (project / 'data', 0o644, r'cannot be listed: .*add it to \.gitignore'),

@@ -3,8 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from pixeltable import exceptions as excs
-
 from .table import Table
 from .table_path import TableMdPath
 from .table_proxy import TableProxy
@@ -49,11 +47,7 @@ class ViewProxy(TableProxy):
         return_rows: bool = False,
         **kwargs: Any,
     ) -> UpdateStatus:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'{self._display_str()}: Cannot insert into a {self._display_name()}.'
-        )
+        raise self._row_write_error('insert into')
 
     def delete(self, where: 'exprs.Expr' | None = None) -> UpdateStatus:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'{self._display_str()}: Cannot delete from a {self._display_name()}.'
-        )
+        raise self._row_write_error('delete from')

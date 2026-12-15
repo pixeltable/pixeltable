@@ -31,13 +31,15 @@ class Customers(TableModel, name='customers'):
 ```
 
 - `join()` in a `@pxt.query` over models raises `join(): a query over model ... cannot be joined`.
+- To read another model's values in such a query, give the queried model a computed column that calls a `@pxt.query`
+  over the other model, as `Customers.total` does above, and select that column.
 
 ## Building a query
 
 ```python
 pxt.create_dir('shop', if_exists='ignore')
 orders = pxt.create_table(
-    'shop.orders', {'id': pxt.Int, 'region': pxt.String, 'amount': pxt.Float, 'note': pxt.String | None}
+    'shop/orders', {'id': pxt.Int, 'region': pxt.String, 'amount': pxt.Float, 'note': pxt.String | None}
 )
 orders.insert([{'id': 1, 'region': 'east', 'amount': 10.0}, {'id': 2, 'region': 'west', 'amount': 2.5, 'note': 'rush'}])
 rows = (
@@ -50,7 +52,7 @@ rows = (
 by_region = orders.group_by(orders.region).select(orders.region, total=pxtf.sum(orders.amount)).collect()
 sample = orders.select(orders.id, orders.region).sample(n=2, seed=0).collect()
 
-regions = pxt.create_table('shop.regions', {'region': pxt.String})
+regions = pxt.create_table('shop/regions', {'region': pxt.String})
 regions.insert([{'region': 'east'}, {'region': 'north'}])
 
 
@@ -64,6 +66,9 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 
 - Each method returns a new query; nothing runs before `collect()`, `count()`, `head()`, `tail()`, `show()` or
   `cursor()`.
+- Dropping or replacing a table invalidates the `Table` handles and queries built before the drop: using one
+  raises `Table was dropped or replaced`. Get the table again with `pxt.get_table()` and build the query from that
+  handle.
 - A query takes one `where()`; a second `where()` raises `where() clause already specified`.
 - Combine conditions with `&`, `|` and `~`.
 - A query also takes one `select()` and one `group_by()`.
@@ -89,6 +94,7 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 
 - `collect()` returns a `ResultSet`.
 - `rows[0]` is a dict, `rows['doubled']` a list of the column's values, and `rows[0, 'doubled']` one value.
+- A slice such as `rows[:2]` raises `Bad index`; for the first rows, use `list(rows)[:2]`, or `limit(2)` on the query.
 - Iterating over `rows` yields dicts.
 - Values come back as Python objects: an `Image` as a `PIL.Image.Image`, a `Video`, `Audio` or `Document` as a local
   file path, a `Timestamp` as an aware `datetime` in the default time zone, `Json` as dicts and lists, an `Array` as
@@ -98,14 +104,25 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 - `cursor()` yields rows one at a time instead of loading them all.
 - `count()` counts rows, or groups after `group_by()`.
 - `count()` after `limit()` raises `count() cannot be used with limit() or offset()`.
+- `count()` requires a query that runs entirely in SQL. A UDF call or an image property such as `t.img.width` in
+  `where()`, or a `group_by()` or `distinct()` over a Json column, makes it raise `count() cannot be used`; use
+  `len(query.collect())` instead.
 - `head(n)` and `tail(n)` follow insertion order.
 - `head()` and `tail()` refuse a query with `order_by()`, `group_by()`, `sample()` or a join.
+- For the first rows in another order, use `order_by(...).limit(n).collect()`.
 
 ## Aggregates and joins
 
-- Aggregates include `pxtf.count()`, `pxtf.sum()`, `pxtf.mean()`, `pxtf.min()`, `pxtf.max()` and
-  `pxtf.json.make_list()`, which collects values into a list.
+- Aggregates take the expression to aggregate: `pxtf.count(t.id)`, `pxtf.sum(t.amount)`, `pxtf.mean(t.amount)`,
+  `pxtf.min(t.amount)`, `pxtf.max(t.amount)` and `pxtf.json.make_list(t.note)`, which collects values into a list.
+- `pxtf.count(t.note)` counts the non-null values of `t.note`; to count the rows of each group, pass a non-nullable
+  column, as in `pxtf.count(t.id)`.
+- `pxtf.count()` without an argument raises `missing a required argument: 'val'`.
 - Without `group_by()`, an aggregate query returns one row.
+- `where()` filters rows before aggregation; an aggregate in it raises `where() cannot contain aggregate functions`.
+  To filter groups by an aggregate value, filter the collected rows of the `group_by()` query.
+- Known issue (PXT-1781): when the select list has no aggregate, an aggregate in `where()` reaches the database and
+  raises the database's error (`aggregate functions are not allowed in WHERE`) instead.
 - Selecting a column that is neither in `group_by()` nor aggregated raises `Invalid non-aggregate expression in
   aggregate query`.
 - In a `group_by()` query that runs partly in Python, such as one with a UDF call in `where()` or `select()`,
@@ -119,10 +136,20 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   key.
 - Known issue (PXT-1802): a window function in `where()` selects the wrong rows. Select the window function instead,
   and filter the results in Python.
+- A query with a window function returns its rows sorted by the function's `group_by=` expressions, then by its
+  `order_by=` expressions in ascending order.
+- `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`
+  expression may sort descending. With the running total above, `order_by(t.region)` and
+  `order_by(t.region, t.id, t.amount)` work, while `order_by(t.amount)` and `order_by(t.region, t.amount)` raise
+  `Incompatible ordering requirements`; sort the collected rows instead.
+- Two window functions whose sort orders conflict raise the same error; compute them in separate queries.
 - `distinct()` removes duplicate rows.
 - Defining a computed column with an aggregate raises `aggregate functions are not supported in computed columns`.
+  To aggregate over other rows, call a `@pxt.query` function in the column.
 - `t.join(other, on=t.region == other.region, how='left')` joins two tables.
 - `on=` also takes a column, matched by name in both tables.
+- `on=` runs in SQL: a UDF call in it raises `not expressible in SQL`. Compute the join key in a stored computed
+  column and join on that column.
 - `how='cross'` takes no `on=`; every other join type requires it.
 - A join without `select()` returns the columns of both tables, with a suffix on a repeated name (`region_1`).
 - `join()` takes a table, a view, a snapshot or a bound model, not a query: the result of a `group_by()` query
@@ -150,6 +177,8 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
 
 - A call to a query whose `limit()` takes a parameter returns a list, even when the argument is 1.
 - A call to a query with `select(id=t.id)` returns dicts.
+- A computed column reads another table only through a `@pxt.query`; a direct reference to the other table's column
+  raises `is not bound by`.
 - A computed column that calls a `@pxt.query` runs it when its row is inserted or when an update changes the
   arguments of the call.
 - The computed column keeps its value when the queried table changes later.

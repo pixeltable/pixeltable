@@ -179,9 +179,12 @@ def _(self: exprs.Expr, key: str) -> ts.ColumnType:
 
 def _require_number_array(arr: Any, fn_name: str) -> list:
     if not isinstance(arr, list) or builtins.any(not isinstance(x, (int, float)) or isinstance(x, bool) for x in arr):
-        raise excs.RequestError(
-            excs.ErrorCode.INVALID_ARGUMENT, f'{fn_name}() is only defined for a JSON array of numbers'
-        )
+        msg = f'{fn_name}() is only defined for a JSON array of numbers'
+        if isinstance(arr, list) and builtins.any(x is None for x in arr):
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT, f'{msg}, and this array contains a null.', guide='json'
+            )
+        raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, msg)
     return arr
 
 

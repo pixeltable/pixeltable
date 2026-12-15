@@ -419,7 +419,9 @@ def await_receipts(db_uri: str, receipts: list[GenerationReceipt], *, status_com
     return current
 
 
-def exit_unless_observed(receipts: list[GenerationReceipt], *, retry_command: str) -> None:
+def exit_unless_observed(
+    receipts: list[GenerationReceipt], *, retry_command: str, logs_command: str | None = None
+) -> None:
     """Exit with EXIT_ERROR and the reason, unless every receipt is observed."""
     for receipt in receipts:
         if receipt.failed:
@@ -427,6 +429,8 @@ def exit_unless_observed(receipts: list[GenerationReceipt], *, retry_command: st
                 f'pxt: {receipt.resource} generation {receipt.generation} failed: {receipt.failure_reason}',
                 file=sys.stderr,
             )
+            if logs_command is not None:
+                print_next(logs_command, 'prints its console output, with the traceback of a failed start')
             print_next(retry_command, 'tries it again as it is')
             sys.exit(EXIT_ERROR)
         if receipt.superseded:

@@ -38,15 +38,16 @@ def import_error_msg(e: ImportError) -> str:
     return msg
 
 
-def load_error_msg(source: str, e: Exception) -> str:
-    """Return the message for e, raised while importing source.
+def load_error(source: str, e: Exception) -> excs.RequestError:
+    """Return the error for e, raised while importing source.
 
     The message for an exception other than Error includes its type, such as 'SyntaxError: invalid syntax'.
     """
+    if isinstance(e, excs.Error):
+        return excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'error loading {source}: {e.message}', guide=e.guide)
     reason = str(e)
-    if not isinstance(e, excs.Error):
-        reason = type(e).__name__ if reason == '' else f'{type(e).__name__}: {reason}'
-    return f'error loading {source}: {reason}'
+    reason = type(e).__name__ if reason == '' else f'{type(e).__name__}: {reason}'
+    return excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'error loading {source}: {reason}')
 
 
 def validate_symbol_path(fn_path: str) -> None:

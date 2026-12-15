@@ -199,7 +199,7 @@ def eval_detections(
         - `category` (`int`): the label class
         - `tp` (`list[int]`): 1 or 0 for each predicted bounding box of this class, indicating a true positive
         - `fp` (`list[int]`): 1 or 0 for each predicted bounding box of this class; `fp[n] == 1 - tp[n]`
-        - `scores` (`list[float]`): the predicted scores for each bounding box of this class
+        - `scores` (`list[float]`): the predicted scores for each bounding box of this class, in prediction order
         - `num_gts` (`int`): the number of ground truth bounding boxes of this class
     """
     class_idxs = list(set(pred_labels + gt_labels))
@@ -216,14 +216,13 @@ def eval_detections(
         tp, fp = __calculate_image_tpfp(
             pred_bboxes_arr[pred_filter], class_pred_scores, gt_bboxes_arr[gt_filter], min_iou
         )
-        ordered_class_pred_scores = -np.sort(-class_pred_scores)
         result.append(
             {
                 'min_iou': min_iou,
                 'category': class_idx,
                 'tp': tp.tolist(),
                 'fp': fp.tolist(),
-                'scores': ordered_class_pred_scores.tolist(),
+                'scores': class_pred_scores.tolist(),
                 'num_gts': gt_filter.sum().item(),
             }
         )

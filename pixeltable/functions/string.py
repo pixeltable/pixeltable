@@ -538,21 +538,24 @@ def replace(self: str, substr: str, repl: str, n: int | None = None) -> str:
     Equivalent to [`str.replace()`](https://docs.python.org/3/library/stdtypes.html#str.replace).
 
     Args:
-        substr: string literal
+        substr: substring to replace
         repl: replacement string
         n: number of replacements to make (if `None`, replace all occurrences)
     """
-    return self.replace(substr, repl, n or -1)
+    return self.replace(substr, repl, -1 if n is None else n)
 
 
 @replace.to_sql
 def _(
     self: sql.ColumnElement, substr: sql.ColumnElement, repl: sql.ColumnElement, n: sql.ColumnElement | None = None
-) -> sql.ColumnElement:
+) -> sql.ColumnElement | None:
     if n is not None:
         return None  # SQL does not support bounding the number of replacements
 
-    return sql.func.replace(self, substr, repl)
+    # A NULL delimiter splits into characters. Concatenation preserves NULL inputs.
+    between_chars = sql.func.array_to_string(sql.func.string_to_array(self, sql.null()), repl)
+    empty_pattern = sql.case((self == '', repl), else_=repl.concat(between_chars).concat(repl))
+    return sql.case((substr == '', empty_pattern), else_=sql.func.replace(self, substr, repl))
 
 
 @pxt.udf(is_method=True)
@@ -631,12 +634,13 @@ def rpartition(self: str, sep: str = ' ') -> tuple[str, str, str]:
     """
     This method splits string at the last occurrence of `sep`, and returns a list containing the part before the
     separator, the separator itself, and the part after the separator.
+    If the separator is not found, return 3 elements containing two empty strings, followed by the string itself.
     """
     # the runtime value is a list (json arrays are lists; path expressions index into them); the annotation
     # carries the fixed three-element schema
     idx = self.rfind(sep)
     if idx == -1:
-        return [self, '', '']  # type: ignore[return-value]
+        return ['', '', self]  # type: ignore[return-value]
     return [self[:idx], sep, self[idx + builtins.len(sep) :]]  # type: ignore[return-value]
 
 

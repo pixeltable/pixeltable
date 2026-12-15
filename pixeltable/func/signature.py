@@ -3,13 +3,20 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import typing
-from typing import TYPE_CHECKING, Any, Callable, ClassVar
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, NamedTuple
 
 import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 
 if TYPE_CHECKING:
     from pixeltable import exprs
+
+
+class PathArgHint(NamedTuple):
+    """What to do instead of passing a file path or URL string to a media parameter."""
+
+    text: str
+    guide: excs.GuideTopic
 
 
 @dataclasses.dataclass
@@ -200,7 +207,9 @@ class Signature:
 
         return True
 
-    def validate_args(self, bound_args: dict[str, 'exprs.Expr' | None], context: str = '') -> None:
+    def validate_args(
+        self, bound_args: dict[str, 'exprs.Expr' | None], context: str = '', *, path_arg_hint: PathArgHint
+    ) -> None:
         if context:
             context = f' ({context})'
 
@@ -228,10 +237,20 @@ class Signature:
                 # We need to think through the right way to handle this scenario.
                 or (arg.col_type.is_json_type() and param.col_type.is_scalar_type())
             ):
-                raise excs.RequestError(
-                    excs.ErrorCode.TYPE_MISMATCH,
+                msg = (
                     f'Parameter {param_name!r}{context}: argument type {arg.col_type} does not'
-                    f' match parameter type {param.col_type}',
+                    f' match parameter type {param.col_type}'
+                )
+                if not (param.col_type.is_media_type() and arg.col_type.is_string_type()):
+                    raise excs.RequestError(excs.ErrorCode.TYPE_MISMATCH, msg)
+                if arg.as_literal() is None:
+                    raise excs.RequestError(
+                        excs.ErrorCode.TYPE_MISMATCH,
+                        f'{msg}. Store the paths or URLs in a `pxt.{param.col_type.type_name()}` column, which '
+                        'takes a file path or URL on insert.',
+                    )
+                raise excs.RequestError(
+                    excs.ErrorCode.TYPE_MISMATCH, f'{msg}. {path_arg_hint.text}', guide=path_arg_hint.guide
                 )
 
     def __eq__(self, other: object) -> bool:
@@ -362,7 +381,11 @@ class Signature:
                 param_type, is_batched = cls._infer_type(py_type)
                 if param_type is None:
                     raise excs.RequestError(
-                        excs.ErrorCode.INVALID_TYPE, f'Cannot infer pixeltable type for parameter {param.name!r}'
+                        excs.ErrorCode.INVALID_TYPE,
+                        f'Cannot infer pixeltable type for parameter {param.name!r}. Give it a supported type hint, '
+                        'such as `str`, `int`, `float`, `bool`, `dict`, `list[str]`, `PIL.Image.Image` or '
+                        '`pxt.Video`.',
+                        guide='udfs',
                     )
 
             default = None if param.default is inspect.Parameter.empty else exprs.Expr.from_object(param.default)
@@ -402,7 +425,12 @@ class Signature:
             py_type = type_substitutions.get(sig.return_annotation, sig.return_annotation)
             return_type, return_is_batched = cls._infer_type(py_type)
             if return_type is None:
-                raise excs.RequestError(excs.ErrorCode.INVALID_TYPE, 'Cannot infer pixeltable return type')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_TYPE,
+                    f'Cannot infer pixeltable return type of {py_fn.__qualname__}(). Give it a supported return type '
+                    'hint, such as `-> str`, `-> dict` or `-> PIL.Image.Image`.',
+                    guide='udfs',
+                )
         else:
             _, return_is_batched = cls._infer_type(sig.return_annotation)
         system_params = [param_name for param_name in sig.parameters if param_name in cls.SYSTEM_PARAM_NAMES]

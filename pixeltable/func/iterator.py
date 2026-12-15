@@ -22,9 +22,7 @@ from pixeltable.func.symbols import import_error_msg, resolve_symbol
 from pixeltable.types import FunctionKind, FunctionMetadata
 
 from .function import function_metadata
-from .signature import Signature
-
-ITERATOR_GUIDE_URL = 'https://docs.pixeltable.com/howto/cookbooks/core/custom-iterators'
+from .signature import PathArgHint, Signature
 
 # We'd like to say bound=dict, but mypy inexplicably doesn't understand that a TypedDict is a dict (!)
 T = TypeVar('T')
@@ -300,7 +298,14 @@ class GeneratingFunction:
             bound_args = self.py_sig.bind(*args, **kwargs).arguments
         except TypeError as exc:
             raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Invalid iterator arguments: {exc}') from exc
-        self.signature.validate_args(bound_args, context=f'in iterator `{self.fqn}`')
+        self.signature.validate_args(
+            bound_args,
+            context=f'in iterator `{self.fqn}`',
+            path_arg_hint=PathArgHint(
+                'An iterator runs only as the `iterator=` of a view, on a media column of the base table.',
+                guide='views',
+            ),
+        )
         return bound_args
 
     def __call__(self, *args: Any, **kwargs: Any) -> 'GeneratingFunctionCall':

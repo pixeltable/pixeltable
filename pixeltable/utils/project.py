@@ -120,8 +120,7 @@ def _collect_unignored_files(project_dir: Path) -> set[Path]:
             return
         except OSError as e:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_STATE,
-                f'{dir_path} cannot be listed: {e.strerror}; add it to .gitignore to leave it out of the project',
+                excs.ErrorCode.INVALID_STATE, f'{dir_path} cannot be listed: {e.strerror}; {_GITIGNORE_REMEDY}'
             ) from e
         spec = _gitignore_spec(dir_path)
         if spec is not None:
@@ -242,13 +241,16 @@ def _path_hashes(root: Path, paths: Iterable[Path]) -> dict[str, str]:
         except FileNotFoundError:
             continue
         except OSError as e:
-            raise _unreadable_error(path, e) from e
+            raise _unreadable_error(path, e, f'; {_GITIGNORE_REMEDY}') from e
     return result
 
 
-def _unreadable_error(path: Path, e: OSError) -> excs.RequestError:
+_GITIGNORE_REMEDY = 'add it to .gitignore to leave it out of the project'
+
+
+def _unreadable_error(path: Path, e: OSError, remedy: str = '') -> excs.RequestError:
     reason = e.strerror if e.strerror is not None else e
-    return excs.RequestError(excs.ErrorCode.INVALID_STATE, f'{path} cannot be read: {reason}')
+    return excs.RequestError(excs.ErrorCode.INVALID_STATE, f'{path} cannot be read: {reason}{remedy}')
 
 
 def _path_hash(path: Path, relpath: str) -> str:

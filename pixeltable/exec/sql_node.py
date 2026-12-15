@@ -15,6 +15,7 @@ from pixeltable.metadata import schema
 from pixeltable.query_clauses import JoinClause, JoinType
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.progress_reporter import ProgressReporter
+from pixeltable.utils.sql import log_explain
 
 from .data_row_batch import DataRowBatch
 from .exec_node import ExecNode
@@ -329,6 +330,8 @@ class SqlNode(ExecNode):
         created_at_current_version: set[UUID] | None = None,
         deleted_at_current_version: set[UUID] | None = None,
         exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
+        min_rowid: int | None = None,
+        max_rowid: int | None = None,
     ) -> sql.Select:
         """Add From clause to stmt for tables/views referenced by materialized_exprs
         Args:
@@ -342,6 +345,8 @@ class SqlNode(ExecNode):
             exclude_deleted_at_current_version: a table that is not part of tbl's join chain and contributes no
               columns; rows of tbl's table that have a corresponding row (identified by rowid) in it deleted at its
               current version are excluded
+            min_rowid: if not None, only rows whose base table rowid is at least min_rowid
+            max_rowid: if not None, only rows whose base table rowid is less than max_rowid
         Returns:
             augmented stmt
         """
@@ -359,6 +364,7 @@ class SqlNode(ExecNode):
             assert len(created_at_current_version) == 0
             assert len(deleted_at_current_version) == 0
             assert exclude_deleted_at_current_version is None
+            assert min_rowid is None and max_rowid is None
         joined_tbls: list[catalog.TableVersionHandle] = [candidates[0]]
         for t in candidates[1:]:
             # all tables in the path have the same versioning
@@ -397,6 +403,12 @@ class SqlNode(ExecNode):
                 else:
                     stmt = stmt.where(tv.store_tbl.sa_tbl.c.v_max > tv.version)
             prev_tv = tv
+
+        base_tbl_rowid_col = joined_tbls[-1].get().store_tbl.rowid_columns()[0]
+        if min_rowid is not None:
+            stmt = stmt.where(base_tbl_rowid_col >= min_rowid)
+        if max_rowid is not None:
+            stmt = stmt.where(base_tbl_rowid_col < max_rowid)
 
         if exclude_deleted_at_current_version is not None:
             # the exclusion is implemented as (exclude_deleted_at_current_version is always a view):
@@ -449,22 +461,6 @@ class SqlNode(ExecNode):
         for handle in self.tbl.get_tbl_versions():
             cat.check_rows_read_locked(handle.get())
 
-    def _log_explain(self, stmt: sql.Select) -> None:
-        try:
-            # don't set dialect=Env.get().engine.dialect: x % y turns into x %% y -> syntax error
-            if len(self.bound_args) > 0:
-                # the stmt has bindparams without statement-level values; render SQL with
-                # placeholders and skip EXPLAIN (it would fail type inference on unknown params)
-                stmt_str = str(stmt.compile(compile_kwargs={'literal_binds': False}))
-                _logger.debug(f'SqlScanNode parameterized stmt:\n{stmt_str}')
-                return
-            stmt_str = str(stmt.compile(compile_kwargs={'literal_binds': True}))
-            explain_result = get_runtime().conn.execute(sql.text(f'EXPLAIN {stmt_str}'))
-            explain_str = '\n'.join([str(row) for row in explain_result])
-            _logger.debug(f'SqlScanNode explain:\n{explain_str}')
-        except Exception as e:
-            _logger.warning(f'EXPLAIN failed with error: {e}')
-
     async def __aiter__(self) -> AsyncGenerator[DataRowBatch, None]:
         # run the query; do this here rather than in _open(), exceptions are only expected during iteration
         self._check_catalog_locks()
@@ -478,10 +474,10 @@ class SqlNode(ExecNode):
                 try:
                     literal_binds = not self.bound_args
                     stmt_str = str(stmt.compile(compile_kwargs={'literal_binds': literal_binds}))
-                    _logger.debug(f'SqlLookupNode stmt:\n{stmt_str}')
+                    _logger.debug(f'SqlNode stmt:\n{stmt_str}')
                 except Exception:
-                    _logger.debug(f'SqlLookupNode proto-stmt:\n{stmt}')
-                self._log_explain(stmt)
+                    _logger.debug(f'SqlNode proto-stmt:\n{stmt}')
+                log_explain(_logger, stmt, get_runtime().conn, self.bound_args)
 
             conn = get_runtime().conn
             execution_options = {'stream_results': True} if self.stream_results else {}
@@ -580,6 +576,9 @@ class SqlScanNode(SqlNode):
     created_at_current_version: list[catalog.TableVersionHandle]
     # tables for which we only want to see rows deleted at the current version
     deleted_at_current_version: list[catalog.TableVersionHandle]
+    # if not None, the limits of the base table rowid: min_rowid is inclusive, max_rowid is exclusive
+    min_rowid: int | None
+    max_rowid: int | None
 
     def __init__(
         self,
@@ -592,6 +591,8 @@ class SqlScanNode(SqlNode):
         created_at_current_version: list[catalog.TableVersionHandle] | None = None,
         deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
         exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
+        min_rowid: int | None = None,
+        max_rowid: int | None = None,
     ):
         sql_elements = exprs.SqlElementCache()
         super().__init__(
@@ -612,6 +613,8 @@ class SqlScanNode(SqlNode):
         self.created_at_current_version = created_at_current_version
         self.deleted_at_current_version = deleted_at_current_version
         self.exclude_deleted_at_current_version = exclude_deleted_at_current_version
+        self.min_rowid = min_rowid
+        self.max_rowid = max_rowid
 
     def _create_stmt(self) -> sql.Select:
         stmt = super()._create_stmt()
@@ -624,6 +627,8 @@ class SqlScanNode(SqlNode):
             created_at_current_version={t.id for t in self.created_at_current_version},
             deleted_at_current_version={t.id for t in self.deleted_at_current_version},
             exclude_deleted_at_current_version=self.exclude_deleted_at_current_version,
+            min_rowid=self.min_rowid,
+            max_rowid=self.max_rowid,
         )
         return stmt
 

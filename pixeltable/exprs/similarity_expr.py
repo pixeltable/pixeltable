@@ -141,7 +141,11 @@ class SimilarityExpr(Expr):
         if isinstance(item, Variable):
             return sql.bindparam(self._bind_name, type_=idx_info.val_col.sa_col.type)
         raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, 'similarity(): requires a value, not an expression'
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            'similarity(): requires a value, not an expression. Pass a constant, such as '
+            "`similarity(string='red apple')`, or a `@pxt.query` parameter; to search once per row, call such a "
+            '`@pxt.query` in a computed column.',
+            guide='indexes',
         )
 
     def sql_expr(self, _: SqlElementCache) -> sql.ColumnElement | None:
@@ -178,7 +182,10 @@ class SimilarityExpr(Expr):
 
     def eval(self, data_row: DataRow, row_builder: RowBuilder) -> None:
         raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, 'similarity(): cannot be used in a computed column'
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            'similarity(): cannot be used in a computed column. To search once per row, define a `@pxt.query` '
+            'that passes its parameter to `similarity()`, and call that query in the computed column.',
+            guide='indexes',
         )
 
     def _as_dict(self) -> dict:

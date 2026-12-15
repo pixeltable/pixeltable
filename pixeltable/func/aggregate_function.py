@@ -223,16 +223,14 @@ class AggregateFunction(Function):
                 )
             group_by_clause = kwargs.pop(self.GROUP_BY_PARAM)
 
-        args = [exprs.Expr.from_object(arg) for arg in args]
-        kwargs = {k: exprs.Expr.from_object(v) for k, v in kwargs.items()}
-
-        resolved_fn, bound_args = self._bind_to_matching_signature(args, kwargs)
+        arg_exprs, kwarg_exprs = self._create_call_args(args, kwargs)
+        resolved_fn, bound_args = self._bind_to_matching_signature(arg_exprs, kwarg_exprs)
         return_type = resolved_fn.call_return_type(bound_args)
 
         return exprs.FunctionCall(
             resolved_fn,
-            args,
-            kwargs,
+            arg_exprs,
+            kwarg_exprs,
             return_type,
             order_by_clause=[order_by_clause] if order_by_clause is not None else [],
             group_by_clause=[group_by_clause] if group_by_clause is not None else [],

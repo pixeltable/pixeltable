@@ -70,7 +70,7 @@ def run(argv: list[str]) -> None:
             args.module, on=None if args.on is None else getattr(pxt, args.on), search=args.search, kind=args.kind
         )
     except pxt.Error as e:
-        fail('pxt functions', str(e), e.error_code.name, args.as_json, retryable=e.is_retryable)
+        fail('pxt functions', str(e), e.error_code.name, args.as_json, retryable=e.is_retryable, guide=e.guide)
     finally:
         sys.path.remove(import_root)
 

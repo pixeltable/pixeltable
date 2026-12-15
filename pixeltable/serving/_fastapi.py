@@ -72,6 +72,20 @@ ColumnsParam = Union[list[str], list[exprs.ColumnRef], list[exprs.ColumnRefByNam
 RouteTarget = Union[pxt.Table, model.TableModelMeta]
 
 
+def _route_target_error(error_prefix: str, verb: str, path: catalog.TablePath, is_write: bool) -> pxt.RequestError:
+    """Return the error for a route on the view or snapshot at path, which does not support it."""
+    kind = _path_kind(path)
+    msg = f'{error_prefix}: cannot {verb} {kind} {path.tbl_name()!r}'
+    if kind == 'snapshot':
+        return pxt.RequestError(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, f"{msg}: a snapshot's rows do not change." if is_write else f'{msg}.'
+        )
+    return pxt.RequestError(
+        pxt.ErrorCode.UNSUPPORTED_OPERATION,
+        f"{msg}. Add the route on its base table instead; the view's rows follow from the base table's rows.",
+    )
+
+
 def _path_kind(path: catalog.TablePath) -> str:
     """What kind of table a path denotes, in the words get_metadata() uses."""
     if path.is_snapshot():
@@ -352,7 +366,8 @@ def _check_route_output_schema(output_cols: list[catalog.ColumnVersionMd], error
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 (
                     f'{error_prefix}: output column {col.name!r} has type {col.col_type._to_base_str()}, '
-                    'which is not supported'
+                    'which is not supported. List the columns to return in `outputs`, leaving out Array and Binary '
+                    'columns: without `outputs`, the route returns every column.'
                 ),
             )
 
@@ -400,20 +415,27 @@ def _get_type_hints(user_fn: Callable, fn_name: str, error_prefix: str) -> dict[
 
 def _validate_type_hint(annot: TypeForm, col_type: ts.ColumnType, *, subject: str, error_prefix: str) -> None:
     """Check that a type annotation is interpretable and compatible with a ColumnType."""
+    # media values are served as /media URL strings
+    expected_col_type = ts.StringType(nullable=col_type.nullable) if col_type.is_media_type() else col_type
+    if col_type.is_media_type():
+        str_annot = 'str | None' if col_type.nullable else 'str'
+        fix = f'The route passes a media value as a URL string, so annotate it with `{str_annot}`.'
+    else:
+        fix = f'Annotate it with a type that accepts {expected_col_type}.'
+
     annot_col_type = ts.ColumnType.from_python_type(annot)
     if annot_col_type is None:
         raise pxt.RequestError(
             pxt.ErrorCode.INVALID_TYPE,
-            f'{error_prefix}: {subject}: cannot interpret annotation {annot!r} as a Pixeltable type',
+            f'{error_prefix}: {subject}: cannot interpret annotation {annot!r} as a Pixeltable type. {fix}',
+            guide='serving',
         )
-
-    # media values are served as /media URL strings
-    expected_col_type = ts.StringType(nullable=col_type.nullable) if col_type.is_media_type() else col_type
     if not annot_col_type.is_supertype_of(expected_col_type):
         raise pxt.RequestError(
             pxt.ErrorCode.TYPE_MISMATCH,
             f'{error_prefix}: {subject} has annotation {annot!r} '
-            f'({annot_col_type}), which is incompatible with column type {expected_col_type}',
+            f'({annot_col_type}), which is incompatible with column type {expected_col_type}. {fix}',
+            guide='serving',
         )
 
 
@@ -1938,10 +1960,7 @@ class FastAPIRouter(fastapi.APIRouter):
         defined_path = _route_table_path(target)
         kind = _path_kind(defined_path)
         if kind != 'table':
-            raise pxt.RequestError(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                f'add_delete_route(): cannot delete from {kind} {defined_path.tbl_name()!r}',
-            )
+            raise _route_target_error('add_delete_route()', 'delete from', defined_path, is_write=True)
 
         # a new name, not a reassignment: the endpoint below closes over it, and a closure sees a parameter's
         # declared type rather than what it was narrowed to
@@ -2573,9 +2592,7 @@ class FastAPIRouter(fastapi.APIRouter):
         kind = _path_kind(defined_path)
         allowed_kinds = ('table', 'view') if route_type == 'compute' else ('table',)
         if kind not in allowed_kinds:
-            raise pxt.RequestError(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION, f'{error_prefix}: cannot {verb} {kind} {defined_path.tbl_name()!r}'
-            )
+            raise _route_target_error(error_prefix, verb, defined_path, is_write=route_type != 'compute')
         if route_type == 'compute':
             # mirrors the restrictions of Table.compute()
             if defined_path.has_snapshot():
@@ -2600,7 +2617,12 @@ class FastAPIRouter(fastapi.APIRouter):
         cols_by_name = {col.name: col for col in defined_path.column_md() if col.name is not None}
         pk_col_names = [name for name, c in cols_by_name.items() if c.is_pk]
         if route_type == 'update' and not pk_col_names:
-            raise pxt.RequestError(pxt.ErrorCode.UNSUPPORTED_OPERATION, f'{error_prefix}: table has no primary key')
+            raise pxt.RequestError(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                f'{error_prefix}: table has no primary key. An update route finds the row by its primary key; a '
+                'primary key is declared when the table is created.',
+                guide='tables',
+            )
         # compute() takes rows conforming to the insertable base table's schema, instead of the view schema
         input_cols_by_name = (
             {col.name: col for col in defined_path.root.column_md() if col.name is not None}
@@ -2621,7 +2643,8 @@ class FastAPIRouter(fastapi.APIRouter):
             if route_type == 'update' and name in pk_set:
                 raise pxt.RequestError(
                     pxt.ErrorCode.INVALID_ARGUMENT,
-                    f'{error_prefix}: {name!r} is a primary key column and cannot be used as input',
+                    f'{error_prefix}: {name!r} is a primary key column and cannot be used as input. Leave it out of '
+                    '`inputs`: the request body of an update route always has the primary key fields.',
                 )
 
             # media columns cannot be updated

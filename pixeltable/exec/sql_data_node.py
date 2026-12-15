@@ -80,7 +80,9 @@ class SqlDataNode(ExecNode):
                 # the store accepts NULLs into any column, so non-nullable columns are enforced here
                 if val is None and not col.col_type.nullable:
                     raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION, f'Error in column {col.name}: expected non-None value'
+                        excs.ErrorCode.UNSUPPORTED_OPERATION,
+                        f'Error in column {col.name}: expected non-None value. {catalog.globals.NULLABLE_HINT}',
+                        guide='tables',
                     )
                 if col.col_type.is_image_type() and isinstance(val, bytes):
                     # Mirror RowDataNode: spill image bytes to TempStore and assign the resulting path.

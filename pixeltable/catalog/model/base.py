@@ -80,7 +80,20 @@ def model_base(cls_name: str = 'TableModel') -> type[TableModelMeta]:
 
     def _bind_all(catalog_dir: str = '') -> None:
         for model in registered_models.values():
-            model._bind(catalog_dir)
+            try:
+                model._bind(catalog_dir)
+            except excs.NotFoundError as e:
+                if e.error_code not in (excs.ErrorCode.PATH_NOT_FOUND, excs.ErrorCode.DIRECTORY_NOT_FOUND):
+                    raise
+                tbl_path = model._bound_path(catalog.Path.dir_prefix(catalog_dir))
+                # the CLI reads '' as the pxt cd directory and '/' as the catalog root
+                target = catalog_dir if catalog_dir != '' else '/'
+                raise excs.NotFoundError(
+                    e.error_code,
+                    f'Table {tbl_path!r} does not exist: `{cls_name}.bind_all()` binds only existing tables; '
+                    f'`pxt schema update app.py {target}` creates them.',
+                    guide='tables',
+                ) from e
 
     def _create_models(catalog_dir: str, expect_created: set[str]) -> None:
         """Create every model that doesn't exist yet and bind all of them.
@@ -149,7 +162,11 @@ def model_base(cls_name: str = 'TableModel') -> type[TableModelMeta]:
                 'One or more tables cannot be updated, because their models are inconsistent '
                 'with the existing table(s) in the catalog.\n'
                 f'{detail}\n'
-                'Adjust the existing table(s) manually, or adjust the models to be consistent with the catalog.',
+                'Revert these changes in the models, or give the changed model a new table name. To change such a '
+                'property of a column other than `primary_key`, add a column with the new property under another '
+                'name, copy the values of an input column into it with `update()`, and then remove the old column. '
+                'On a table with rows, the new input column must be nullable.',
+                guide='tables',
             )
 
         destructive = [(name, d) for name, d in diffs.items() if d.resolution == 'update_destructive']

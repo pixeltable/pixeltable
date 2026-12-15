@@ -104,16 +104,25 @@ def _write_batches(query: pxt.Query, batch_size_bytes: int, write: Callable[[Ite
 
     lancedb advances the iterator on its own threads, so the query runs on the calling thread instead.
     """
-    from pixeltable.utils.arrow import to_record_batches
+    import pyarrow as pa
+
+    from pixeltable.utils.arrow import to_arrow_schema, to_record_batches
 
     # maxsize=2: overlap computing the next batch with lancedb's processing of the current one
     batches: queue.Queue = queue.Queue(maxsize=2)
 
     def queued_batches() -> Iterator[pa.RecordBatch]:
+        empty = True
         while (batch := batches.get()) is not _END:
             if batch is None:
                 raise RuntimeError('export_lancedb() stopped')
+            empty = False
             yield batch
+        if empty:
+            # no rows: still hand lancedb the query's schema. JSON columns have no values to infer a type from,
+            # so they use the null type
+            json_types = {name: pa.null() for name, col_type in query.schema.items() if col_type.is_json_type()}
+            yield pa.RecordBatch.from_pylist([], schema=to_arrow_schema(query.schema, json_types))
 
     def drain(_: futures.Future) -> None:
         # write() no longer reads the queue; unblock put()

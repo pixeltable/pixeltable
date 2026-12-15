@@ -111,9 +111,7 @@ class _DaemonHandler(BaseHTTPRequestHandler):
                 if Config.reload_if_changed():
                     _logger.info('Reloaded %s', Config.get().config_file)
             except excs.Error as e:
-                self._send_json(
-                    {'detail': str(e), 'error_code': e.error_code.name, 'retryable': e.is_retryable}, e.http_status
-                )
+                self._send_json(_error_body(e, e.error_code.name), e.http_status)
                 return
             except Exception as e:
                 self._send_json(
@@ -150,10 +148,7 @@ class _DaemonHandler(BaseHTTPRequestHandler):
         try:
             result = handler(req)
         except excs.Error as e:
-            body: dict[str, Any] = {'detail': str(e), 'error_code': _error_code(e), 'retryable': e.is_retryable}
-            if e.retry_after is not None:
-                body['retry_after'] = e.retry_after
-            self._send_json(body, e.http_status)
+            self._send_json(_error_body(e, _error_code(e)), e.http_status)
             return
         except Exception as e:
             # log the full request target (self.path includes the query string) plus the resolved catalog
@@ -330,6 +325,15 @@ class _DaemonHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+def _error_body(e: excs.Error, error_code: str) -> dict[str, Any]:
+    body: dict[str, Any] = {'detail': str(e), 'error_code': error_code, 'retryable': e.is_retryable}
+    if e.retry_after is not None:
+        body['retry_after'] = e.retry_after
+    if e.guide is not None:
+        body['guide'] = e.guide
+    return body
 
 
 def _error_code(e: excs.Error) -> str:

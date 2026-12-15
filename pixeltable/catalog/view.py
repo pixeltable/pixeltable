@@ -60,16 +60,30 @@ class View(LocalTable):
     @classmethod
     def validate_view_query(cls, query: QueryBase, *, is_snapshot: bool = False, error_prefix: str = '') -> None:
         """Verify that a view can be defined by query."""
-        for clause_name, is_present in (
-            ('group_by', query.group_by_clause is not None or query.grouping_tbl_key is not None),
-            ('order_by', query.order_by_clause is not None),
-            ('limit', query.limit_val is not None or query.offset_val is not None),
-            ('join', query._has_joins()),
+        query_fn_column = 'in a computed column that calls a `@pxt.query` function'
+        for clause_name, is_present, hint in (
+            (
+                'group_by',
+                query.group_by_clause is not None or query.grouping_tbl_key is not None,
+                f'Call `group_by()` when querying the view, or aggregate {query_fn_column}.',
+            ),
+            ('order_by', query.order_by_clause is not None, 'Call `order_by()` when querying the view.'),
+            (
+                'limit',
+                query.limit_val is not None or query.offset_val is not None,
+                'Call `limit()` when querying the view.',
+            ),
+            (
+                'join',
+                query._has_joins(),
+                f'Call `join()` when querying the view, or read the other table {query_fn_column}.',
+            ),
         ):
             if is_present:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{error_prefix}`{clause_name}` cannot be used in a view definition.',
+                    f'{error_prefix}`{clause_name}` cannot be used in a view definition. {hint}',
+                    guide='views',
                 )
 
         aggregate_checks: list[tuple[str, exprs.Expr]] = []
@@ -226,7 +240,10 @@ class View(LocalTable):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {col.name!r}: Value expression cannot be computed in the context of the '
-                    f'base table {base.tbl_name()!r}\n{col.value_expr!s}',
+                    f'base table {base.tbl_name()!r}\n{col.value_expr!s}\n'
+                    "A view's computed column can use the base's columns, the iterator's outputs and the view's "
+                    'earlier columns; to read another table, call a `@pxt.query` function.',
+                    guide='views',
                 )
 
         iterator_args_expr: exprs.Expr = InlineDict(iterator_call.bound_args) if iterator_call is not None else None
@@ -326,7 +343,9 @@ class View(LocalTable):
         # make sure that columns are nullable or have a default
         if not col.col_type.nullable and not col.is_computed:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_ARGUMENT, f'Column {col.name!r}: Non-computed columns in views must be nullable'
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f'Column {col.name!r}: Non-computed columns in views must be nullable. Declare it nullable, as in '
+                '`pxt.String | None`.',
             )
         super()._verify_column(col)
 
@@ -402,14 +421,10 @@ class View(LocalTable):
         print_stats: bool = False,
         **kwargs: Any,
     ) -> UpdateStatus:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'{self._display_str()}: Cannot insert into a {self._display_name()}.'
-        )
+        raise self._row_write_error('insert into')
 
     def delete(self, where: exprs.Expr | None = None) -> UpdateStatus:
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION, f'{self._display_str()}: Cannot delete from a {self._display_name()}.'
-        )
+        raise self._row_write_error('delete from')
 
     @property
     def _base_tbl_key(self) -> TableVersionKey | None:

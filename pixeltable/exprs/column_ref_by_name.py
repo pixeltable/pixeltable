@@ -63,7 +63,9 @@ class ColumnRefByName(Expr):
         if self.model_cls is None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'similarity(): column {self.name!r} is not a model attribute, so it has no index to resolve against.',
+                f"similarity(): cannot be called on column {self.name!r} in a model's class body. Call it in a "
+                f'`@pxt.query` over the model, such as `MyModel.{self.name}.similarity(string=q)`.',
+                guide='indexes',
             )
         path = self.model_cls.table_path()
         col_md = path.get_column_md_by_name(self.name)
