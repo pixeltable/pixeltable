@@ -168,15 +168,15 @@ class RandomOps:
     Runs random operations of a workload on a single worker.
 
     A workload subclass defines its operations and their weights in `table_ops()`, its configuration in `CONFIG_CLS`,
-    and how an operation picks its table in `get_random_tbl()`. This class provides the operations that are common to
-    all workloads, and the machinery to select and run them.
+    and how an operation picks its table in `get_random_base_tbl()` and, if the workload has views, `get_random_tbl()`.
+    This class provides the operations that are common to all workloads, and the machinery to select and run them.
 
     Optionally, the worker can be read-only, in which case `table_ops()` limits it to running queries (no operations
     that modify table data or schemas).
 
     At each iteration, the following steps take place:
     - Select a random operation. The operations will occur with varying frequencies as defined in `table_ops()`.
-    - Run the operation on a table picked by `get_random_tbl()`.
+    - Run the operation on a table picked by `get_random_base_tbl()` or `get_random_tbl()`.
     - Capture the outcome of the operation in $PIXELTABLE_HOME/logs/random-ops.log and on the console.
     - Sleep for a short random time (0.1 to 0.5 seconds) before starting the next iteration.
     """
@@ -254,9 +254,13 @@ class RandomOps:
         """Returns the operations, and their weights, of a worker with the given configuration."""
         raise NotImplementedError
 
-    def get_random_tbl(self, allow_view: bool = True) -> pxt.Table | None:
-        """Returns a random table for an operation, creating it if it doesn't exist."""
+    def get_random_base_tbl(self) -> pxt.Table:
+        """Returns a random base table for an operation, creating it if it doesn't exist."""
         raise NotImplementedError
+
+    def get_random_tbl(self) -> pxt.Table:
+        """Returns a random base table or view for an operation; the default returns only base tables."""
+        return self.get_random_base_tbl()
 
     def _flush_stats(self, *, force: bool = False) -> None:
         if self.stats_file is None:
@@ -306,19 +310,25 @@ class RandomOps:
             'bc_image': self.random_img(self.config.random_img_freq),
         }
 
+    def insert_batch_size(self) -> int:
+        """Returns the number of rows for an insert_rows operation."""
+        return int(random.uniform(20, 50))
+
     def insert_rows(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
-        num_rows = int(random.uniform(20, 50))
-        i_start = random.randint(100, 1000000000)
+        t = self.get_random_base_tbl()
+        num_rows = self.insert_batch_size()
+        # a wide range, so that two inserts practically never make rows with the same i
+        i_start = random.randint(1_000, 2**62)
         rows = [self.make_row(i) for i in range(i_start, i_start + num_rows)]
 
+        start = time.monotonic()
         status = t.insert(rows)
         arrays = sum(1 for row in rows if row['bc_array'] is not None)
         jsons = sum(1 for row in rows if row['bc_json'] is not None)
         imgs = sum(1 for row in rows if row['bc_image'] is not None)
         return success(
             f'Inserted {status.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
-            f'(with {arrays} arrays, {jsons} jsons, {imgs} images).'
+            f'(with {arrays} arrays, {jsons} jsons, {imgs} images) in {time.monotonic() - start:.1f}s.'
         )
 
     def random_array(self, freq: float) -> np.ndarray | None:
@@ -362,7 +372,7 @@ class RandomOps:
         return {'bc_string': t.bc_string + '_u', 'bc_float': t.bc_float + 1.9, 'bc_bool': ~t.bc_bool}
 
     def update_rows(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         p = random.choice(PRIMES)
         # TODO: We should also do updates/deletes that can be carried out without a full table scan.
         status = t.where(t.bc_int % p == 0).update(self.update_params(t))
@@ -371,7 +381,7 @@ class RandomOps:
         )
 
     def delete_rows(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         p = random.choice(PRIMES)
         status = t.where(t.bc_int % p == 0).delete()
         n_del = status.row_count_stats.deleted_rows
@@ -453,13 +463,14 @@ class RandomOps:
         return success(f'Collected {len(res)} rows by similarity from {self.tbl_descr(t)}.')
 
     def drop_table(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         descr = self.tbl_descr(t)  # a dropped handle can't describe itself
+        num_rows = t.count()
         pxt.drop_table(t, force=True, if_not_exists='ignore')
-        return success(f'Dropped table {descr}.')
+        return success(f'Dropped table {descr} with {num_rows} rows.')
 
     def alter_column_nullable(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         non_nullable_cols = [col_name for col_name in BASIC_SCHEMA if not getattr(t, col_name).col_type.nullable]
         if not non_nullable_cols:
             return success(f'No non-nullable columns to alter in {self.tbl_descr(t)}.')
@@ -595,40 +606,46 @@ class RandomTableOps(RandomOps):
             write_ops = tuple(op for op in WRITE_OPS if op[0] not in VIEW_OP_NAMES)
         return READ_OPS + write_ops
 
-    def get_random_tbl(
-        self, allow_view: bool = True, allow_base_tbl: bool = True, allow_operational: bool = True
-    ) -> pxt.Table | None:
+    def get_random_base_tbl(self, allow_operational: bool = True) -> pxt.Table:
         names = self.versioned_base_table_names
         if allow_operational:
             names += self.operational_base_table_names
+        name = random.choice(names)
+        # If the table does not already exist, create it and populate with some initial data
+        return pxt.create_table(
+            name,
+            source=INITIAL_ROWS,
+            schema_overrides=self.make_schema(),
+            if_exists='ignore',
+            _is_data_versioned=name not in self.operational_base_table_names,
+        )
+
+    def get_random_tbl(self, allow_operational: bool = True) -> pxt.Table:
+        t = self.get_random_base_tbl(allow_operational)
+        if random.uniform(0, 1) < 0.5:
+            return t  # Return base table 50% of the time
+        view = self.get_random_view_of(t)
+        return t if view is None else view
+
+    def get_random_view(self) -> pxt.Table | None:
+        """Returns a random view of a random data-versioned table, or None if that table has no views."""
+        return self.get_random_view_of(self.get_random_base_tbl(allow_operational=False))
+
+    def get_random_view_of(self, t: pxt.Table) -> pxt.Table | None:
+        """Returns a random view of t, or None if t has no views."""
         # Occasionally it happens that we get a list of views, but by the time we try to get one of them, it has been
-        # dropped by another process. So we wrap the whole operation in a while loop and keep trying until it succeeds.
+        # dropped by another process. So we keep trying until it succeeds.
         # (At least 99% of the time it succeeds on the first try.)
         while True:
-            name = random.choice(names)
-            is_operational = name in self.operational_base_table_names
-            # If the table does not already exist, create it and populate with some initial data
-            t = pxt.create_table(
-                name,
-                source=INITIAL_ROWS,
-                schema_overrides=self.make_schema(),
-                if_exists='ignore',
-                _is_data_versioned=not is_operational,
-            )
-            if not allow_view:
-                return t  # View not allowed
-            if allow_base_tbl and random.uniform(0, 1) < 0.5:
-                return t  # Return base table 50% of the time
             view_names = t.list_views()
             if len(view_names) == 0:
-                return t if allow_base_tbl else None  # No views to choose from
-            view_name = random.choice(view_names)
-            view = pxt.get_table(view_name, if_not_exists='ignore')
+                return None
+            view = pxt.get_table(random.choice(view_names), if_not_exists='ignore')
             if view is not None:
                 return view
 
     def update_hot_row(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         key = random.randrange(self.config.num_hot_rows)
         status = t.where(t.bc_int == key).update(self.update_params(t))
         return success(
@@ -636,7 +653,7 @@ class RandomTableOps(RandomOps):
         )
 
     def reinsert_hot_row(self) -> OpResult:
-        t = self.get_random_tbl(allow_view=False)
+        t = self.get_random_base_tbl()
         key = random.randrange(self.config.num_hot_rows)
         status = t.where(t.bc_int == key).delete()
         n_del = status.row_count_stats.deleted_rows
@@ -653,7 +670,7 @@ class RandomTableOps(RandomOps):
         return success(f'Created view {vname!r} on {self.tbl_descr(t)}.')
 
     def rename_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)  # Must be a view
+        t = self.get_random_view()
         if t is None:
             return success('No views to rename.')
         n = int(random.uniform(0, self.config.num_view_names))
@@ -674,7 +691,7 @@ class RandomTableOps(RandomOps):
         return success(f'Renamed view {old_descr} to {new_name!r}.')
 
     def drop_view(self) -> OpResult:
-        t = self.get_random_tbl(allow_base_tbl=False, allow_operational=False)
+        t = self.get_random_view()
         if t is None:
             return success('No views to drop.')
         descr = self.tbl_descr(t)  # a dropped handle can't describe itself

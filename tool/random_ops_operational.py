@@ -6,7 +6,6 @@ Usage is the same as for random_ops.py: python -m tool.random_ops_operational <w
 import dataclasses
 import random
 import shutil
-import time
 from typing import Any
 
 import pixeltable as pxt
@@ -107,7 +106,7 @@ class OperationalTableOps(RandomOps):
         # a primary key column must be non-nullable
         return {**super().make_schema(), KEY_COL: pxt.Int}
 
-    def get_random_tbl(self, allow_view: bool = True) -> pxt.Table:
+    def get_random_base_tbl(self) -> pxt.Table:
         return pxt.create_table(
             random.choice(self.table_names),
             source=[{**row, KEY_COL: row['bc_int']} for row in INITIAL_ROWS],
@@ -131,13 +130,13 @@ class OperationalTableOps(RandomOps):
         return success(f'Collected {len(rows)} rows from {self.tbl_descr(t)} where id == {key}.')
 
     def update_hot_row(self) -> OpResult:
-        t = self.get_random_tbl()
+        t = self.get_random_base_tbl()
         key = random.randrange(self.config.num_hot_keys)
         status = t.where(t.id == key).update(self.update_params(t))
         return success(f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where id == {key}.')
 
     def reinsert_hot_row(self) -> OpResult:
-        t = self.get_random_tbl()
+        t = self.get_random_base_tbl()
         key = random.randrange(self.config.num_hot_keys)
         status = t.where(t.id == key).delete()
         num_deleted = status.row_count_stats.deleted_rows
@@ -154,7 +153,7 @@ class OperationalTableOps(RandomOps):
         return success(f'Deleted {num_deleted} rows from {self.tbl_descr(t)} where id == {key}, and re-inserted it.')
 
     def insert_hot_rows(self) -> OpResult:
-        t = self.get_random_tbl()
+        t = self.get_random_base_tbl()
         keys = self.hot_keys()
         status = t.insert([self.make_row(key) for key in keys], if_exists='ignore')
         return success(
@@ -163,7 +162,7 @@ class OperationalTableOps(RandomOps):
         )
 
     def upsert_hot_rows(self) -> OpResult:
-        t = self.get_random_tbl()
+        t = self.get_random_base_tbl()
         keys = self.hot_keys()
         # batch_update() can't update media columns
         rows = [{k: v for k, v in self.make_row(key).items() if k != 'bc_image'} for key in keys]
@@ -180,21 +179,10 @@ class OperationalTableOps(RandomOps):
             f'for ids {keys}.'
         )
 
-    def insert_rows(self) -> OpResult:
-        t = self.get_random_tbl()
+    def insert_batch_size(self) -> int:
         if random.uniform(0, 1) < self.config.large_insert_freq:
-            num_rows = self.config.large_insert_rows
-        else:
-            num_rows = int(random.uniform(20, 50))
-        # a wide range of keys, so that the key ranges of two inserts practically never overlap
-        i_start = random.randint(1_000, 2**62)
-        rows = [self.make_row(i) for i in range(i_start, i_start + num_rows)]
-        start = time.monotonic()
-        status = t.insert(rows)
-        return success(
-            f'Inserted {status.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
-            f'in {time.monotonic() - start:.1f}s.'
-        )
+            return self.config.large_insert_rows
+        return super().insert_batch_size()
 
     def count_rows(self) -> OpResult:
         t = self.get_random_tbl()
@@ -204,13 +192,6 @@ class OperationalTableOps(RandomOps):
 
     def computed_column_expr(self, t: pxt.Table) -> Any:
         return slow_scale(t.bc_int, random.uniform(1.0, 5.0), self.config.computed_column_delay_us)
-
-    def drop_table(self) -> OpResult:
-        t = self.get_random_tbl()
-        descr = self.tbl_descr(t)  # a dropped handle can't describe itself
-        num_rows = t.count()
-        pxt.drop_table(t, force=True, if_not_exists='ignore')
-        return success(f'Dropped table {descr} with {num_rows} rows.')
 
 
 if __name__ == '__main__':
