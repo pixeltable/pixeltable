@@ -772,13 +772,6 @@ scales the services for you. [Self-hosting](https://docs.pixeltable.com/howto/de
 </details>
 
 <details>
-<summary>How does this scale?</summary>
-
-(missing text)
-
-</details>
-
-<details>
 <summary>What happens when a model call fails?</summary>
 
 By default, the whole insert fails and stores nothing. With `insert(..., on_error='ignore')`, Pixeltable stores the
