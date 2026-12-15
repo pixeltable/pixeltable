@@ -2,7 +2,7 @@ import collections
 import contextlib
 import contextvars
 import logging
-from typing import Iterator, TextIO
+from typing import Any, Iterator, TextIO
 
 from pixeltable import exceptions as excs
 
@@ -45,8 +45,18 @@ class ConsoleMessageFilter(logging.Filter):
 
 
 class ConsoleLogger(logging.LoggerAdapter):
+    """Logger for user-visible messages. Also hands each message to the current collector (see collect_console())."""
+
     def __init__(self, logger: logging.Logger):
         super().__init__(logger, extra={'user_visible': True})
+
+    def log(self, level: int, msg: object, *args: Any, **kwargs: Any) -> None:
+        collector = get_console_collector()
+        if collector is not None:
+            collector.add(str(msg), level)
+        # report the caller's location rather than this method's
+        kwargs['stacklevel'] = kwargs.get('stacklevel', 1) + 1
+        super().log(level, msg, *args, **kwargs)
 
 
 _MAX_CHARS = 1_000_000

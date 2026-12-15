@@ -747,7 +747,7 @@ class ProxyClient:
         response: ProxyResponse = json.loads(response_head)
         # print the daemon's console messages for this request, as a local call would
         for msg, level in response.get('console_out', []):
-            Env.get().log_to_console(msg, level)
+            Env.get().console_logger.log(level, msg)
         return response, response_parts
 
     def send(
