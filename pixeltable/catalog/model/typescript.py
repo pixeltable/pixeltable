@@ -1,4 +1,4 @@
-"""Models defined in a TypeScript schema file, through the @pixeltable/sdk package.
+"""Models defined in a TypeScript schema file, through the TypeScript SDK (npm's pixeltable package).
 
 Node evaluates the file and prints each model as data: its columns, in order, with every computed value as a tree of
 name-based nodes. This module replays that data through the Python DSL, so the result is the model a Python class body
@@ -42,7 +42,7 @@ _STDERR_TAIL_LINES = 20
 # runs from the project root, which resolves the package from its node_modules; a bigint, such as an int64 array
 # element, is written as the exact integer
 _EXPORT_SCRIPT = (
-    "const { exportModels } = await import('@pixeltable/sdk/export');"
+    "const { exportModels } = await import('pixeltable/export');"
     'const exact = (_, v) => (typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v);'
     'process.stdout.write(JSON.stringify(await exportModels(process.argv[1]), exact));'
 )
@@ -196,6 +196,12 @@ def _export_models(app_file: Path, cwd: Path) -> Any:
     except subprocess.TimeoutExpired as e:
         raise _invalid(f'{app_file.name}: Node.js did not finish evaluating it within {_NODE_TIMEOUT_S}s') from e
     if proc.returncode != 0:
+        if "Cannot find package 'pixeltable'" in proc.stderr:
+            # Node's message reads as if the Python package were missing
+            raise _invalid(
+                f'{app_file.name}: the Pixeltable TypeScript SDK is not installed in this project. '
+                f'To install it, run: `npm install pixeltable`'
+            )
         tail = '\n'.join(proc.stderr.strip().splitlines()[-_STDERR_TAIL_LINES:])
         raise _invalid(f'{app_file.name}: Node.js failed to evaluate it:\n{tail}')
     try:

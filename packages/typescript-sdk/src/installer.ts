@@ -110,7 +110,7 @@ export async function installCli(target: Target): Promise<void> {
   const pin = pixeltablePin(target);
   if (pin === undefined) {
     throw new InstallerError(
-      `@pixeltable/sdk ${version} is a dev build of the Pixeltable TypeScript SDK. You must set PXT_TS_PIN in order to ` +
+      `pixeltable ${version} is a dev build of the Pixeltable TypeScript SDK. You must set PXT_TS_PIN in order to ` +
         "proceed; for example:\nexport PXT_TS_PIN='pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<sha>'",
     );
   }

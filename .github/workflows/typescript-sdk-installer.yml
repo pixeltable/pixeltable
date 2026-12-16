@@ -1,6 +1,6 @@
 name: typescript-sdk-installer
 
-# `npx pxt install` from @pixeltable/sdk installs the Pixeltable CLI that `npx pxt` runs: micromamba, then Python and
+# The TypeScript SDK's `npx pxt install` installs the Pixeltable CLI that `npx pxt` runs: micromamba, then Python and
 # ffmpeg from conda-forge, then Pixeltable. This downloads hundreds of megabytes, so it runs only when the installer or
 # the package changes.
 
@@ -60,7 +60,7 @@ jobs:
           mkdir "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
           echo '{"name": "app", "private": true, "type": "module"}' > package.json
-          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-sdk-*.tgz
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-*.tgz
       - name: npx pxt asks for npx pxt install, which installs the CLI
         working-directory: ${{ runner.temp }}/app
         env:
@@ -79,7 +79,7 @@ jobs:
         env:
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
         run: |
-          "$RUNNER_TEMP/app/node_modules/@pixeltable/sdk/cli/env/bin/ffmpeg" -version | head -1
+          "$RUNNER_TEMP/app/node_modules/pixeltable/cli/env/bin/ffmpeg" -version | head -1
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
       - name: A schema whose functions need an optional package installs it, the first time only

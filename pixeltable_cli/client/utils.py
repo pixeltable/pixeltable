@@ -576,7 +576,7 @@ def post_request(
     """POST body to the daemon and return its response; on an error, exit 1 unless raise_on_error is set.
 
     raise_on_error: raise RequestFailedError instead of exiting.
-    install_packages: in the environment that @pixeltable/sdk set up, install a Pixeltable optional package that the
+    install_packages: in the environment that the TypeScript SDK set up, install a Pixeltable optional package that the
         daemon reports missing, then send the request again.
     """
     install_packages = install_packages and in_ts_sdk_environment()
@@ -598,8 +598,8 @@ def post_request(
         installed.add(package)
 
 
-# written by @pixeltable/sdk's `npx pxt install` into the environment it sets up: the one environment that pxt installs
-# packages into on its own
+# written by the TypeScript SDK's `npx pxt install` into the environment it sets up: the one environment that pxt
+# installs packages into on its own
 _TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
 # torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
 # for CUDA that PyPI serves on Linux
@@ -607,7 +607,7 @@ _TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
 
 
 def in_ts_sdk_environment() -> bool:
-    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt install` set up."""
+    """Whether pxt runs in the environment that the TypeScript SDK's `npx pxt install` set up."""
     return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
 
 

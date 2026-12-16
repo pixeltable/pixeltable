@@ -1,6 +1,6 @@
 /**
  * Lets Node import .tsx files the way it imports .ts files, with their types stripped; a schema file holds no JSX.
- * `node --import @pixeltable/sdk/register main.ts` runs a program that imports `app.tsx`. Bun and Deno import .tsx
+ * `node --import pixeltable/register main.ts` runs a program that imports `app.tsx`. Bun and Deno import .tsx
  * files themselves, so there this does nothing.
  */
 

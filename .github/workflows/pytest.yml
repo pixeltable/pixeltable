@@ -321,7 +321,7 @@ jobs:
           cp test/smoke/smoke.mjs "$RUNNER_TEMP/smoke"
           cd "$RUNNER_TEMP/smoke"
           echo '{"name": "smoke", "private": true, "type": "module"}' > package.json
-          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-sdk-*.tgz
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-*.tgz
           node smoke.mjs
           # Bun and Deno on one leg only, from their official npm packages
           if [[ '${{ matrix.node-version }}' == 24 ]]; then

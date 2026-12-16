@@ -1,5 +1,5 @@
 {
-  "name": "@pixeltable/sdk",
+  "name": "pixeltable",
   "version": "0.0.0-prototype",
   "description": "Pixeltable for TypeScript (prototype): class-based table schemas and typed expressions",
   "license": "Apache-2.0",

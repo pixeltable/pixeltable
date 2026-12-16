@@ -122,7 +122,7 @@ test('npx pxt asks for a new install when this SDK no longer matches the CLI', a
   const pin = { PXT_TS_PIN: 'pixeltable[serve] @ git+https://example.com/pixeltable@abc' };
   await assert.rejects(
     install(dir, pipWorks, '0.7.29-dev.1'),
-    /@pixeltable\/sdk 0\.7\.29-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
+    /pixeltable 0\.7\.29-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
   );
   await install(dir, pipWorks, '0.7.29-dev.1', pin);
   assert.equal(installedEnv(targetIn(dir, '0.7.29-dev.1')), `${dir}/cli/env`);

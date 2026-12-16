@@ -1,15 +1,15 @@
 // Tests against a local proxy that runs this checkout's Pixeltable, as the Python suite's proxy tests do: the proxy gets
 // the tables of proxy/app.tsx from `pxt schema update`, and the SDK reads and writes them, so that a change on the
 // Python side that breaks the SDK fails here. They need the built package, which proxy/app.tsx imports as
-// @pixeltable/sdk (`npm run build`), and `pxt` on PATH with the serve extra.
+// pixeltable (`npm run build`), and `pxt` on PATH with the serve extra.
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import * as pxt from '@pixeltable/sdk';
-import '@pixeltable/sdk/register';
+import * as pxt from 'pixeltable';
+import 'pixeltable/register';
 
 // imported once the register hook is in place, which a static import would precede
 const { Items, Recent, Tiles, TableModel } = await import('./proxy/app.tsx');

@@ -1,5 +1,5 @@
 """A Pixeltable optional package that is not installed: the error that names it, and the CLI installing it into the
-environment that @pixeltable/sdk's `npx pxt install` sets up."""
+environment that the TypeScript SDK's `npx pxt install` sets up."""
 
 import importlib.util
 import io
@@ -127,8 +127,8 @@ class TestOptionalPackages:
         assert schema._missing_package('app.py', chain(ValueError('not a missing package'))) is None
 
     def test_cli_installs_missing_packages(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """In the environment that @pixeltable/sdk set up, and only there, the CLI installs each package that the daemon
-        reports missing, once, and sends the request again."""
+        """In the environment that the TypeScript SDK set up, and only there, the CLI installs each package that the
+        daemon reports missing, once, and sends the request again."""
         installed: list[str] = []
 
         def missing(package: str) -> cli_utils.RequestFailedError:

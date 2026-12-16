@@ -1,13 +1,13 @@
 // What a JavaScript runtime must support to run the SDK, through its public API: a model class bound to a table, a
 // query, and the /rpc round trip with a local daemon, here a stand-in that answers as one does. Run it from a project
-// with @pixeltable/sdk installed, under Node, Bun or Deno:
+// with the SDK installed, under Node, Bun or Deno:
 //   node smoke.mjs; bun smoke.mjs; deno run --allow-all smoke.mjs
 
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 
-import * as pxt from '@pixeltable/sdk';
+import * as pxt from 'pixeltable';
 
 /** u32 head length, the JSON head, u32 part count, then each part with its u32 length. */
 function frame(head, parts) {
@@ -107,7 +107,7 @@ try {
     [1.5, 2],
   ]);
   const runtime = globalThis.Bun ? `Bun ${Bun.version}` : globalThis.Deno ? `Deno ${Deno.version.deno}` : `Node ${process.version}`;
-  console.log(`@pixeltable/sdk works under ${runtime}`);
+  console.log(`The Pixeltable SDK works under ${runtime}`);
 } finally {
   server.close();
 }

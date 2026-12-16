@@ -1,10 +1,10 @@
-# @pixeltable/sdk (prototype)
+# Pixeltable TypeScript SDK (prototype)
 
 Define Pixeltable tables in TypeScript. As in Python, models extend a model base; a table is a class, each field is a
 column, and a computed column is an expression over the fields above it:
 
 ```ts
-import * as pxt from '@pixeltable/sdk';
+import * as pxt from 'pixeltable';
 
 export const TableModel = pxt.modelBase();
 
@@ -22,7 +22,7 @@ type Film = pxt.Row<Films>; // { title: string; budget: number | null; ...; prof
 The `pxt` CLI applies a TypeScript schema file the same way it applies a Python one:
 
 ```bash
-npm install @pixeltable/sdk
+npm install pixeltable
 npx pxt install
 npx pxt schema diff app.tsx pxt://org:db
 npx pxt schema update app.tsx pxt://org:db
@@ -42,14 +42,14 @@ delete its class, and `pxt schema prune` then drops it.
 Every function in `pixeltable.functions` has a wrapper, generated from its Python signature. A function that Python
 registers as a method or property of a column type is a method or property of that type's expressions
 (`this.title.upper()`, `this.poster.width`), and every function is in its module's namespace in
-`@pixeltable/sdk/functions` (`string.format()`, `openai.chatCompletions()`). The aggregates, such as `pxt.count()`, are
-in `@pixeltable/sdk` as well.
+`pixeltable/functions` (`string.format()`, `openai.chatCompletions()`). The aggregates, such as `pxt.count()`, are
+in `pixeltable` as well.
 
 A call takes the parameters that Python requires positionally as arguments, and the others in an options object,
 under their camelCase names:
 
 ```ts
-import { openai } from '@pixeltable/sdk/functions';
+import { openai } from 'pixeltable/functions';
 
 export class Questions extends TableModel('questions') {
   prompt = pxt.string();
@@ -74,7 +74,7 @@ over one, and optionally an `iterator`; its class body refers to the base's colu
 `this`. An `indexes()` method declares a model's indexes, the counterpart of `__indexes__`:
 
 ```ts
-import { huggingface, image } from '@pixeltable/sdk/functions';
+import { huggingface, image } from 'pixeltable/functions';
 
 const clip = huggingface.clip.using({ modelId: 'openai/clip-vit-base-patch32' });
 
@@ -140,10 +140,10 @@ through the Pixeltable Cloud gateway, as from Python, with `PIXELTABLE_API_KEY` 
 uses `HTTPS_PROXY` only when `NODE_USE_ENV_PROXY=1` is set. `examples/films/demo.ts` runs both forms:
 
 ```bash
-node --import @pixeltable/sdk/register demo.ts pxt://org:db
+node --import pixeltable/register demo.ts pxt://org:db
 ```
 
-`@pixeltable/sdk/register` lets Node import `app.tsx`.
+`pixeltable/register` lets Node import `app.tsx`.
 
 A media value to insert is a URL, a local file path, bytes (`Uint8Array`, `Blob`), or `pxt.file(bytes, 'name.ext')`.
 A URL travels as is and the daemon fetches it; a file or bytes travel inside the request. A row holds a `MediaRef`,
@@ -211,29 +211,29 @@ holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 ## Installing
 
-`npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.19 or later.
+`npm install pixeltable` installs the SDK, which has no dependencies and needs Node.js 22.19 or later.
 
 `npx pxt install` installs the Pixeltable CLI, which is written in Python, and `npx pxt` runs it. You need no Python,
 pip or virtual environment of your own:
 
 ```bash
-npm install @pixeltable/sdk
+npm install pixeltable
 npx pxt install
 npx pxt ls
 ```
 
-The CLI goes into this package's folder in your project, `node_modules/@pixeltable/sdk/cli`, and takes about 1 GB. To
-get a fresh copy, run `npx pxt install` again. Because it is part of the package's folder, `npm uninstall
-@pixeltable/sdk` removes it, and so does anything else that replaces the folder, such as `npm ci` or an upgrade of the
-SDK; `npx pxt` then asks you to run `npx pxt install` again.
+The CLI goes into this package's folder in your project, `node_modules/pixeltable/cli`, and takes about 1 GB. To get a
+fresh copy, run `npx pxt install` again. Because it is part of the package's folder, `npm uninstall pixeltable` removes
+it, and so does anything else that replaces the folder, such as `npm ci` or an upgrade of the SDK; `npx pxt` then asks
+you to run `npx pxt install` again.
 
 `npx pxt install` takes these steps:
 1. It downloads micromamba and checks it against a SHA-256 shipped in the package. A `micromamba` on `PATH` is used
    instead, if there is one.
 2. It creates an environment with Python 3.12 and ffmpeg 7.1.1 from conda-forge, the ffmpeg Pixeltable's tests use.
 3. It installs the Pixeltable release of the SDK's own version, with the serve extra that `pxt localproxy` needs:
-   `@pixeltable/sdk` 0.7.28 installs `pixeltable[serve]==0.7.28`. The SDK and the CLI are released together, from the
-   same tag.
+   npm's `pixeltable` 0.7.28 installs PyPI's `pixeltable[serve]==0.7.28`. The SDK and the CLI are released together,
+   from the same tag.
 
 `PXT_TS_PIN` replaces the Pixeltable it installs with any pip requirement, such as
 `pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <absolute path>[serve]` for a
@@ -246,11 +246,11 @@ and `gemini.embedContent` needs `google-genai`. The first time a schema calls on
 CLI, with `torch` from PyTorch's CPU builds where the package needs it, and then carries on. It installs only
 Pixeltable's own optional packages: a project's own Python functions bring their own Python environment.
 
-Run `npx pxt` in a project that depends on `@pixeltable/sdk`. Anywhere else, it runs npm's `pxt` package, which is
+Run `npx pxt` in a project that depends on the SDK. Anywhere else, it runs npm's `pxt` package, which is
 Microsoft MakeCode's CLI.
 
 Bun and Deno run the SDK as Node does: `bun main.ts`, or `deno run --allow-all main.ts`. Where the
-`@pixeltable/sdk/register` hook lets Node import `.tsx` files, they import them themselves. `pxt schema` still
+`pixeltable/register` hook lets Node import `.tsx` files, they import them themselves. `pxt schema` still
 evaluates a schema file with Node.js.
 
 ## Development
@@ -268,7 +268,7 @@ npm run generate     # the wrappers alone, which typecheck needs
 
 `test/proxy.test.ts` starts a local proxy with `pxt localproxy start`, creates the tables of `test/proxy/app.tsx` in it
 with `pxt schema update`, reads and writes them, and deletes the proxy, so that a change on the Python side that breaks
-the SDK fails it. It needs the build, which `test/proxy/app.tsx` imports as `@pixeltable/sdk`, and `pxt` on PATH with
+the SDK fails it. It needs the build, which `test/proxy/app.tsx` imports as `pixeltable`, and `pxt` on PATH with
 the serve extra. The other tests run from the sources.
 
 `test/types.ts` is never run: each `@ts-expect-error` in it must catch a schema mistake at compile time.

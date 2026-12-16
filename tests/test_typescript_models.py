@@ -1,6 +1,6 @@
 """Models from a TypeScript schema file, replayed through the Python DSL.
 
-The tests feed in the data that @pixeltable/sdk's exportModels() prints; Node evaluates a schema file only when the
+The tests feed in the data that the TypeScript SDK's exportModels() prints; Node evaluates a schema file only when the
 CLI reads one.
 """
 
@@ -366,6 +366,21 @@ class TestTypescriptModels:
         with pxt_raises(
             pxt.ErrorCode.INVALID_CONFIGURATION,
             match=r'needs Node.js 22.19 or later on PATH, and found Node.js v20.19.0',
+        ):
+            typescript._export_models(tmp_path / 'app.ts', tmp_path)
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in for node is a shell script')
+    def test_missing_sdk_reported(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A project without the TypeScript SDK gets the npm command for it, rather than Node's message, which names a
+        package `pixeltable` as if the Python one were missing."""
+        node = tmp_path / 'node'
+        error = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'pixeltable' imported from /project/[eval1]"
+        node.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo v24.0.0 && exit\necho "{error}" >&2\nexit 1\n')
+        node.chmod(0o755)
+        monkeypatch.setenv('PATH', str(tmp_path))
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_SCHEMA,
+            match=r'app.ts: the Pixeltable TypeScript SDK is not installed .* run: `npm install pixeltable`',
         ):
             typescript._export_models(tmp_path / 'app.ts', tmp_path)
 

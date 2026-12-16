@@ -1,8 +1,8 @@
 // The schema of the proxy tests (proxy.test.ts), which needs no machine-learning packages: a table with computed columns over
 // numbers, strings, Json, an array and an image, a filtered view, and an iterator view.
 
-import * as pxt from '@pixeltable/sdk';
-import { image, string } from '@pixeltable/sdk/functions';
+import * as pxt from 'pixeltable';
+import { image, string } from 'pixeltable/functions';
 
 export const TableModel = pxt.modelBase();
 
