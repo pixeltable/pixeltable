@@ -1035,10 +1035,24 @@ class TestOpenaiTypedDictAdherence:
 
         # ResponseOutputItem is an Annotated union
         output_items = list(typing.get_args(typing.get_args(response_output_item.ResponseOutputItem)[0]))
+        added_by_openai_3_68 = {
+            'deadline',
+            'current_time',
+            'file_id',
+            'video_id',
+            'compression',
+            'start_seconds',
+            'end_seconds',
+            'frames',
+            'modalities',
+        }
+        sdk_item_keys = {info.alias or name for item in output_items for name, info in item.model_fields.items()}
+        assert_sdk_mirrors(
+            [(pxt_openai.ResponseOutputItem, output_items)], synth=frozenset(added_by_openai_3_68 - sdk_item_keys)
+        )
         assert_sdk_mirrors(
             [
                 (pxt_openai.Response, [response.Response]),
-                (pxt_openai.ResponseOutputItem, output_items),
                 (
                     pxt_openai.ResponseOutputContent,
                     [
