@@ -60,8 +60,9 @@ class OperationalTableOps(RandomOps):
     """
     Runs random operations on operational tables with the primary key `id`.
 
-    The tables use a fixed pool of names, 'op_tbl_0' ... 'op_tbl_{n-1}'. An operation picks one at random, and creates
-    it with INITIAL_ROWS (keys 0 ... 49) if it doesn't exist. The tables start small and grow through insert_rows, which
+    The tables use a fixed pool of names, 'op_tbl_0' ... 'op_tbl_{n-1}'. An operation picks one at random, and if it
+    doesn't exist, creates it empty and then inserts INITIAL_ROWS (keys 0 ... 49), skipping the keys that other workers
+    have inserted since the table was created. The tables start small and grow through insert_rows, which
     now and then inserts a large batch of rows, so that a long run reaches millions of rows per table. Since a table
     has to survive long enough to grow, drop_table is rare.
 
@@ -84,14 +85,14 @@ class OperationalTableOps(RandomOps):
         return {**super().make_schema(), KEY_COL: pxt.Int}
 
     def get_random_base_tbl(self) -> pxt.Table:
-        return pxt.create_table(
-            f'op_tbl_{random.randrange(self.config.num_tables)}',
-            source=[{**row, KEY_COL: row['bc_int']} for row in INITIAL_ROWS],
-            schema_overrides=self.make_schema(),
-            primary_key=KEY_COL,
-            if_exists='ignore',
-            _is_data_versioned=False,
-        )
+        name = f'op_tbl_{random.randrange(self.config.num_tables)}'
+        t = pxt.get_table(name, if_not_exists='ignore')
+        if t is None:
+            t = pxt.create_table(
+                name, self.make_schema(), primary_key=KEY_COL, if_exists='ignore', _is_data_versioned=False
+            )
+            t.insert([{**row, KEY_COL: row['bc_int']} for row in INITIAL_ROWS], if_exists='ignore')
+        return t
 
     def make_row(self, i: int) -> dict[str, Any]:
         return {**super().make_row(i), KEY_COL: i}
