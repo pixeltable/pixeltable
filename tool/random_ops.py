@@ -196,6 +196,7 @@ class RandomOps:
         self._op_counts: dict[str, int] = {name: 0 for name, _ in ops}
         self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
         self._last_flush_ts: float = 0.0
+        self._last_disk_log_ts: float = 0.0
 
         # Initialize random_ops.
         self.random_ops = []
@@ -251,9 +252,15 @@ class RandomOps:
             return
         with open(self.stats_file, 'w', encoding='utf-8') as f:
             json.dump({'op_counts': self._op_counts, 'err_counts': self._err_counts}, f, indent=2)
+        self._last_flush_ts = time.monotonic()
+
+    def _log_free_disk_space(self) -> None:
+        """Logs the free disk space every 60 seconds. Only worker 0 logs it, since all workers share the disk."""
+        if self.worker_id != 0 or time.monotonic() - self._last_disk_log_ts < 60.0:
+            return
         free_gib = shutil.disk_usage(Config.get().home).free / 2**30
         self.logger.info(f'{free_gib:.1f} GiB of disk space is free.')
-        self._last_flush_ts = time.monotonic()
+        self._last_disk_log_ts = time.monotonic()
 
     def emit(self, op: Callable, result: OpResult) -> None:
         status = result.status.value
@@ -431,9 +438,8 @@ class RandomOps:
     def drop_table(self) -> OpResult:
         t = self.get_random_base_tbl()
         descr = self.tbl_descr(t)  # a dropped handle can't describe itself
-        num_rows = t.count()
         pxt.drop_table(t, force=True, if_not_exists='ignore')
-        return success(f'Dropped table {descr} with {num_rows} rows.')
+        return success(f'Dropped table {descr}.')
 
     def alter_column_nullable(self) -> OpResult:
         t = self.get_random_base_tbl()
@@ -480,6 +486,7 @@ class RandomOps:
         """Run random table operations indefinitely."""
         while True:
             self.random_op()
+            self._log_free_disk_space()
             time.sleep(random.uniform(0.1, 0.5))
 
     @classmethod

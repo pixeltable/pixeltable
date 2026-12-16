@@ -42,7 +42,7 @@ WRITE_OPS: TableOps = (
 @dataclasses.dataclass
 class OperationalTableOpsConfig(RandomOpsConfig):
     num_tables: int = 4  # number of tables to maintain (they will be occasionally dropped and recreated)
-    large_insert_freq: float = 0.02  # probability that insert_rows inserts large_insert_rows rows instead of 20 to 49
+    large_insert_freq: float = 0.02  # probability that insert_rows inserts a batch of large_insert_rows rows
     large_insert_rows: int = 50_000
 
     def validate(self) -> str | None:
