@@ -248,7 +248,7 @@ def _match_existing(
 
 
 class ProhibitedWriteError(Exception):
-    """Raised by _begin_xact() when _frozen == True."""
+    """Raised when a write is attempted while _frozen == True."""
 
 
 class PendingTableOpsError(Exception):
