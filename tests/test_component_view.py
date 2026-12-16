@@ -241,11 +241,11 @@ class TestComponentView:
         assert res['live'] == [90, 91, 92]
         assert res['pinned'] == [50, 51, 52]
 
-    def test_basic(self, db_root: DatabaseRoot) -> None:
+    def test_basic(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # create video table
         p = db_root.make_catalog_path
         schema: dict[str, Any] = {'video': pxt.Video | None, 'angle': pxt.Int | None, 'other_angle': pxt.Int | None}
-        video_t = pxt.create_table(p('video_tbl'), schema)
+        video_t = pxt.create_table(p('video_tbl'), schema, _is_data_versioned=is_data_versioned)
         video_filepaths = get_test_video_files()
 
         # bad parameter type
@@ -258,7 +258,7 @@ class TestComponentView:
             _ = frame_iterator('clip.mp4', fps=1)
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r'with `pxt\.eval_udf\(\)`', guide='expressions'):
             _ = pxtf.video.extract_frame('clip.mp4', timestamp=1.0)
-        paths_t = pxt.create_table(p('paths_tbl'), {'path': pxt.String})
+        paths_t = pxt.create_table(p('paths_tbl'), {'path': pxt.String}, _is_data_versioned=is_data_versioned)
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r'Store the paths or URLs in a `pxt\.Video` column'):
             _ = pxt.create_view(p('test_view'), paths_t, iterator=frame_iterator(paths_t.path, fps=1))
 
@@ -303,10 +303,10 @@ class TestComponentView:
             assert len(result) > 0
             assert np.all(result['frame_idx'] == pd.Series(range(len(result))))
 
-    def test_add_column(self, db_root: DatabaseRoot) -> None:
+    def test_add_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # create video table
         p = db_root.make_catalog_path
-        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None})
+        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None}, _is_data_versioned=is_data_versioned)
         video_filepaths = get_test_video_files()
         # create frame view
         view_t = pxt.create_view(p('test_view'), video_t, iterator=frame_iterator(video_t.video, fps=1))
@@ -323,10 +323,10 @@ class TestComponentView:
         with pxt_raises(pxt.ErrorCode.COLUMN_ALREADY_EXISTS, match='Duplicate column name: annotation'):
             view_t.add_column(annotation=pxt.Json)
 
-    def test_nondeterministic(self, db_root: DatabaseRoot) -> None:
+    def test_nondeterministic(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Test that a nondeterministic expr in a view column is recomputed for each row"""
         p = db_root.make_catalog_path
-        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None})
+        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None}, _is_data_versioned=is_data_versioned)
         video_filepaths = get_test_video_files()
         # Scenario 1: additional_columns
         view_t = pxt.create_view(
@@ -352,10 +352,10 @@ class TestComponentView:
         res = view_t.select(view_t.id).collect()
         assert len(res) > 0 and len(set(res['id'])) == len(res)
 
-    def test_update(self, db_root: DatabaseRoot) -> None:
+    def test_update(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # create video table
         p = db_root.make_catalog_path
-        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None})
+        video_t = pxt.create_table(p('video_tbl'), {'video': pxt.Video | None}, _is_data_versioned=is_data_versioned)
         # create frame view with manually updated column
         view_t = pxt.create_view(
             p('test_view'),
@@ -375,21 +375,22 @@ class TestComponentView:
         )
         assert view_t.where(view_t.annotation != None).count() == view_t.where(view_t.video == video_url).count()
 
-        # batch update with _rowid works
-        validate_update_status(
-            view_t.batch_update(
-                [{'annotation': {'a': 1}, '_rowid': (1, 0)}, {'annotation': {'a': 1}, '_rowid': (1, 1)}]
-            ),
-            expected_rows=2,
-        )
-        with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='Malformed _rowid'):
-            # malformed _rowid
-            view_t.batch_update([{'annotation': {'a': 1}, '_rowid': (1,)}])
+        if is_data_versioned:
+            # batch update with _rowid works
+            validate_update_status(
+                view_t.batch_update(
+                    [{'annotation': {'a': 1}, '_rowid': (1, 0)}, {'annotation': {'a': 1}, '_rowid': (1, 1)}]
+                ),
+                expected_rows=2,
+            )
+            with pxt_raises(pxt.ErrorCode.INTERNAL_ERROR, match='Malformed _rowid'):
+                # malformed _rowid
+                view_t.batch_update([{'annotation': {'a': 1}, '_rowid': (1,)}])
 
-        # a view of the component view has the same rowid columns as the component view
-        v = pxt.create_view(p('view_of_view'), view_t, additional_columns={'note': pxt.String | None})
-        validate_update_status(v.batch_update([{'note': 'x', '_rowid': (1, 0)}]), expected_rows=1)
-        assert v.where(v.note == 'x').count() == 1
+            # a view of the component view has the same rowid columns as the component view
+            v = pxt.create_view(p('view_of_view'), view_t, additional_columns={'note': pxt.String | None})
+            validate_update_status(v.batch_update([{'note': 'x', '_rowid': (1, 0)}]), expected_rows=1)
+            assert v.where(v.note == 'x').count() == 1
 
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT) as excinfo:
             _ = pxt.create_view(
@@ -488,12 +489,12 @@ class TestComponentView:
         pxt.drop_table(view_path)
         pxt.drop_table(base_path)
 
-    def test_chained_views(self, db_root: DatabaseRoot) -> None:
+    def test_chained_views(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Component view followed by a standard view"""
         # create video table
         p = db_root.make_catalog_path
         schema: dict[str, Any] = {'video': pxt.Video | None, 'int1': pxt.Int | None, 'int2': pxt.Int | None}
-        video_t = pxt.create_table(p('video_tbl'), schema)
+        video_t = pxt.create_table(p('video_tbl'), schema, _is_data_versioned=is_data_versioned)
         video_filepaths = get_test_video_files()
 
         # create first view
@@ -613,9 +614,9 @@ class TestComponentView:
             assert sorted(str.split('.')[1] for str in status.updated_cols) == ['img4', 'int2', 'int6', 'int7']
             check_view()
 
-    def test_create_view_error(self, db_root: DatabaseRoot) -> None:
+    def test_create_view_error(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('test'), {'i': pxt.Int | None})
+        t = pxt.create_table(p('test'), {'i': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         status = t.insert({'i': i} for i in range(100))
         assert status.num_excs == 0
 
@@ -632,12 +633,12 @@ class TestComponentView:
         _ = pxt.create_view(p('view'), t, iterator=error_iterator(t.i, 100))
 
     @pytest.mark.parametrize('deterministic', [True, False])
-    def test_failed_iterator_args(self, db_root: DatabaseRoot, deterministic: bool) -> None:
+    def test_failed_iterator_args(self, db_root: DatabaseRoot, deterministic: bool, is_data_versioned: bool) -> None:
         # a failed iterator argument produces no view rows for that base row
         # deterministic and non-deterministic UDFs take different paths
         fn = fail_on_odd if deterministic else fail_on_odd_nondeterministic
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('test'), {'i': pxt.Int})
+        t = pxt.create_table(p('test'), {'i': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert({'i': i} for i in range(4))
         v = pxt.create_view(p('view'), t, iterator=simple_iterator(fn(t.i)))
         assert v.order_by(v.i, v.icol).select(v.i, v.icol).collect()['i'] == [2, 2]
@@ -649,11 +650,11 @@ class TestComponentView:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='odd'):
             v.compute([{'i': 1}], on_error='abort')
 
-    def test_failed_view_column(self, db_root: DatabaseRoot) -> None:
+    def test_failed_view_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # a deterministic view column over base columns is evaluated before the iterator; its error must survive
         # the copy into each view row
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('test'), {'i': pxt.Int})
+        t = pxt.create_table(p('test'), {'i': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'i': 3}])
         v = pxt.create_view(p('view'), t, iterator=simple_iterator(t.i), additional_columns={'c': fail_on_odd(t.i)})
         status = t.insert([{'i': 5}, {'i': 2}], on_error='ignore')
@@ -663,10 +664,10 @@ class TestComponentView:
         assert res['c'] == [2, 2] + [None] * 8
         assert res['c_errortype'] == [None, None] + ['ValueError'] * 8
 
-    def test_wrapped_nondeterministic_view_column(self, db_root: DatabaseRoot) -> None:
+    def test_wrapped_nondeterministic_view_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # a deterministic function of a nondeterministic value is nondeterministic, and is evaluated per view row
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('test'), {'i': pxt.Int})
+        t = pxt.create_table(p('test'), {'i': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'i': 3}])
         v = pxt.create_view(
             p('view'), t, iterator=simple_iterator(t.i), additional_columns={'id': pxtf.uuid.uuid4().to_string()}
@@ -676,10 +677,10 @@ class TestComponentView:
         assert len(ids) == 5
         assert len(set(ids)) == 5
 
-    def test_update_iterator_param(self, db_root: DatabaseRoot) -> None:
+    def test_update_iterator_param(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Updating a base table column used as an iterator parameter re-evaluates the iterator."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view(p('view'), t, iterator=simple_iterator(t.n, str_text='t'))
         t.insert([{'n': 5}])
 
@@ -694,10 +695,10 @@ class TestComponentView:
         scol_values = [row['scol'] for row in rows]
         assert scol_values == ['t 0', 't 1', 't 2', 't 3', 't 4', 't 5']
 
-    def test_update_changes_view_membership(self, db_root: DatabaseRoot) -> None:
+    def test_update_changes_view_membership(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A base update that changes whether a row satisfies a component view's filter updates its component rows."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 2}, {'n': 3}])
         v = pxt.create_view(p('view'), t.where(t.n > 2), iterator=simple_iterator(t.n))
         # only n=3 satisfies the filter, and it yields 3 component rows
@@ -711,11 +712,15 @@ class TestComponentView:
         t.update({'n': 1}, where=t.n == 3)
         assert len(v.collect()) == 4
 
-    def test_membership_change_keeps_view_local_values(self, db_root: DatabaseRoot) -> None:
+    def test_membership_change_keeps_view_local_values(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A base table update that changes a component view's membership keeps the non-computed values of view rows
         that stay."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'flag': pxt.Bool, 'n': pxt.Int, 'other': pxt.Int | None})
+        t = pxt.create_table(
+            p('tbl'),
+            {'id': pxt.Int, 'flag': pxt.Bool, 'n': pxt.Int, 'other': pxt.Int | None},
+            _is_data_versioned=is_data_versioned,
+        )
         t.insert(
             [
                 {'id': 1, 'flag': True, 'n': 2},
@@ -835,10 +840,10 @@ class TestComponentView:
             (5, 1): None,
         }
 
-    def test_update_unstored_iterator_param(self, db_root: DatabaseRoot) -> None:
+    def test_update_unstored_iterator_param(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Updating the input of an iterator without stored columns re-evaluates the iterator."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 2}])
         v = pxt.create_view(p('view'), t, iterator=unstored_counter(t.n))
         fv = pxt.create_view(p('filtered_view'), t.where(t.n > 0), iterator=unstored_counter(t.n))
@@ -851,10 +856,12 @@ class TestComponentView:
         assert v.count() == 0
         assert fv.count() == 0
 
-    def test_membership_change_keeps_errors(self, db_root: DatabaseRoot) -> None:
+    def test_membership_change_keeps_errors(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A base update that changes a view's membership keeps the errors of stored cells in rows that stay."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'x': pxt.Int, 'flag': pxt.Bool, 'n': pxt.Int})
+        t = pxt.create_table(
+            p('tbl'), {'x': pxt.Int, 'flag': pxt.Bool, 'n': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'x': 0, 'flag': True, 'n': 2}, {'x': 1, 'flag': True, 'n': 2}, {'x': 2, 'flag': False, 'n': 2}])
         fv = pxt.create_view(p('filtered_view'), t.where(t.flag == True), additional_columns={'r': fail_on_odd(t.x)})
         cv = pxt.create_view(p('component_view'), t.where(t.flag == True), iterator=simple_iterator(t.n))
@@ -877,10 +884,10 @@ class TestComponentView:
             (2, 1, 'ValueError'),
         ]
 
-    def test_update_iterator_param_with_dependent_view(self, db_root: DatabaseRoot) -> None:
+    def test_update_iterator_param_with_dependent_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A view on an iterator view also updates when the base iterator param changes."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view(p('iter_view'), t, iterator=simple_iterator(t.n, str_text='t'))
         # non-iterator child view: additional column references the parent iterator's scol output
         v2 = pxt.create_view(p('child_view'), v, additional_columns={'derived': v.scol + '_suffix'})
@@ -922,20 +929,20 @@ class TestComponentView:
         assert [r['scol'] for r in v3_rows] == ['s 0']
         assert [r['derived'] for r in v3_rows] == ['t 1_suffix']
 
-    def test_unstored_output_with_sql_json_fn(self, db_root: DatabaseRoot) -> None:
+    def test_unstored_output_with_sql_json_fn(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """The iterator gets its reconstructed Json arg when the query also computes a function of it in SQL."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('arrays'), {'j': pxt.Json})
+        t = pxt.create_table(p('arrays'), {'j': pxt.Json}, _is_data_versioned=is_data_versioned)
         t.insert([{'j': [np.zeros((2, 2), dtype=np.float32), np.ones((3, 3), dtype=np.float32)]}])
         v = pxt.create_view(p('item_types'), t, iterator=item_type_iterator(t.j))
         res = v.select(v.item_type, n=v.j.len()).order_by(v.idx).collect()
         assert res['item_type'] == ['ndarray', 'ndarray']
         assert res['n'] == [2, 2]
 
-    def test_case_insensitive_iterator_outputs(self, db_root: DatabaseRoot) -> None:
+    def test_case_insensitive_iterator_outputs(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Iterator output names become view columns and fold."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('base'), {'n': pxt.Int})
+        t = pxt.create_table(p('base'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 3}])
         v = pxt.create_view(p('v'), t, iterator=mixed_case_iterator(n=t.n))
 

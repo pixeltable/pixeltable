@@ -1951,6 +1951,11 @@ class Catalog(CatalogBase):
             assert tbl_id == UUID(md.tbl_md.tbl_id)
             md.tbl_md.pending_stmt = schema.TableStatement.CREATE_VIEW
             self.write_tbl_md(tbl_id, dir._id, md.tbl_md, md.version_md, md.schema_version_md, ops)
+            if bumps_base_view_sn and not base.is_data_versioned():
+                from pixeltable.store import StoreBase
+
+                # the base's view propagation finds the rows written in the current transaction by their xact_id
+                StoreBase.add_xact_id_col(base.tbl_id, base.is_view())
             if not md.tbl_md.is_pure_snapshot:
                 self._create_store_tbl(md.tbl_md)
             fault_injection.process_fault(FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED)
@@ -2038,7 +2043,7 @@ class Catalog(CatalogBase):
             )
 
         else:
-            assert is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
+            assert is_data_versioned == base._first_tbl.is_data_versioned()
             return self._create_view(
                 path=path,
                 base=base._first_tbl,
@@ -3196,6 +3201,27 @@ class Catalog(CatalogBase):
             base_id, base_version = tbl_md.view_md.base_versions[0]
             if base_version is None:
                 self._incr_view_sn(UUID(base_id))
+                if not tbl_md.is_data_versioned:
+                    self._drop_xact_id_col_if_unused(UUID(base_id))
+
+    def _drop_xact_id_col_if_unused(self, tbl_id: UUID) -> None:
+        """Drop the xact_id column of an operational table that no longer has mutable views.
+
+        Does nothing if the table is gone. That can happen when a base and its views are dropped together.
+        """
+        from pixeltable.store import StoreBase
+
+        conn = get_runtime().conn
+        md = conn.execute(sql.select(schema.Table.md).where(schema.Table.id == tbl_id)).scalar_one_or_none()
+        if md is None:
+            return
+        num_views = conn.execute(
+            sql.select(sql.func.count())
+            .where(schema.Table.md['view_md']['base_versions'][0][0].astext == tbl_id.hex)
+            .where(schema.Table.md['view_md']['base_versions'][0][1].astext == None)
+        ).scalar_one()
+        if num_views == 0:
+            StoreBase.drop_xact_id_col(tbl_id, is_view=md['view_md'] is not None)
 
     def read_md_for_export(self, tbl: LocalTable) -> list[TableVersionMd]:
         """

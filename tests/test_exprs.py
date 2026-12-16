@@ -851,15 +851,13 @@ class TestExprs:
         assert res['n'] == [6, 0, 1, 2, 3]
         assert res['low'] == [n < 3 for n in res['n']]
 
-        if is_data_versioned:
-            # insert() into the base of a view with a comparison on a view column
-            # TODO: run for operational tables [PXT-1101]
-            v = pxt.create_view(p('cmp_view'), t, additional_columns={'n3': t.n * 3})
-            v.add_computed_column(big3=v.n3 > 6)
-            validate_update_status(t.insert([{'k': 5, 'n': 5, 's': 'f'}]), expected_rows=2)
-            res = v.select(v.n3, v.big3).order_by(v.k).collect()
-            assert res['n3'] == [18, 0, 3, 6, 9, 15]
-            assert res['big3'] == [n3 > 6 for n3 in res['n3']]
+        # insert() into the base of a view with a comparison on a view column
+        v = pxt.create_view(p('cmp_view'), t, additional_columns={'n3': t.n * 3})
+        v.add_computed_column(big3=v.n3 > 6)
+        validate_update_status(t.insert([{'k': 5, 'n': 5, 's': 'f'}]), expected_rows=2)
+        res = v.select(v.n3, v.big3).order_by(v.k).collect()
+        assert res['n3'] == [18, 0, 3, 6, 9, 15]
+        assert res['big3'] == [n3 > 6 for n3 in res['n3']]
 
     def test_inline_dict(self, test_tbl: pxt.Table) -> None:
         t = test_tbl

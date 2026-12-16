@@ -3383,11 +3383,11 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match="if_exists must be 'error' or 'ignore'"):
             t.insert([{'id': 1, 'name': 'a'}], if_exists='update')  # type: ignore[call-overload]
 
-        if is_data_versioned:
-            # a view sees the inserted rows; views of operational tables are not supported yet (PXT-1101)
-            v = pxt.create_view(p('test_view'), t)
-            t.insert([{'id': 1, 'name': 'x'}, {'id': 11, 'name': 'k'}], if_exists='ignore')
-            assert v.where(v.id == 11).count() == 1
+        # a view sees the inserted rows
+        v = pxt.create_view(p('test_view'), t)
+        t.insert([{'id': 1, 'name': 'x'}, {'id': 11, 'name': 'k'}], if_exists='ignore')
+        assert v.where(v.id == 11).count() == 1
+        assert v.where(v.id == 1).select(v.name).collect()['name'] == ['a']
 
         # a composite key with a timestamp
         ts = datetime.datetime(2024, 1, 1, 12, 0)

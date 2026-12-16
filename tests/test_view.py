@@ -5,11 +5,13 @@ from typing import Any, Callable
 
 import PIL
 import pytest
+import sqlalchemy as sql
 
 import pixeltable as pxt
 from pixeltable import functions as pxtf
 from pixeltable.catalog import RowCountStats
 from pixeltable.func import Batch
+from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
 
 from .test_iterator import simple_iterator
@@ -19,6 +21,7 @@ from .utils import (
     assert_resultset_eq,
     assert_table_metadata_eq,
     create_test_tbl,
+    list_store_indexes,
     pxt_raises,
     reload_catalog,
     validate_update_status,
@@ -41,6 +44,12 @@ tracked_calls: list[int] = []
 
 
 @pxt.udf
+def above_five(n: int) -> bool:
+    """A view filter that can't run in SQL."""
+    return n > 5
+
+
+@pxt.udf
 def tracked(x: int) -> int:
     """Records each invocation in tracked_calls, so a test can tell computation from carry-over."""
     tracked_calls.append(x)
@@ -55,9 +64,9 @@ class TestView:
 
     """
 
-    def create_tbl(self, p: Callable[[str], str] = lambda name: name) -> pxt.Table:
+    def create_tbl(self, p: Callable[[str], str] = lambda name: name, is_data_versioned: bool = True) -> pxt.Table:
         """Create table with computed columns"""
-        t = create_test_tbl(p('test_tbl'))
+        t = create_test_tbl(p('test_tbl'), is_data_versioned=is_data_versioned)
         t.add_computed_column(d1=t.c3 - 1)
         # add column that can be updated
         t.add_column(c10=pxt.Float | None)
@@ -142,14 +151,14 @@ class TestView:
         assert v1b.list_views() == []
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True])
-    def test_basic(self, do_reload_catalog: bool, db_root: DatabaseRoot) -> None:
+    def test_basic(self, do_reload_catalog: bool, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
 
         def loc(path: str) -> str:
             """Localized version of p(path), without the pxt://org:db/ prefix"""
             return pxt.catalog.Path.localize(p(path))
 
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
 
         # create view with filter and computed columns
         schema: dict[str, Any] = {'v1': t.c3 * 2.0, 'v2': t.c6.f5}
@@ -339,7 +348,9 @@ class TestView:
         _ = reload_tester.run_query(v3.select().order_by(v3.c2))
         reload_tester.run_reload_test()
 
-    def test_add_column_to_view(self, test_tbl: pxt.Table, db_root: DatabaseRoot, reload_tester: ReloadTester) -> None:
+    def test_add_column_to_view(
+        self, test_tbl: pxt.Table, db_root: DatabaseRoot, reload_tester: ReloadTester, is_data_versioned: bool
+    ) -> None:
         """Test add_column* methods for views"""
         p = db_root.make_catalog_path
         t = test_tbl
@@ -477,10 +488,10 @@ class TestView:
         row = v.order_by(v.C1).select(v.C1, v.DERIVED).collect()[0]
         assert row['derived'] == row['c1'] + '!'
 
-    def test_parallel_views(self, db_root: DatabaseRoot) -> None:
+    def test_parallel_views(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Two views over the same base table, with non-overlapping filters"""
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
 
         # create view with filter and computed columns
         v1 = pxt.create_view(p('v1'), t.where(t.c2 < 10), additional_columns={'v1': t.c3 * 2})
@@ -533,15 +544,22 @@ class TestView:
         assert_resultset_eq(v1_query.collect(), b1_query.collect())
         assert_resultset_eq(v2_query.collect(), b2_query.collect())
 
-    def test_chained_views(self, db_root: DatabaseRoot) -> None:
+    def test_chained_views(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Two views, the second one is a view over the first one"""
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
 
         def version(tbl: pxt.Table) -> int:
             v = tbl.get_metadata()['version']
-            assert v is not None  # these tables are all data-versioned
+            assert v is not None
             return v
+
+        def check_versions(expected_increments: tuple[int, int, int]) -> None:
+            # the version of an operational table doesn't change with its data
+            if is_data_versioned:
+                actual = (version(t), version(v1), version(v2))
+                expected = tuple(v + inc for v, inc in zip(prev_versions, expected_increments))
+                assert actual == expected, (actual, expected)
 
         # create view with filter and computed columns
         v1 = pxt.create_view(p('v1'), t.where(t.c2 < 10), additional_columns={'col1': t.c3 * 2})
@@ -579,7 +597,7 @@ class TestView:
         check_views()
 
         # insert data: new rows with unique c2 values (none match either view filter)
-        base_version, v1_version, v2_version = version(t), version(v1), version(v2)
+        prev_versions = (version(t), version(v1), version(v2))
         rows = list(t.select(t.c1, t.c1n, t.c2, t.c3, t.c4, t.c5, t.c6, t.c7, t.c10).where(t.c2 < 20).collect())
         for row in rows:
             row['c2'] += 100
@@ -589,13 +607,11 @@ class TestView:
         assert v1.count() == 10
         assert v2.count() == 5
         # all versions were incremented
-        assert version(t) == base_version + 1
-        assert version(v1) == v1_version + 1
-        assert version(v2) == v2_version + 1
+        check_versions((1, 1, 1))
         check_views()
 
         # update data: cascade to both views
-        base_version, v1_version, v2_version = version(t), version(v1), version(v2)
+        prev_versions = (version(t), version(v1), version(v2))
         status = t.update({'c4': True, 'c3': t.c3 + 1}, where=t.c2 < 15)
         validate_update_status(
             status,
@@ -604,13 +620,11 @@ class TestView:
         )
         assert t.count() == 120
         # all versions were incremented
-        assert version(t) == base_version + 1
-        assert version(v1) == v1_version + 1
-        assert version(v2) == v2_version + 1
+        check_versions((1, 1, 1))
         check_views()
 
         # update data: cascade only to v2
-        base_version, v1_version, v2_version = version(t), version(v1), version(v2)
+        prev_versions = (version(t), version(v1), version(v2))
         status = t.update({'c10': t.c10 - 1.0}, where=t.c2 < 15)
         validate_update_status(
             status,
@@ -619,13 +633,11 @@ class TestView:
         )
         assert t.count() == 120
         # v1 did not get updated
-        assert version(t) == base_version + 1
-        assert version(v1) == v1_version
-        assert version(v2) == v2_version + 1
+        check_versions((1, 0, 1))
         check_views()
 
         # base table delete is reflected in both views
-        base_version, v1_version, v2_version = version(t), version(v1), version(v2)
+        prev_versions = (version(t), version(v1), version(v2))
         status = t.delete(where=t.c2 == 0)
         validate_update_status(
             status,
@@ -636,13 +648,11 @@ class TestView:
         assert v1.count() == 9
         assert v2.count() == 4
         # all versions were incremented
-        assert version(t) == base_version + 1
-        assert version(v1) == v1_version + 1
-        assert version(v2) == v2_version + 1
+        check_versions((1, 1, 1))
         check_views()
 
         # base table delete is reflected only in v1
-        base_version, v1_version, v2_version = version(t), version(v1), version(v2)
+        prev_versions = (version(t), version(v1), version(v2))
         status = t.delete(where=t.c2 == 5)
         validate_update_status(
             status,
@@ -653,9 +663,7 @@ class TestView:
         assert v1.count() == 8
         assert v2.count() == 4
         # v2 was not updated
-        assert version(t) == base_version + 1
-        assert version(v1) == v1_version + 1
-        assert version(v2) == v2_version
+        check_versions((1, 1, 0))
         check_views()
 
     def test_unstored_columns_non_image(self, db_root: DatabaseRoot) -> None:
@@ -731,12 +739,12 @@ class TestView:
         for row in v3_res:
             assert row['wc2a'] + 1000 == row['wc2b']
 
-    def test_unstored_columns(self, db_root: DatabaseRoot) -> None:
+    def test_unstored_columns(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Test chained views with unstored columns"""
         p = db_root.make_catalog_path
         # create table with image column and two updateable int columns
         schema: dict[str, Any] = {'img': pxt.Image | None, 'int1': pxt.Int | None, 'int2': pxt.Int | None}
-        t = pxt.create_table(p('test_tbl'), schema)
+        t = pxt.create_table(p('test_tbl'), schema, _is_data_versioned=is_data_versioned)
         # populate table with images of a defined size
         width, height = 100, 100
         rows = [
@@ -859,12 +867,14 @@ class TestView:
         with pytest.raises(AttributeError, match='Unknown column: c1'):
             _ = v1.select(v1.c1).head(5)
 
-    def test_query_base_col(self, db_root: DatabaseRoot) -> None:
+    def test_query_base_col(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # A view's own column and an inherited base column can share the same internal column id (each table
         # numbers its columns from 0). Selecting both through the view must keep them distinct rather than
         # collapsing them into a single result column.
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('base_t'), {'c0': pxt.Int | None, 'c1': pxt.Int | None})
+        t = pxt.create_table(
+            p('base_t'), {'c0': pxt.Int | None, 'c1': pxt.Int | None}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'c0': i, 'c1': i * 10} for i in range(5)])
         v = pxt.create_view(p('v'), t, additional_columns={'v0': t.c0 + 100})
 
@@ -873,9 +883,9 @@ class TestView:
         assert all(row['v0'] == row['c0'] + 100 for row in res)
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True])
-    def test_computed_cols(self, do_reload_catalog: bool, db_root: DatabaseRoot) -> None:
+    def test_computed_cols(self, do_reload_catalog: bool, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
 
         # create view with computed columns
         schema: dict[str, Any] = {'v1': t.c3 * 2.0, 'v2': t.c6.f5}
@@ -909,9 +919,9 @@ class TestView:
         assert_resultset_eq(v.select(v.v1).order_by(v.c2).collect(), t.select(t.c3 * 2.0).order_by(t.c2).collect())
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True])
-    def test_filter(self, do_reload_catalog: bool, db_root: DatabaseRoot) -> None:
+    def test_filter(self, do_reload_catalog: bool, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = create_test_tbl(p('test_tbl'))
+        t = create_test_tbl(p('test_tbl'), is_data_versioned=is_data_versioned)
 
         # create view with filter
         v = pxt.create_view(p('test_view'), t.where(t.c2 < 10))
@@ -1403,14 +1413,16 @@ class TestView:
             specific_version_1 = pxt.get_table(p(f'dir/test_view_{i}:1'))
             assert_resultset_eq(specific_version_1.order_by(specific_version_1.c1).collect(), updated_rs)
 
-    def test_column_defaults(self, db_root: DatabaseRoot) -> None:
+    def test_column_defaults(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """
         Test that during insert() manually-supplied columns are materialized with their defaults and can be referenced
         in computed columns.
         """
         p = db_root.make_catalog_path
         # TODO: use non-None default values once we have them
-        t = pxt.create_table(p('table_1'), {'id': pxt.Int | None, 'json_0': pxt.Json | None})
+        t = pxt.create_table(
+            p('table_1'), {'id': pxt.Int | None, 'json_0': pxt.Json | None}, _is_data_versioned=is_data_versioned
+        )
         # computed column depends on nullable non-computed column json_0
         t.add_computed_column(computed_0=t.json_0.a)
         validate_update_status(t.insert(id=0, json_0={'a': 'b'}), expected_rows=1)
@@ -1430,9 +1442,9 @@ class TestView:
         # computed view column for new row is null
         assert v.where(v.computed_1 == None).count() == 1
 
-    def test_drop_base_column(self, db_root: DatabaseRoot) -> None:
+    def test_drop_base_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
         # create view with computed columns
         schema: dict[str, Any] = {'v1': t.c3 * 2.0, 'v2': t.c6.f5}
         v1 = pxt.create_view(p('test_view1'), t, additional_columns=schema)
@@ -1449,9 +1461,9 @@ class TestView:
         # drop view's own column - allowed
         v1.drop_column(v1.v2)
 
-    def test_rename_base_column(self, db_root: DatabaseRoot) -> None:
+    def test_rename_base_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
         schema: dict[str, Any] = {'v1': t.c3 * 2.0, 'v2': t.c6.f5}
         v1 = pxt.create_view(p('test_view1'), t, additional_columns=schema)
         v2 = pxt.create_view(p('test_view2'), v1)
@@ -1465,9 +1477,9 @@ class TestView:
         # should work
         v1.rename_column('v1', 'new_v1')
 
-    def test_update_base_column(self, db_root: DatabaseRoot) -> None:
+    def test_update_base_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned)
         v1 = pxt.create_view(p('test_view1'), t, additional_columns={'v1': pxt.Int | None})
         v2 = pxt.create_view(p('test_view2'), v1, additional_columns={'v2': pxt.Int | None})
 
@@ -1486,10 +1498,12 @@ class TestView:
         v2.update({'v2': 102})
 
     @pytest.mark.parametrize('with_computed_col', [False, True], ids=['plain', 'computed'])
-    def test_update_changes_view_membership(self, with_computed_col: bool, db_root: DatabaseRoot) -> None:
+    def test_update_changes_view_membership(
+        self, with_computed_col: bool, db_root: DatabaseRoot, is_data_versioned: bool
+    ) -> None:
         """A base update that changes whether a row satisfies a view's filter adds it to / removes it from the view."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}, {'n': 2}, {'n': 3}])
         if with_computed_col:
             v = pxt.create_view(p('view'), t.where(t.n > 1), additional_columns={'doubled': t.n * 2})
@@ -1507,11 +1521,13 @@ class TestView:
         if with_computed_col:
             assert sorted(r['doubled'] for r in v.collect()) == [4, 18]
 
-    def test_update_preserves_unaffected_view_columns(self, db_root: DatabaseRoot) -> None:
+    def test_update_preserves_unaffected_view_columns(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A row that stays in a filtered view keeps the stored columns whose inputs didn't change, without
         recomputing them."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None, 'other': pxt.Int | None})
+        t = pxt.create_table(
+            p('tbl'), {'n': pxt.Int | None, 'other': pxt.Int | None}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'n': 2, 'other': 1}, {'n': 3, 'other': 2}])
         v = pxt.create_view(p('view'), t.where(t.n > 1), additional_columns={'exp': tracked(t.other)})
         assert sorted(r['exp'] for r in v.collect()) == [10, 20]
@@ -1522,11 +1538,11 @@ class TestView:
         assert len(tracked_calls) == 0
         assert sorted(r['exp'] for r in v.collect()) == [10, 20]
 
-    def test_update_changes_view_membership_cascades(self, db_root: DatabaseRoot) -> None:
+    def test_update_changes_view_membership_cascades(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A row entering or leaving a filtered view reaches the views on top of it, which have no filter of
         their own to detect the change."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}, {'n': 2}, {'n': 3}])
         v1 = pxt.create_view(p('view1'), t.where(t.n > 1))
         v2 = pxt.create_view(p('view2'), v1, additional_columns={'own': v1.n * 10})
@@ -1542,7 +1558,7 @@ class TestView:
         assert sorted(r['own'] for r in v2.select(v2.own).collect()) == [20, 50]
 
         # multi-level cascade
-        t = pxt.create_table(p('tbl2'), {'n': pxt.Int | None})
+        t = pxt.create_table(p('tbl2'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}, {'n': 9}])
         v1 = pxt.create_view(p('view3'), t.where(t.n > 2))
         v2 = pxt.create_view(p('view4'), v1, additional_columns={'own': v1.n * 10})
@@ -1569,10 +1585,12 @@ class TestView:
         assert sorted(r['own'] for r in v2.collect()) == [50, 90]
         assert sorted(r['own3'] for r in v3.collect()) == [51, 91]
 
-    def test_view_filter_on_unstored_column(self, db_root: DatabaseRoot) -> None:
+    def test_view_filter_on_unstored_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """update() and batch_update() move rows in and out of a view whose filter reads an unstored computed column."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'n': pxt.Int}, primary_key='id')
+        t = pxt.create_table(
+            p('tbl'), {'id': pxt.Int, 'n': pxt.Int}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
         t.add_computed_column(n1=t.n + 1, stored=False)
         t.insert([{'id': 1, 'n': 1}, {'id': 2, 'n': 10}])
         v = pxt.create_view(p('view'), t.where(t.n1 > 5))
@@ -1586,7 +1604,7 @@ class TestView:
         t.batch_update([{'id': 1, 'n': 0}, {'id': 2, 'n': 10}, {'id': 3, 'n': 10}], if_not_exists='insert')
         assert sorted(r['id'] for r in v.select(v.id).collect()) == [2, 3]
 
-    def test_upsert_propagation(self, db_root: DatabaseRoot) -> None:
+    def test_upsert_propagation(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """batch_update(if_not_exists='insert') propagates its updates and inserts to every kind of view, in one version
         of the table and of each view."""
         p = db_root.make_catalog_path
@@ -1600,7 +1618,12 @@ class TestView:
         }
 
         def create_tbl_and_views(prefix: str, rows: list[dict[str, Any]]) -> pxt.Table:
-            t = pxt.create_table(p(f'{prefix}tbl'), {'id': pxt.Int, 'x': pxt.Int, 'n': pxt.Int}, primary_key='id')
+            t = pxt.create_table(
+                p(f'{prefix}tbl'),
+                {'id': pxt.Int, 'x': pxt.Int, 'n': pxt.Int},
+                primary_key='id',
+                _is_data_versioned=is_data_versioned,
+            )
             t.insert(rows)
             v = pxt.create_view(p(f'{prefix}v'), t, additional_columns={'x2': t.x * 2})
             pxt.create_view(p(f'{prefix}vv'), v, additional_columns={'x3': v.x2 + 1})
@@ -1629,21 +1652,28 @@ class TestView:
         t = create_tbl_and_views('', [{'id': 1, 'x': 1, 'n': 1}, {'id': 2, 'x': 2, 'n': 2}, {'id': 3, 'x': 8, 'n': 1}])
         contents_before = contents()
         num_versions_before = num_versions()
+        if is_data_versioned:
+            # (inserted, updated) per view: v (1, 2), vv (1, 2), fv (1, 1), fvv (1, 0), cv (2, 2), cvv (2, 2)
+            expected_cascade_row_counts = RowCountStats(inserted_rows=8, updated_rows=9)
+        else:
+            # An operational view deletes the rows that leave it, and replaces the components of updated base rows.
+            # (inserted, updated, deleted) per view: v (1, 2, 0), vv (1, 2, 0), fv (2, 0, 1), fvv (1, 0, 0),
+            # cv (4, 0, 2), cvv (4, 0, 2)
+            expected_cascade_row_counts = RowCountStats(inserted_rows=13, updated_rows=4, deleted_rows=5)
         validate_update_status(
             t.batch_update(
                 [{'id': 1, 'x': 10, 'n': 1}, {'id': 3, 'x': 3, 'n': 1}, {'id': 4, 'x': 40, 'n': 2}],
                 if_not_exists='insert',
             ),
             expected_row_counts=RowCountStats(inserted_rows=1, updated_rows=2),
-            # (inserted, updated) per view: v (1, 2), vv (1, 2), fv (1, 1), fvv (1, 0), cv (2, 2), cvv (2, 2)
-            expected_cascade_row_counts=RowCountStats(inserted_rows=8, updated_rows=9),
+            expected_cascade_row_counts=expected_cascade_row_counts,
         )
-        assert num_versions() == [n + 1 for n in num_versions_before]
         assert_views_match_new_views(t, 'upsert_')
-
-        t.revert()
-        assert contents() == contents_before
-        assert num_versions() == num_versions_before
+        if is_data_versioned:
+            assert num_versions() == [n + 1 for n in num_versions_before]
+            t.revert()
+            assert contents() == contents_before
+            assert num_versions() == num_versions_before
 
         # an upsert that matches no existing row and only inserts
         validate_update_status(
@@ -1652,19 +1682,28 @@ class TestView:
             # inserted per view: v 2, vv 2, fv 2, fvv 1, cv 3, cvv 3
             expected_cascade_row_counts=RowCountStats(inserted_rows=13),
         )
-        assert num_versions() == [n + 1 for n in num_versions_before]
+        if is_data_versioned:
+            assert num_versions() == [n + 1 for n in num_versions_before]
         assert_views_match_new_views(t, 'insert_')
 
         nv = pxt.create_view(p('nv'), t, additional_columns={'note': pxt.String | None})
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"batch_update\(\): cannot insert into View 'nv'"):
+        match = (
+            r"batch_update\(\): cannot insert into View 'nv'"
+            if is_data_versioned
+            else r'batch_update\(\): _rowid is not supported for operational tables'
+        )
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
             nv.batch_update([{'_rowid': (999,), 'note': 'x'}], if_not_exists='insert')
 
-    def test_upsert_of_column_without_view_dependents(self, db_root: DatabaseRoot) -> None:
+    def test_upsert_of_column_without_view_dependents(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """batch_update with insert that updates only the column that no view depends on. Only the new rows should be
         propagated to the views."""
         p = db_root.make_catalog_path
         t = pxt.create_table(
-            p('tbl'), {'id': pxt.Int, 'x': pxt.Int | None, 'note': pxt.String | None}, primary_key='id'
+            p('tbl'),
+            {'id': pxt.Int, 'x': pxt.Int | None, 'note': pxt.String | None},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
         )
         t.insert([{'id': i, 'x': i} for i in range(10)])
         v = pxt.create_view(p('v'), t, additional_columns={'y': t.x + 1})
@@ -1677,18 +1716,21 @@ class TestView:
             expected_row_counts=RowCountStats(inserted_rows=1, updated_rows=2),
             expected_cascade_row_counts=RowCountStats(inserted_rows=2),
         )
-        for view, inserts in ((v, 2), (vv, 1)):
-            version = view.get_versions()[0]
-            assert (version['inserts'], version['updates']) == (inserts, 0)
+        if is_data_versioned:
+            for view, inserts in ((v, 2), (vv, 1)):
+                version = view.get_versions()[0]
+                assert (version['inserts'], version['updates']) == (inserts, 0)
         assert sorted((r['id'], r['z']) for r in vv.select(vv.id, vv.z).collect()) == [
             *((i, i + 2) for i in range(10)),
             (10, None),
         ]
 
-    def test_upsert_error_if_not_exists(self, db_root: DatabaseRoot) -> None:
+    def test_upsert_error_if_not_exists(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """if_not_exists='error' leaves the table and its views unchanged."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'x': pxt.Int}, primary_key='id')
+        t = pxt.create_table(
+            p('tbl'), {'id': pxt.Int, 'x': pxt.Int}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
         t.insert([{'id': 1, 'x': 1}])
         v = pxt.create_view(p('v'), t, additional_columns={'x2': t.x * 2})
         num_versions = (len(t.get_versions()), len(v.get_versions()))
@@ -1701,19 +1743,19 @@ class TestView:
         t.batch_update([{'id': 1, 'x': 5}, {'id': 2, 'x': 2}], if_not_exists='insert')
         assert list(v.select(v.id, v.x2).order_by(v.id).collect()) == [{'id': 1, 'x2': 10}, {'id': 2, 'x2': 4}]
 
-    def test_recompute_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
+    def test_recompute_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         t = test_tbl
         v = pxt.create_view(p('test_view'), t, additional_columns={'v1': t.c2 + 1})
         validate_update_status(v.recompute_columns(v.v1, where=v.c2 < 10), expected_rows=10)
 
-    def test_circular_view_def(self, db_root: DatabaseRoot) -> None:
+    def test_circular_view_def(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # tests for a specific scenario in which:
         # - A view `my_view` is created
         # - A subview of `my_view` is created with the identical name `my_view`, using if_exists='replace'
         # If this situation not detected, it will lead to permanent catalog corruption.
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('my_tbl'), {'col': pxt.Int | None})
+        t = pxt.create_table(p('my_tbl'), {'col': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v1 = pxt.create_view(p('my_view'), t)
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
@@ -1726,7 +1768,7 @@ class TestView:
 
         # The same problem also exists if there are additional tables in between: if creating a view with
         # if_exists='replace', the name of the view cannot match any existing name in its ancestor chain.
-        t = pxt.create_table(p('my_tbl'), {'col': pxt.Int | None})
+        t = pxt.create_table(p('my_tbl'), {'col': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v1 = pxt.create_view(p('my_view_1'), t)
         v2 = pxt.create_view(p('my_view_2'), v1)
         v3 = pxt.create_view(p('my_view_3'), v2)
@@ -1744,9 +1786,9 @@ class TestView:
         pxt.drop_table(p('my_tbl'))
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
-    def test_view_comment(self, db_root: DatabaseRoot, do_reload_catalog: bool) -> None:
+    def test_view_comment(self, db_root: DatabaseRoot, do_reload_catalog: bool, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v1 = pxt.create_view(p('tbl_view'), t, comment='This is a test view.')
         assert v1.get_metadata()['comment'] == 'This is a test view.'
 
@@ -1759,10 +1801,12 @@ class TestView:
             pxt.create_view(p('tbl_view_invalid'), t, comment={'comment': 'This is a test view.'})  # type: ignore[arg-type]
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
-    def test_view_custom_metadata(self, db_root: DatabaseRoot, do_reload_catalog: bool) -> None:
+    def test_view_custom_metadata(
+        self, db_root: DatabaseRoot, do_reload_catalog: bool, is_data_versioned: bool
+    ) -> None:
         p = db_root.make_catalog_path
         custom_metadata = {'key1': 'value1', 'key2': 2, 'key3': [1, 2, 3]}
-        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v1 = pxt.create_view(p('tbl_view'), t, custom_metadata=custom_metadata)
         assert v1.get_metadata()['custom_metadata'] == custom_metadata
 
@@ -1775,10 +1819,12 @@ class TestView:
             pxt.create_view(p('tbl_view_invalid'), t, custom_metadata={'key': set})
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
-    def test_view_column_custom_metadata(self, db_root: DatabaseRoot, do_reload_catalog: bool) -> None:
+    def test_view_column_custom_metadata(
+        self, db_root: DatabaseRoot, do_reload_catalog: bool, is_data_versioned: bool
+    ) -> None:
         p = db_root.make_catalog_path
         custom_metadata = {'key1': 'value1', 'key2': 2, 'key3': [1, 2, 3]}
-        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view(
             p('tbl_view'), t, additional_columns={'v1': {'type': pxt.Int | None, 'custom_metadata': custom_metadata}}
         )
@@ -1797,9 +1843,9 @@ class TestView:
             )
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
-    def test_view_column_comment(self, db_root: DatabaseRoot, do_reload_catalog: bool) -> None:
+    def test_view_column_comment(self, db_root: DatabaseRoot, do_reload_catalog: bool, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'c': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view(
             p('tbl_view'), t, additional_columns={'v1': {'type': pxt.Int | None, 'comment': 'This is a test column.'}}
         )
@@ -1817,10 +1863,10 @@ class TestView:
                 additional_columns={'v1': {'type': pxt.Int | None, 'comment': {'comment': 'This is a test column.'}}},  # type: ignore[dict-item]
             )
 
-    def test_noop_delete_of_base(self, db_root: DatabaseRoot) -> None:
+    def test_noop_delete_of_base(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A base delete that matches no rows leaves the views on top of it alone."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}])
         # no columns and no filter of its own: an update of t leaves v untouched, so it stays at its old version
         v = pxt.create_view(p('v'), t)
@@ -1833,11 +1879,11 @@ class TestView:
         t.delete(where=t.n == 2)
         assert v.select(v.n).collect()['n'] == []
 
-    def test_base_update_propagation(self, db_root: DatabaseRoot) -> None:
+    def test_base_update_propagation(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """Updating a base column reaches every view two levels below it, even when the view in between is
         unchanged."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int, 'm': pxt.Int, 'k': pxt.Int})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int, 'm': pxt.Int, 'k': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1, 'm': 1, 'k': 1}, {'n': 2, 'm': 2, 'k': 2}, {'n': 3, 'm': 3, 'k': 3}])
         # an update of m leaves v1 untouched
         v1 = pxt.create_view(p('v1'), t, additional_columns={'k2': t.k * 2})
@@ -1862,10 +1908,10 @@ class TestView:
         t.update({'m': 0}, where=t.n == 3)
         assert len(fv.collect()) == 0
 
-    def test_view_update_propagation(self, db_root: DatabaseRoot) -> None:
+    def test_view_update_propagation(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """An update of a view's own column reaches the views on top of it."""
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int})
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': i} for i in (1, 2, 3)])
         # rows 1-3 predate t's current version
         t.insert([{'n': 4}])
@@ -1878,3 +1924,111 @@ class TestView:
         assert v2.select(v2.x2).order_by(v2.n).collect()['x2'] == [70, 70]
         assert v3.select(v3.x3).order_by(v3.n).collect()['x3'] == [70, 70, None, None]
         assert cv.select(cv.n).order_by(cv.n).collect()['n'] == [1] * 7 + [2] * 7
+
+    @pytest.mark.parametrize('use_udf', [False, True], ids=['sql_filter', 'udf_filter'])
+    def test_update_changes_view_membership_in_place(
+        self, db_root: DatabaseRoot, is_data_versioned: bool, use_udf: bool
+    ) -> None:
+        """Rows move in and out of a filtered view, whose filter can run in SQL or not. Rows that stay keep their
+        values, and rows that leave also leave the views on top of it."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('tbl'), {'id': pxt.Int, 'n': pxt.Int | None}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
+        t.insert([{'id': i, 'n': i} for i in range(10)])
+        pred = above_five(t.n) if use_udf else t.n > 5
+        v = pxt.create_view(p('view'), t.where(pred), additional_columns={'n2': t.n * 2, 'note': pxt.String | None})
+        vv = pxt.create_view(p('view_view'), v, additional_columns={'n3': v.n2 + 1, 'note2': pxt.String | None})
+        v.update({'note': 'v'})
+        vv.update({'note2': 'vv'})
+
+        def check(expected_ids: list[int], new_ids: list[int]) -> None:
+            """new_ids: the expected rows that entered the views after the notes were set"""
+            res = v.select(v.id, v.n, v.n2, v.note).order_by(v.id).collect()
+            assert res['id'] == expected_ids
+            assert res['n2'] == [n * 2 for n in res['n']]
+            assert res['note'] == [None if id in new_ids else 'v' for id in expected_ids]
+            res = vv.select(vv.id, vv.n, vv.n3, vv.note2).order_by(vv.id).collect()
+            assert res['id'] == expected_ids
+            assert res['n3'] == [n * 2 + 1 for n in res['n']]
+            assert res['note2'] == [None if id in new_ids else 'vv' for id in expected_ids]
+
+        check([6, 7, 8, 9], [])
+        # 6 and 7 leave the views, 8 stays and changes, 1 and 2 enter them; a null doesn't satisfy the filter
+        t.update({'n': t.n - 5}, where=(t.id == 6) | (t.id == 7))
+        t.update({'n': None}, where=t.id == 9)
+        t.update({'n': t.n + 10}, where=(t.id == 1) | (t.id == 2) | (t.id == 8))
+        check([1, 2, 8], [1, 2])
+        # an upsert that moves rows in both directions and inserts rows on both sides of the filter
+        t.batch_update(
+            [{'id': 1, 'n': 0}, {'id': 3, 'n': 30}, {'id': 20, 'n': 20}, {'id': 21, 'n': 1}], if_not_exists='insert'
+        )
+        check([2, 3, 8, 20], [1, 2, 3, 20])
+        validate_update_status(
+            t.delete(where=t.id >= 8),
+            expected_row_counts=RowCountStats(deleted_rows=4),
+            expected_cascade_row_counts=RowCountStats(deleted_rows=4),
+        )
+        check([2, 3], [1, 2, 3])
+
+    @pytest.mark.db_roots('local', reason='inspects the store tables')
+    def test_operational_xact_id_col(self, uses_db: None) -> None:
+        """An operational table has an xact_id column while it has views."""
+
+        def has_xact_id(t: pxt.Table) -> bool:
+            store_name = t._tbl_version.get().store_tbl._storage_name()
+            with get_runtime().begin_xact() as conn:
+                num_cols = conn.execute(
+                    sql.text(
+                        'SELECT COUNT(*) FROM information_schema.columns '
+                        "WHERE table_name = :tbl AND column_name = 'xact_id'"
+                    ),
+                    {'tbl': store_name},
+                ).scalar_one()
+            has_idx = any(name.startswith('xact_id_idx_') for name in list_store_indexes(t))
+            assert has_idx == (num_cols == 1)
+            return num_cols == 1
+
+        t = pxt.create_table('tbl', {'n': pxt.Int}, _is_data_versioned=False)
+        t.insert([{'n': 1}])
+        assert not has_xact_id(t)
+        v1 = pxt.create_view('v1', t)
+        assert has_xact_id(t) and not has_xact_id(v1)
+        v2 = pxt.create_view('v2', t.where(t.n > 1))
+        vv = pxt.create_view('vv', v1, additional_columns={'n2': v1.n * 2})
+        assert has_xact_id(t) and has_xact_id(v1) and not has_xact_id(v2) and not has_xact_id(vv)
+
+        pxt.drop_table('vv')
+        assert has_xact_id(t) and not has_xact_id(v1)
+        pxt.drop_table('v1')
+        assert has_xact_id(t)
+        t.insert([{'n': 2}])
+        assert v2.select(v2.n).collect()['n'] == [2]
+        pxt.drop_table('v2')
+        assert not has_xact_id(t)
+        t.insert([{'n': 3}])
+
+        # rows written before the view was created don't propagate on their own
+        v3 = pxt.create_view('v3', t, additional_columns={'n2': t.n * 2})
+        assert has_xact_id(t)
+        t.update({'n': 30}, where=t.n == 3)
+        assert v3.select(v3.n, v3.n2).order_by(v3.n).collect()['n2'] == [2, 4, 60]
+        _ = pxt.create_view('vv3', v3)
+        # dropping a base along with its views
+        pxt.drop_table('tbl', force=True)
+
+        # a data-versioned table doesn't get the column
+        t = pxt.create_table('versioned_tbl', {'n': pxt.Int})
+        _ = pxt.create_view('versioned_view', t)
+        assert not has_xact_id(t)
+
+    def test_operational_snapshot(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=False)
+        v = pxt.create_view(p('view'), t)
+        for base in (t, v, t.where(t.n > 0)):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=r"Cannot create a snapshot of '.+': it is an operational table",
+            ):
+                pxt.create_snapshot(p('snap'), base)

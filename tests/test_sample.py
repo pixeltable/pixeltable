@@ -354,9 +354,9 @@ class TestSample:
             r_df = query.collect().to_pandas().sort_values('id').reset_index(drop=True)
             assert r0_df.equals(r_df)
 
-    def test_sample_view(self, db_root: DatabaseRoot) -> None:
+    def test_sample_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = self.create_sample_data(p, 4, 6, False)
+        t = self.create_sample_data(p, 4, 6, False, is_data_versioned)
 
         query = t.select().sample(fraction=0.1, stratify_by=[t.cat1, t.cat2], seed=0)
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='can only be defined by'):
@@ -375,10 +375,23 @@ class TestSample:
         n = len(t.select().sample(fraction=0.01, seed=0).collect())
         assert v.count() == n
 
-    def test_sample_iterator(self, db_root: DatabaseRoot) -> None:
+        # the view keeps the rows that the sample selects, as they are inserted and deleted
+        def sampled_ids() -> list[int]:
+            return sorted(t.select(t.id).sample(fraction=0.1, seed=1).collect()['id'])
+
+        v2 = pxt.create_view(p('v2'), t.select().sample(fraction=0.1, seed=1))
+        assert sorted(v2.select(v2.id).collect()['id']) == sampled_ids()
+        t.insert({'id': i, 'cat1': 0, 'cat2': 0} for i in range(10_000, 10_200))
+        assert sorted(v2.select(v2.id).collect()['id']) == sampled_ids()
+        t.update({'cat1': 1}, where=t.id >= 10_100)
+        assert sorted(v2.select(v2.id).collect()['id']) == sampled_ids()
+        t.delete(where=t.id % 2 == 0)
+        assert sorted(v2.select(v2.id).collect()['id']) == sampled_ids()
+
+    def test_sample_iterator(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         print('\n\nCREATE TABLE WITH ONE IMAGE COLUMN\n')
-        t = pxt.create_table(p('test_tile_tbl'), {'image': pxt.Image | None})
+        t = pxt.create_table(p('test_tile_tbl'), {'image': pxt.Image | None}, _is_data_versioned=is_data_versioned)
 
         print('\n\nINSERT ONE IMAGE\n')
         t.insert(image=SAMPLE_IMAGE_FILE_PATH)
