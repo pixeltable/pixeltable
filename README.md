@@ -54,8 +54,8 @@ pip install -U 'pixeltable[serve]'
 
 
 - **Fully extensible with custom logic**
-  - You can add any kind of data/media transformation, external API service, and even chunking algorithm, through
-  user-defined functions, user-defined aggregates, and user-defined iterators.
+  - You can add any kind of data/media transformation, external API service, and chunking algorithm, through
+  user-defined functions, aggregates, and iterators.
   
 
 - **Open source and free to use locally**
@@ -95,14 +95,14 @@ pip install -U 'pixeltable[serve]'
     [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
   
 
-- **Native [Python SDK](https://docs.pixeltable.com/sdk/latest/pixeltable)**
+- **Native [Python SDK]** (in preview)
   - Similar to SQLAlchemy and Pydantic, Pixeltable's
     [class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
     [Queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) are constructed programmatically, similar
     to SQLAlchemy.
 
 
-- **Native TypeScript SDK**
+- **Native TypeScript SDK (experimental)**
   - Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
