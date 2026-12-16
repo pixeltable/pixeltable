@@ -85,11 +85,11 @@ mkdir -p "$prefix/bin" "$MAMBA_ROOT_PREFIX" && cp "${dir}/python" "$prefix/bin/p
 }
 
 const pipWorks = 'touch "$bin/pxt"';
-const notInstalled = /^Error: Please install the Pixeltable CLI before running `npx pxt`\. To do this, run `npx pxt-install`\.$/;
+const notInstalled = /^Error: Please install the Pixeltable CLI before running `npx pxt`\. To do this, run `npx pxt install`\.$/;
 const changed =
-  /^Error: The installed version of the TypeScript SDK has changed; please run `npx pxt-install` again to update the Pixeltable CLI\.$/;
+  /^Error: The installed version of the TypeScript SDK has changed; please run `npx pxt install` again to update the Pixeltable CLI\.$/;
 
-test('npx pxt runs the CLI that npx pxt-install installed, and otherwise asks for it', async () => {
+test('npx pxt runs the CLI that npx pxt install installed, and otherwise asks for it', async () => {
   if (windows) {
     return;
   }

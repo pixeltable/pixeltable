@@ -23,7 +23,7 @@ The `pxt` CLI applies a TypeScript schema file the same way it applies a Python 
 
 ```bash
 npm install @pixeltable/sdk
-npx pxt-install
+npx pxt install
 npx pxt schema diff app.tsx pxt://org:db
 npx pxt schema update app.tsx pxt://org:db
 ```
@@ -213,21 +213,21 @@ holds an Int past 2^53 as a `bigint`, though its static type says `number`.
 
 `npm install @pixeltable/sdk` installs the SDK, which has no dependencies and needs Node.js 22.19 or later.
 
-`npx pxt-install` installs the Pixeltable CLI, which is written in Python, and `npx pxt` runs it. You need no Python,
+`npx pxt install` installs the Pixeltable CLI, which is written in Python, and `npx pxt` runs it. You need no Python,
 pip or virtual environment of your own:
 
 ```bash
 npm install @pixeltable/sdk
-npx pxt-install
+npx pxt install
 npx pxt ls
 ```
 
 The CLI goes into this package's folder in your project, `node_modules/@pixeltable/sdk/cli`, and takes about 1 GB. To
-get a fresh copy, run `npx pxt-install` again. Because it is part of the package's folder, `npm uninstall
+get a fresh copy, run `npx pxt install` again. Because it is part of the package's folder, `npm uninstall
 @pixeltable/sdk` removes it, and so does anything else that replaces the folder, such as `npm ci` or an upgrade of the
-SDK; `npx pxt` then asks you to run `npx pxt-install` again.
+SDK; `npx pxt` then asks you to run `npx pxt install` again.
 
-`npx pxt-install` takes these steps:
+`npx pxt install` takes these steps:
 1. It downloads micromamba and checks it against a SHA-256 shipped in the package. A `micromamba` on `PATH` is used
    instead, if there is one.
 2. It creates an environment with Python 3.12 and ffmpeg 7.1.1 from conda-forge, the ffmpeg Pixeltable's tests use.
@@ -280,7 +280,7 @@ The `typescript` legs of `.github/workflows/pytest.yml` (on Node 22.19 and 24) r
 merge queue, since a change on the Python side can break the SDK. They build the package and run `npm test`, then pack
 it and run `test/smoke/smoke.mjs` from the packed package under Node, and under Bun and Deno on one leg.
 
-`typescript-sdk-installer.yml` runs `npx pxt-install` and `npx pxt` from the packed package when the installer changes.
+`typescript-sdk-installer.yml` runs `npx pxt install` and `npx pxt` from the packed package when the installer changes.
 
 `make release` publishes the package to npm after it publishes Pixeltable to PyPI, at the same version, with a script
 in the admin repository. A pre-release, such as `0.4.0-pre.1`, is not published to npm.

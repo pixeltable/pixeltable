@@ -1,6 +1,6 @@
 name: typescript-sdk-installer
 
-# `npx pxt-install` from @pixeltable/sdk installs the Pixeltable CLI that `npx pxt` runs: micromamba, then Python and
+# `npx pxt install` from @pixeltable/sdk installs the Pixeltable CLI that `npx pxt` runs: micromamba, then Python and
 # ffmpeg from conda-forge, then Pixeltable. This downloads hundreds of megabytes, so it runs only when the installer or
 # the package changes.
 
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      # the wrapper generator imports Pixeltable; the environment that npx pxt-install sets up is separate
+      # the wrapper generator imports Pixeltable; the environment that npx pxt install sets up is separate
       - name: Install Pixeltable for the build
         run: python -m pip install -e .
       - uses: actions/setup-node@v7
@@ -61,17 +61,17 @@ jobs:
           cd "$RUNNER_TEMP/app"
           echo '{"name": "app", "private": true, "type": "module"}' > package.json
           npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-sdk-*.tgz
-      - name: npx pxt asks for npx pxt-install, which installs the CLI
+      - name: npx pxt asks for npx pxt install, which installs the CLI
         working-directory: ${{ runner.temp }}/app
         env:
           PXT_TS_PIN: -e ${{ github.workspace }}
         run: |
           if npx pxt --version 2> before.log; then
-            echo 'npx pxt ran before npx pxt-install.'
+            echo 'npx pxt ran before npx pxt install.'
             exit 1
           fi
           grep 'Please install the Pixeltable CLI' before.log
-          npx pxt-install
+          npx pxt install
           npx pxt --version
       # without PXT_TS_PIN from here on: an installed CLI does not need it
       - name: The environment has ffmpeg, and its first daemon start succeeds

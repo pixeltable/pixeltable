@@ -598,7 +598,7 @@ def post_request(
         installed.add(package)
 
 
-# written by @pixeltable/sdk's `npx pxt-install` into the environment it sets up: the one environment that pxt installs
+# written by @pixeltable/sdk's `npx pxt install` into the environment it sets up: the one environment that pxt installs
 # packages into on its own
 _TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
 # torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
@@ -607,7 +607,7 @@ _TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
 
 
 def in_ts_sdk_environment() -> bool:
-    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt-install` set up."""
+    """Whether pxt runs in the environment that @pixeltable/sdk's `npx pxt install` set up."""
     return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
 
 

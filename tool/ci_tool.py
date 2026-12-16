@@ -82,7 +82,7 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
 
     # Run on every trigger: static checks, plus the tests under a no-dev-dependencies install on the oldest and newest
     # Python, and once with required deps pinned to their minimum versions. Also the TypeScript SDK, which a change on
-    # the Python side can break, against a no-dev-dependencies install with the serve extra, as `npx pxt-install` has.
+    # the Python side can break, against a no-dev-dependencies install with the serve extra, as `npx pxt install` has.
     configs = [
         MatrixConfig('static-checks', 'lint', MAIN_PLATFORM, '3.11'),
         MatrixConfig('minimal', 'py', MAIN_PLATFORM, '3.11', uv_options='--no-dev'),

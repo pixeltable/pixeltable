@@ -1,6 +1,6 @@
 /**
- * `npx pxt-install` and `npx pxt`. The first installs the Pixeltable CLI into this package's own folder, and the second
- * runs it: Python and ffmpeg from conda-forge, as a hosted database's image has them, and the Pixeltable release that
+ * `npx pxt`. `npx pxt install` installs the Pixeltable CLI into this package's own folder, and any other command runs on
+ * it: Python and ffmpeg from conda-forge, as a hosted database's image has them, and the Pixeltable release that
  * this SDK release pins. Nothing is kept outside the folder, apart from pip's usual cache, so whatever replaces or
  * removes the package, such as `npm ci` or `npm uninstall`, removes the CLI with it.
  */
@@ -156,14 +156,14 @@ export function installedEnv(target: Target): string {
   // an environment holds absolute paths, so one whose project has moved since does not run
   if (marker.envDir !== envDir || !existsSync(pxtCommand(envDir, target.platform, {}).command)) {
     throw new InstallerError(
-      'Please install the Pixeltable CLI before running `npx pxt`. To do this, run `npx pxt-install`.',
+      'Please install the Pixeltable CLI before running `npx pxt`. To do this, run `npx pxt install`.',
     );
   }
   // a dev build without PXT_TS_PIN runs the CLI that it was given when it was installed
   const pin = pixeltablePin(target);
   if (pin !== undefined && marker.pin !== pin) {
     throw new InstallerError(
-      'The installed version of the TypeScript SDK has changed; please run `npx pxt-install` again to update the ' +
+      'The installed version of the TypeScript SDK has changed; please run `npx pxt install` again to update the ' +
         'Pixeltable CLI.',
     );
   }
@@ -216,37 +216,33 @@ export function runPxt(
 }
 
 function log(message: string): void {
-  process.stderr.write(`pxt-install: ${message}\n`);
+  process.stderr.write(`pxt: ${message}\n`);
 }
 
-/** `npx pxt-install`. */
-export function installMain(): Promise<void> {
-  return exitOnError('pxt-install', installCli);
-}
-
-/** `npx pxt <args>`. */
-export function pxtMain(args: readonly string[]): Promise<void> {
-  return exitOnError('pxt', async (target) => {
+/** `npx pxt <args>`: `install` installs the CLI, and the CLI runs anything else. */
+export async function main(args: readonly string[]): Promise<void> {
+  try {
+    const packageJson = fileURLToPath(new URL('../package.json', import.meta.url));
+    const { version } = JSON.parse(readFileSync(packageJson, 'utf8')) as { version: string };
+    const cliDir = fileURLToPath(new URL('../cli', import.meta.url));
+    const target = { cliDir, version, platform: process.platform, arch: process.arch, env: process.env };
+    if (args[0] === 'install') {
+      if (args.length > 1) {
+        throw new InstallerError('`npx pxt install` takes no arguments. It installs the Pixeltable CLI.');
+      }
+      await installCli(target);
+      return;
+    }
     const { code, signal } = await runPxt(installedEnv(target), args, target.platform, target.env);
     if (signal !== null) {
       process.kill(process.pid, signal);
     }
     process.exit(code ?? 1);
-  });
-}
-
-/** Runs a command on this package's CLI, and reports an InstallerError as the command's error. */
-async function exitOnError(command: string, fn: (target: Target) => Promise<void>): Promise<void> {
-  try {
-    const packageJson = fileURLToPath(new URL('../package.json', import.meta.url));
-    const { version } = JSON.parse(readFileSync(packageJson, 'utf8')) as { version: string };
-    const cliDir = fileURLToPath(new URL('../cli', import.meta.url));
-    await fn({ cliDir, version, platform: process.platform, arch: process.arch, env: process.env });
   } catch (e) {
     if (!(e instanceof InstallerError)) {
       throw e;
     }
-    process.stderr.write(`${command}: ${e.message}\n`);
+    process.stderr.write(`pxt: ${e.message}\n`);
     process.exit(1);
   }
 }

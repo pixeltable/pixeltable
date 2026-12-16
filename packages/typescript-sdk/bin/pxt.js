@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `npx pxt`: the Pixeltable CLI that `npx pxt-install` installed
-import { pxtMain } from '../dist/installer.js';
+// `npx pxt`: the Pixeltable CLI, which `npx pxt install` installs
+import { main } from '../dist/installer.js';
 
-await pxtMain(process.argv.slice(2));
+await main(process.argv.slice(2));
