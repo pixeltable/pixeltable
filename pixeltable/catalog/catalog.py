@@ -1836,15 +1836,14 @@ class Catalog(CatalogBase):
             self._create_store_tbl(md.tbl_md)
             return tbl_id, True
 
-        tbl_id: UUID | None = None
-        is_created = False
         if if_exists == IfExistsParam.IGNORE:
             # shortcut for an existing table that avoids locking its directory in create_fn()
-            tbl_id = self._find_existing(path, InsertableTable, False)
+            existing = self._find_existing(path, InsertableTable, False)
+            if existing is not None:
+                return existing, False
 
-        if tbl_id is None:
-            tbl_id, is_created = create_fn()
-            self._roll_forward()
+        tbl_id, is_created = create_fn()
+        self._roll_forward()
 
         @retry_md_read_loop(tbl_keys=[TableVersionKey(tbl_id, None)])
         def get_tbl_fn() -> LocalTable:
@@ -1957,18 +1956,17 @@ class Catalog(CatalogBase):
             fault_injection.process_fault(FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED)
             return tbl_id, True
 
-        view_id: UUID | None = None
-        is_created = False
         if if_exists == IfExistsParam.IGNORE:
             # shortcut for an existing view that avoids locking its directory and base in create_fn()
-            view_id = self._find_existing(path, View, is_snapshot, base)
+            existing = self._find_existing(path, View, is_snapshot, base)
+            if existing is not None:
+                return existing, False
 
-        if view_id is None:
-            view_id, is_created = create_fn()
-            if not is_snapshot and base.is_mutable():
-                # invalidate base's TableVersion instance, so that it gets reloaded with the new mutable view
-                self._clear_tv_cache(base.tbl_version.key)
-            self._roll_forward()
+        view_id, is_created = create_fn()
+        if not is_snapshot and base.is_mutable():
+            # invalidate base's TableVersion instance, so that it gets reloaded with the new mutable view
+            self._clear_tv_cache(base.tbl_version.key)
+        self._roll_forward()
 
         # a snapshot view's cache entry is keyed by its version, which is 0 for a freshly created one
         @retry_md_read_loop(tbl_keys=[TableVersionKey(view_id, 0 if is_snapshot else None)])
@@ -3360,9 +3358,9 @@ class Catalog(CatalogBase):
         expected_obj_type: type[SchemaObject],
         expected_snapshot: bool,
         base: TableVersionPath | None = None,
-    ) -> UUID | None:
-        """Shortcut for a create with if_exists='ignore': returns the id of the object at path if it has the expected
-        type and base, otherwise None.
+    ) -> LocalTable | None:
+        """Shortcut for a create with if_exists='ignore': returns the object at path if it has the expected type and
+        base, otherwise None.
 
         Runs in a metadata read transaction, without the directory lock. Like the create, it is refused in a frozen
         catalog (see freeze()), even if the object exists.
@@ -3374,12 +3372,17 @@ class Catalog(CatalogBase):
             raise ProhibitedWriteError()
 
         @retry_md_read_loop()
-        def find_fn() -> UUID | None:
+        def find_fn() -> LocalTable | None:
             obj = self._get_schema_object(path)
             if obj is None:
                 return None
             is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
-            return obj._id if is_expected_type and not has_other_base else None
+            if not is_expected_type or has_other_base:
+                return None
+            assert isinstance(obj, LocalTable)
+            # another process may have changed the schema since the metadata was cached
+            obj._tbl_version_path.clear_cached_md()
+            return obj
 
         return find_fn()
 
