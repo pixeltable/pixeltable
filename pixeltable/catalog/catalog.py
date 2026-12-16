@@ -1799,6 +1799,7 @@ class Catalog(CatalogBase):
         # If a table id is passed in advance, we guarantee that the returned table will be created with that id.
         # Therefore IfExistsParam.IGNORE is incompatible with explicit_tbl_id.
         assert explicit_tbl_id is None or if_exists != IfExistsParam.IGNORE
+
         if additional_idxs is None:
             additional_idxs = []
 
@@ -1906,6 +1907,7 @@ class Catalog(CatalogBase):
         explicit_tbl_id: UUID | None = None,
     ) -> tuple[LocalTable, bool]:
         assert explicit_tbl_id is None or if_exists == IfExistsParam.ERROR
+
         if additional_idxs is None:
             additional_idxs = []
 
