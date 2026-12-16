@@ -195,7 +195,6 @@ Every state has one defined meaning, and the code asserts it where it matters. O
 one table version, persisted references use ids, and ids never derive from names. Behavior matches Postgres
 or the established system unless a reason is stated. A loud failure beats a wrong result or a silent one.
 
-- "This should be: is_replica == (anchor_tbl_id is not None)" (#917)
 - "This creates one new version per row batch. That would be problematic, because revert() would take you
   back to a state that never existed." (#246)
 - "Can we do something stronger here than get() (and for 'image_url')? If this gets renamed, we'll never
@@ -321,8 +320,6 @@ skipped test or check gets a TODO to restore it.
 
 - "This cannot be a todo, it breaks the insert semantics." (#123)
 - "You need to check for the mixed versioning case in join() and return a pxt.Error." (#1233)
-- "I don't think that makes sense. We can only have replicas of specific table versions, never of live
-  tables." (#1233)
 - "It's little work, and doing this is a separate PR generates a lot of overhead in terms of review
   mechanics." (#244)
 

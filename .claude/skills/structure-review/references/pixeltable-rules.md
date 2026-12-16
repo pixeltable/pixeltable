@@ -23,8 +23,6 @@ it still exists; when the code has moved on, apply the principle behind the rule
   `tests/test_snapshot.py`. (#1472)
 - Persisted metadata refers to a column by its qualified id, ordered (tbl_id, col_id). (#193, #395)
 - Ids never derive from names. (#1472)
-- Replicas exist only for specific table versions and do not support `revert()`. Code that hardcodes
-  `anchor_tbl_id=None` asserts `not is_replica`. (#841, #917, #1233)
 - A property never raises, runs a transaction or touches concurrency control. (#569, #581)
 - Return a copy of metadata, never the cached structure. (#1102)
 
