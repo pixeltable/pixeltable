@@ -143,22 +143,20 @@ metadata references by name.
 ### <a id="incr-0"></a>INCR-0: Every data change propagates to all derived data
 
 Derived data is every dependent view, computed column and index value. Insert, update, batch update, recompute and
-delete cascade recursively to all of it, under one version bump of a data-versioned table, and in the same
-transaction for an operational table. See `docs/design/view-propagation.md`.
+delete cascade recursively and atomically to all of it; for data-versioned tables, the write creates one new version
+of each table it changes. See `docs/design/view-propagation.md`.
 
 - **Why:** derived data that silently misses a change returns wrong data with no error, and the wrong values persist;
   a stale index makes queries return wrong rows or miss rows.
-- **Breaks when:** a write path bypasses propagation; the view load or update plans miss or duplicate rows; an
-  update re-inserts a row before soft-deleting the old one (this breaks primary-key uniqueness); view membership is
-  recomputed incorrectly; a write to an operational table with views leaves `xact_id` unset, or an operation writes
-  and propagates the same operational table twice in one transaction; the `xact_id` column of an operational table
-  is missing while the table has mutable views; an operational view deletes its rows after its base's, so its join to
-  the base finds nothing.
+- **Breaks when:** a change to a table doesn't reach its views or reaches them twice, so view rows are missing,
+  stale or duplicated; rows deleted from a table stay in its views; view membership is recomputed incorrectly; an
+  update re-inserts a row before soft-deleting the old one (this breaks primary-key uniqueness).
 - **Enforced in:** the insert, update, recompute and delete paths and their propagation to views in
   `pixeltable/catalog/table_version.py`; the view load and update plans in `pixeltable/plan.py`; soft deletion in
   `pixeltable/store.py`, which also moves index values to their undo columns so the store index sees only live rows;
   for operational tables, the `xact_id` column in `pixeltable/store.py`, which `Catalog._create_view()` and
-  `Catalog.delete_tbl_md()` add and drop with the table's mutable views.
+  `Catalog.delete_tbl_md()` add and drop with the table's mutable views, and `TableVersion._delete_rows_op()`,
+  which deletes view rows before base rows.
 
 ### <a id="incr-1"></a>INCR-1: Revert restores the previous version exactly
 
