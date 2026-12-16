@@ -1281,7 +1281,7 @@ NETWORK_ERROR_PATTERNS = [
     'ExternalServiceError',
     'URLError',
     'Remote end closed connection',
-    'Cannot connect to host',  # aiohttp ClientConnectorError, including DNS failures
+    'Cannot connect to host',
 ]
 
 
