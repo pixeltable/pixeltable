@@ -5,10 +5,6 @@
 
 # Pixeltable: a database and orchestration system for generative AI and ML
 
-```bash
-pip install -U 'pixeltable[serve]'
-```
-
 [**Quickstart**](https://docs.pixeltable.com/overview/quick-start) |
 [**Documentation**](https://docs.pixeltable.com/) |
 [**CLI**](https://docs.pixeltable.com/platform/cli) |
@@ -23,87 +19,70 @@ pip install -U 'pixeltable[serve]'
 [![PyPI Package](https://img.shields.io/pypi/v/pixeltable?color=4D148C)](https://pypi.org/project/pixeltable/)
 [![Python](https://img.shields.io/pypi/pyversions/pixeltable)](https://pypi.org/project/pixeltable/)
 
+Declare your tables as Python classes, with model calls and media transformations as computed columns. Pixeltable
+runs them as data arrives, stores the results and serves them over HTTP.
+
+Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
+own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
+hosted service.
+
 ## What can I do with Pixeltable
 
-- **Backends for generative AI apps**
-  - [chat with your videos and documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
-    [agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows), AI image and
-    video generation, structured data from PDFs and scans, each served over HTTP from one Python file
+**Backends for generative AI apps**\
+[chat with your videos and documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
+[agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows), AI image and
+video generation, structured data from PDFs and scans, each served over HTTP from one Python file
 
-
-- **Dataset curation and evals for ML**
-  - model and prompt evals with LLM judges, golden sets from production traces,
-    synthetic fine-tuning data,
-    [versioned training sets for PyTorch](https://docs.pixeltable.com/use-cases/media-processing)
+**Dataset curation and evals for ML**\
+model and prompt evals with LLM judges, golden sets from production traces,
+synthetic fine-tuning data,
+[versioned training sets for PyTorch](https://docs.pixeltable.com/use-cases/media-processing)
 
 ## What is Pixeltable
 
-- **Multi-user, transactional database management system**
-  - Just like Postgres, Pixeltable gives you tables, transactions, atomicity, and queries.
-
-
-- **Media and document column types**
-  - Pixeltable also supports video, audio, images, documents, and arrays, in addition to the standard types you find
-    in other database systems, and it understands external media data (eg, videos in S3) and transparently handles
-    all file and object store operations.
-
-
-- **Complex orchestration logic via computed columns and views**
-  - Your workload probably requires things like model inference, video/audio/image transformations, or document
-    chunking. Pixeltable lets you capture this as part of your data schema.
-
-
-- **Fully extensible with custom logic**
-  - You can add any kind of data/media transformation, external API service, and chunking algorithm, through
-  user-defined functions, aggregates, and iterators.
-  
-
-- **Open source and free to use locally**
-  - Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
-    own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
-    hosted service.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-dark.svg">
+  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in S3 (the video column). Complex orchestration logic via computed columns and views: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-light.svg">
+</picture>
 
 
 ## What's included
 
-- **Integrations for all popular inference providers and Hugging Face models**
-  - Pixeltable comes pre-packaged with integrations for [Anthropic](https://docs.pixeltable.com/sdk/latest/anthropic),
-    [OpenAI](https://docs.pixeltable.com/sdk/latest/openai),
-    [Together.ai](https://docs.pixeltable.com/sdk/latest/together), [FAL](https://docs.pixeltable.com/sdk/latest/fal),
-    ... ([and 21 more](https://docs.pixeltable.com/integrations/frameworks)) as well as a large number of
-    [Hugging Face model classes](https://docs.pixeltable.com/sdk/latest/huggingface).
+**Integrations for all popular inference providers and Hugging Face models**\
+Pixeltable comes pre-packaged with integrations for [Anthropic](https://docs.pixeltable.com/sdk/latest/anthropic),
+[OpenAI](https://docs.pixeltable.com/sdk/latest/openai),
+[Together.ai](https://docs.pixeltable.com/sdk/latest/together), [FAL](https://docs.pixeltable.com/sdk/latest/fal),
+... ([and 21 more](https://docs.pixeltable.com/integrations/frameworks)) as well as a large number of
+[Hugging Face model classes](https://docs.pixeltable.com/sdk/latest/huggingface).
 
+**Comprehensive functionality for images, videos, audio, and documents**\
+Pixeltable includes integrations of the most popular Python packages for media-related functionality
+([PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video),
+[pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection)).
 
-- **Comprehensive functionality for images, videos, audio, and documents**
-  - Pixeltable includes integrations of the most popular Python packages for media-related functionality
-    ([PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video),
-    [pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection)).
-  - Comes with built-in [document chunking](https://docs.pixeltable.com/sdk/latest/document#iterator-document_splitter),
-    [video](https://docs.pixeltable.com/sdk/latest/video#iterator-video_splitter) and
-    [audio](https://docs.pixeltable.com/sdk/latest/audio#iterator-audio_splitter) segmentation,
-    [video frame extraction](https://docs.pixeltable.com/sdk/latest/video#iterator-frame_iterator).
+It also comes with built-in [document chunking](https://docs.pixeltable.com/sdk/latest/document#iterator-document_splitter),
+[video](https://docs.pixeltable.com/sdk/latest/video#iterator-video_splitter) and
+[audio](https://docs.pixeltable.com/sdk/latest/audio#iterator-audio_splitter) segmentation,
+[video frame extraction](https://docs.pixeltable.com/sdk/latest/video#iterator-frame_iterator).
 
+**AI-optimal developer experience**
 
-- **AI-optimal developer experience**
-  - the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
-    Codex and Cursor to write Pixeltable apps
-  - Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the
-    most common operational failures
-  - low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast
-    [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
-  - all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are
-    [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
-  
+- the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
+Codex and Cursor to write Pixeltable apps
+- Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
+- low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
+- all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
 
-- **Native [Python SDK]** (in preview)
-  - Similar to SQLAlchemy and Pydantic, Pixeltable's
-    [class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
-    [Queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) are constructed programmatically, similar
-    to SQLAlchemy.
+</dd></dl>
 
+**Native [Python SDK]**\
+Similar to SQLAlchemy and Pydantic, Pixeltable's
+[class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
+[Queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) are constructed programmatically, similar
+to SQLAlchemy.
 
-- **Native TypeScript SDK (experimental)**
-  - Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
+**Native TypeScript SDK (experimental)**\
+Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
 ## Gen AI application examples
@@ -528,19 +507,22 @@ and query, and calls from TypeScript. For larger applications, browse
 
 ## Why use Pixeltable to build Gen AI application services
 
-- **A minimal stack to own**
-  - Just like Postgres hides the complexity of transactional index updates and a write-ahead log from its users,
-Pixeltable ties together all the data infrastructure needed to run application backends (and that you don't want to 
+**A minimal stack to own**
+
+Just like Postgres hides the complexity of transactional index updates and a write-ahead log from its users,
+Pixeltable ties together all the data infrastructure needed to run application backends (and that you don't want to
 deal with anyway): transactional
 storage, structured and unstructured data, auto-scaling services, an observability and monitoring layer.
 
-  - The alternative is to have your coding agent generate a large amount of glue code to connect a number of disparate
+The alternative is to have your coding agent generate a large amount of glue code to connect a number of disparate
 infrastructure pieces. Generating that code is easy, but making sure it actually works and maintaining it is not.
 
 
-- **Pixeltable gives you minimal request latency through optimal parallelism.**
-    - The Pixeltable runtime understands your request's computational graph and all its dependencies, and is able to
+**Pixeltable gives you minimal request latency through optimal parallelism.**
+
+The Pixeltable runtime understands your request's computational graph and all its dependencies, and is able to
 orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
+
 
 
 ## ML examples
@@ -681,53 +663,53 @@ Complete source files:
 
 ## Why use Pixeltable for ML
 
-- **Automatic data lineage and observability**
-  - Computed columns in Pixeltable record the recipe for how a piece of derived data (eg, the score of a model's output
+**Automatic data lineage and observability**
+
+Computed columns in Pixeltable record the recipe for how a piece of derived data (eg, the score of a model's output
 or a particular image transformation) is created, and also where it lives.
 
-  - The alternative, a bunch of scripts and pile of data files with suggestive names like 'experiment_17.json', quickly gets
+The alternative, a bunch of scripts and pile of data files with suggestive names like 'experiment_17.json', quickly gets
 out of hand.
 
 
-- **Easy data sharing within a team**
-  - A Pixeltable table comprises all structured/tabular data, all unstructured/media data, and, crucially, all of the
+**Easy data sharing within a team**
+
+A Pixeltable table comprises all structured/tabular data, all unstructured/media data, and, crucially, all of the
 metadata needed to make sense of a data set. It can be shared with anyone on your team by turning it into a hosted
 table in Pixeltable Cloud (available in the free tier; [sign up here](https://docs.pixeltable.com/cloud)).
 
-  - The alternative, a gzipped archive of a CSV plus a bunch of media/text files plus a script to reassemble everything
+The alternative, a gzipped archive of a CSV plus a bunch of media/text files plus a script to reassemble everything
 into a working system, is messy and error-prone.
 
 
-- **Automatic data and schema versioning**
-  - Pixeltable automatically keeps track of all data changes - adding more derived data and also adding more data samples -
+**Automatic data and schema versioning**
+
+Pixeltable automatically keeps track of all data changes - adding more derived data and also adding more data samples -
 and lets you inspect the version history and also revert your most recent changes.
 
 
 
 ## When not to use Pixeltable
 
-- **You need a drop-in replacement for Postgres.**
-  - If Postgres fits your data and your application doesn't compute much of it with models, stay with Postgres or a hosted
+**You need a drop-in replacement for Postgres.**\
+If Postgres fits your data and your application doesn't compute much of it with models, stay with Postgres or a hosted
 Postgres service.
 
-
-- **You need an analytical database.**
-  - Pixeltable runs models over large datasets, but TPC-DS-style queries that scan and aggregate billions of rows belong
+**You need an analytical database.**\
+Pixeltable runs models over large datasets, but TPC-DS-style queries that scan and aggregate billions of rows belong
 in a data warehouse.
 
-
-- **You need to control the exact path of every byte through your system**  
-  - Pixeltable gives you complete control over your application/domain logic, but comes with its own set of components for
+**You need to control the exact path of every byte through your system**\
+Pixeltable gives you complete control over your application/domain logic, but comes with its own set of components for
 storing and indexing table data and creating serving endpoints.
 
+**You need custom UDFs with exactly-once semantics**\
+An example would be a UDF that makes a deposit to a user's bank account. This is best handled by a workflow system
+such as Temporal.
 
-- **You need custom UDFs with exactly-once semantics**
-  - An example would be a UDF that makes a deposit to a user's bank account. This is best handled by a workflow system
-  such as Temporal.
-
-[Why Pixeltable](https://docs.pixeltable.com/overview/pixeltable) goes into the trade-offs. If you use Pinecone,
-Postgres, LangGraph or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
+If you use Pinecone, Postgres, LangGraph or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
 the same work looks in Pixeltable.
+
 
 ## FAQ
 
