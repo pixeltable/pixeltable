@@ -134,9 +134,12 @@ class RandomOpsConfig:
     random_array_freq: float = 0.1  # probability of including an array when inserting a row
     random_json_freq: float = 0.1  # probability of including a JSON object when inserting a row
     random_img_freq: float = 0.1  # probability of including an image when inserting a row
+    num_hot_keys: int = 5  # number of keys (0 ... n-1) that the hot-row ops read and write
 
     def validate(self) -> str | None:
         """Returns an error message if the configuration is invalid."""
+        if not 1 <= self.num_hot_keys <= len(INITIAL_ROWS):
+            return f'num_hot_keys must be between 1 and {len(INITIAL_ROWS)}'
         return None
 
 
@@ -146,16 +149,13 @@ class RandomTableOpsConfig(RandomOpsConfig):
     num_versioned_base_tables: int = 4
     num_operational_base_tables: int = 4
     num_view_names: int = 100  # number of possible view names (view_0 ... view_{n-1})
-    num_hot_rows: int = 5  # number of rows, by bc_int (0 ... n-1), updated by update_hot_row and reinsert_hot_row
 
     def validate(self) -> str | None:
         if self.num_versioned_base_tables < 0 or self.num_operational_base_tables < 0:
             return 'num_versioned_base_tables and num_operational_base_tables must be non-negative'
         if self.num_versioned_base_tables + self.num_operational_base_tables == 0:
             return 'at least one of num_versioned_base_tables and num_operational_base_tables must be positive'
-        if not 1 <= self.num_hot_rows <= len(INITIAL_ROWS):
-            return f'num_hot_rows must be between 1 and {len(INITIAL_ROWS)}'
-        return None
+        return super().validate()
 
 
 class RandomOps:
@@ -177,6 +177,8 @@ class RandomOps:
     """
 
     CONFIG_CLS: ClassVar[type[RandomOpsConfig]]
+    # the column that identifies a row in the hot-row ops; its value is the i passed to make_row()
+    KEY_COL: ClassVar[str] = 'bc_int'
 
     logger = logging.getLogger('pixeltable.random_ops')
 
@@ -364,6 +366,29 @@ class RandomOps:
         n_del = status.row_count_stats.deleted_rows
         tbl = self.tbl_descr(t)
         return success(f'Deleted {n_del} rows from {tbl} where bc_int % {p} == 0.')
+
+    def update_hot_row(self) -> OpResult:
+        t = self.get_random_base_tbl()
+        key = random.randrange(self.config.num_hot_keys)
+        status = t.where(t[self.KEY_COL] == key).update(self.update_params(t))
+        return success(
+            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where {self.KEY_COL} == {key}.'
+        )
+
+    def reinsert_hot_row(self) -> OpResult:
+        t = self.get_random_base_tbl()
+        key = random.randrange(self.config.num_hot_keys)
+        status = t.where(t[self.KEY_COL] == key).delete()
+        num_deleted = status.row_count_stats.deleted_rows
+        descr = f'{num_deleted} rows from {self.tbl_descr(t)} where {self.KEY_COL} == {key}'
+        try:
+            t.insert([self.make_row(key)])
+        except pxt.RequestError as e:
+            if e.error_code != pxt.ErrorCode.CONSTRAINT_VIOLATION:
+                raise
+            # the delete and the insert are separate operations, and another worker inserted the key in between
+            return success(f'Deleted {descr}; another worker re-inserted it first.')
+        return success(f'Deleted {descr}, and re-inserted it.')
 
     def add_data_column(self) -> OpResult:
         t = self.get_random_tbl()
@@ -567,22 +592,6 @@ class RandomTableOps(RandomOps):
             view = pxt.get_table(random.choice(view_names), if_not_exists='ignore')
             if view is not None:
                 return view
-
-    def update_hot_row(self) -> OpResult:
-        t = self.get_random_base_tbl()
-        key = random.randrange(self.config.num_hot_rows)
-        status = t.where(t.bc_int == key).update(self.update_params(t))
-        return success(
-            f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where bc_int == {key}.'
-        )
-
-    def reinsert_hot_row(self) -> OpResult:
-        t = self.get_random_base_tbl()
-        key = random.randrange(self.config.num_hot_rows)
-        status = t.where(t.bc_int == key).delete()
-        n_del = status.row_count_stats.deleted_rows
-        t.insert([make_basic_row(key)])
-        return success(f'Deleted {n_del} rows from {self.tbl_descr(t)} where bc_int == {key}, and re-inserted 1 row.')
 
     def create_view(self) -> OpResult:
         # TODO(PXT-1277): create views of operational tables once they are supported

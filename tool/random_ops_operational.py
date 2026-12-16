@@ -38,22 +38,17 @@ WRITE_OPS: TableOps = (
     ('drop_table', 0.005),
 )
 
-KEY_COL = 'id'
-
 
 @dataclasses.dataclass
 class OperationalTableOpsConfig(RandomOpsConfig):
     num_tables: int = 4  # number of tables to maintain (they will be occasionally dropped and recreated)
-    num_hot_keys: int = 5  # number of keys (0 ... n-1) that the hot-row ops read and write
     large_insert_freq: float = 0.02  # probability that insert_rows inserts large_insert_rows rows instead of 20 to 49
     large_insert_rows: int = 50_000
 
     def validate(self) -> str | None:
         if self.num_tables < 1:
             return 'num_tables must be positive'
-        if not 1 <= self.num_hot_keys <= len(INITIAL_ROWS):
-            return f'num_hot_keys must be between 1 and {len(INITIAL_ROWS)}'
-        return None
+        return super().validate()
 
 
 class OperationalTableOps(RandomOps):
@@ -73,6 +68,7 @@ class OperationalTableOps(RandomOps):
     """
 
     CONFIG_CLS = OperationalTableOpsConfig
+    KEY_COL = 'id'
 
     config: OperationalTableOpsConfig
 
@@ -82,20 +78,20 @@ class OperationalTableOps(RandomOps):
 
     def make_schema(self) -> dict[str, Any]:
         # a primary key column must be non-nullable
-        return {**super().make_schema(), KEY_COL: pxt.Int}
+        return {**super().make_schema(), self.KEY_COL: pxt.Int}
 
     def get_random_base_tbl(self) -> pxt.Table:
         name = f'op_tbl_{random.randrange(self.config.num_tables)}'
         t = pxt.get_table(name, if_not_exists='ignore')
         if t is None:
             t = pxt.create_table(
-                name, self.make_schema(), primary_key=KEY_COL, if_exists='ignore', _is_data_versioned=False
+                name, self.make_schema(), primary_key=self.KEY_COL, if_exists='ignore', _is_data_versioned=False
             )
-            t.insert([{**row, KEY_COL: row['bc_int']} for row in INITIAL_ROWS], if_exists='ignore')
+            t.insert([{**row, self.KEY_COL: row['bc_int']} for row in INITIAL_ROWS], if_exists='ignore')
         return t
 
     def make_row(self, i: int) -> dict[str, Any]:
-        return {**super().make_row(i), KEY_COL: i}
+        return {**super().make_row(i), self.KEY_COL: i}
 
     def random_hot_keys(self) -> list[int]:
         """Returns a random non-empty subset of the hot keys."""
@@ -106,29 +102,6 @@ class OperationalTableOps(RandomOps):
         key = random.randrange(self.config.num_hot_keys)
         rows = t.where(t.id == key).collect()
         return success(f'Collected {len(rows)} rows from {self.tbl_descr(t)} where id == {key}.')
-
-    def update_hot_row(self) -> OpResult:
-        t = self.get_random_base_tbl()
-        key = random.randrange(self.config.num_hot_keys)
-        status = t.where(t.id == key).update(self.update_params(t))
-        return success(f'Updated {status.row_count_stats.updated_rows} rows in {self.tbl_descr(t)} where id == {key}.')
-
-    def reinsert_hot_row(self) -> OpResult:
-        t = self.get_random_base_tbl()
-        key = random.randrange(self.config.num_hot_keys)
-        status = t.where(t.id == key).delete()
-        num_deleted = status.row_count_stats.deleted_rows
-        try:
-            t.insert([self.make_row(key)])
-        except pxt.RequestError as e:
-            if e.error_code != pxt.ErrorCode.CONSTRAINT_VIOLATION:
-                raise
-            # the delete and the insert are separate operations, and another worker inserted the key in between
-            return success(
-                f'Deleted {num_deleted} rows from {self.tbl_descr(t)} where id == {key}; '
-                'another worker re-inserted it first.'
-            )
-        return success(f'Deleted {num_deleted} rows from {self.tbl_descr(t)} where id == {key}, and re-inserted it.')
 
     def insert_hot_rows(self) -> OpResult:
         t = self.get_random_base_tbl()
