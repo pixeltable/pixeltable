@@ -151,6 +151,9 @@ class ViewPropagationInfo:
     # The creation time of the new versions of the table and its views
     timestamp: float
 
+    # True if the write may have inserted rows into the write target
+    has_inserts: bool = False
+
 
 class TableVersion:
     """
@@ -176,6 +179,9 @@ class TableVersion:
     Only TableVersion and Catalog interact directly with stored metadata. Everything else needs to go through these
     two classes.
     """
+
+    # number of rows per delete statement, when the rows to delete are identified in Python
+    _DELETE_BATCH_SIZE = 10_000
 
     key: TableVersionKey
 
@@ -1376,11 +1382,15 @@ class TableVersion:
                 return_rows=return_rows,
                 skip_existing_keys=skip_existing_keys,
             )
+            propagate = ViewPropagationInfo(
+                updated_cols=[],
+                recomputed_cols=[],
+                first_inserted_rowid=first_inserted_rowid,
+                timestamp=timestamp,
+                has_inserts=True,
+            )
+            result += self._propagate_to_views([self.version], propagate, print_stats=print_stats)
             if self.is_data_versioned:
-                propagate = ViewPropagationInfo(
-                    updated_cols=[], recomputed_cols=[], first_inserted_rowid=first_inserted_rowid, timestamp=timestamp
-                )
-                result += self._propagate_to_views([self.version], propagate, print_stats=print_stats)
                 self._record_version(result)
             if print_stats:
                 plan.ctx.profile.print(num_rows=result.num_rows)
@@ -1484,8 +1494,8 @@ class TableVersion:
         if self.is_data_versioned:
             self.bump_version(propagate.timestamp, bump_schema_version=False)
         result = self._update_rows(update_plan, return_rows=return_rows)
+        result += self._propagate_to_views([self.version], propagate)
         if self.is_data_versioned:
-            result += self._propagate_to_views([self.version], propagate)
             self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1552,14 +1562,15 @@ class TableVersion:
                 if self.is_data_versioned:
                     first_inserted_rowid, new_rowids = self._new_rowids()
                 result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
+            propagate = ViewPropagationInfo(
+                updated_cols=update_plan.updated_cols,
+                recomputed_cols=update_plan.recomputed_cols,
+                first_inserted_rowid=first_inserted_rowid,
+                timestamp=timestamp,
+                has_inserts=insert_plan is not None,
+            )
+            result += self._propagate_to_views([self.version], propagate)
             if self.is_data_versioned:
-                propagate = ViewPropagationInfo(
-                    updated_cols=update_plan.updated_cols,
-                    recomputed_cols=update_plan.recomputed_cols,
-                    first_inserted_rowid=first_inserted_rowid,
-                    timestamp=timestamp,
-                )
-                result += self._propagate_to_views([self.version], propagate)
                 self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1690,15 +1701,15 @@ class TableVersion:
             telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
         result = self._update_rows(update_plan, return_rows=False)
+        propagate = ViewPropagationInfo(
+            updated_cols=update_plan.updated_cols,
+            recomputed_cols=update_plan.recomputed_cols,
+            first_inserted_rowid=None,
+            # created_at: produced by the preceding bump_version() call
+            timestamp=self.created_at,
+        )
+        result += self._propagate_to_views([self.version], propagate)
         if self.is_data_versioned:
-            propagate = ViewPropagationInfo(
-                updated_cols=update_plan.updated_cols,
-                recomputed_cols=update_plan.recomputed_cols,
-                first_inserted_rowid=None,
-                # created_at: produced by the preceding bump_version() call
-                timestamp=self.created_at,
-            )
-            result += self._propagate_to_views([self.version], propagate)
             self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
@@ -1711,7 +1722,6 @@ class TableVersion:
         """
         if not self.is_data_versioned:
             # update rows in-place
-            assert len(self.mutable_views) == 0, 'TODO: implement view propagation for operational tables [PXT-1101]'
             get_runtime().catalog.mark_modified_tv(self.handle)
             update_plan.root.ctx.title = self.display_str()
             cols_with_excs, row_counts, rows = self.store_tbl.update_rows(
@@ -1804,14 +1814,23 @@ class TableVersion:
         """
         from pixeltable.plan import Planner
 
-        assert self.is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
         updated_qids = {c.qid for c in propagate.updated_cols}
-        membership_change = base_membership_change or (
-            # an update can move a row in or out of a filtered view, but only if it changed a column in the filter;
-            # a view without a predicate still gains its base's new rows
+        # an update can move a row in or out of a filtered view, but only if it changed a column in the filter
+        predicate_change = (
             self.predicate is not None
             and len(exprs.Expr.get_refd_column_ids(self.predicate.as_dict()) & updated_qids) > 0
         )
+        # a view without a predicate still gains its base's new rows
+        membership_change = base_membership_change or predicate_change
+        if not self.is_data_versioned:
+            return self._propagate_from_bases_op(
+                base_versions,
+                propagate,
+                predicate_change=predicate_change,
+                membership_change=membership_change,
+                print_stats=print_stats,
+            )
+
         replace_plans = self._create_replace_plans(base_versions, propagate, membership_change)
         insert_plans: list[exec.ExecNode] = []
         if propagate.first_inserted_rowid is not None:
@@ -1873,7 +1892,7 @@ class TableVersion:
                 # recomputed carry over from the row that was just soft-deleted
                 Planner.create_view_update_plan(
                     self.path, recomputed_cols=recomputed_cols, created_at_current_version=updated_bases
-                ),
+                )[0],
                 # rows that satisfy the predicate now and weren't in the view; nothing to carry over
                 Planner.create_view_load_plan(
                     self.path,
@@ -1886,9 +1905,145 @@ class TableVersion:
             return [
                 Planner.create_view_update_plan(
                     self.path, recomputed_cols=recomputed_cols, created_at_current_version=updated_bases
-                )
+                )[0]
             ]
         return []
+
+    def _propagate_from_bases_op(
+        self,
+        base_versions: list[int | None],
+        propagate: ViewPropagationInfo,
+        *,
+        predicate_change: bool,
+        membership_change: bool,
+        print_stats: bool,
+    ) -> UpdateStatus:
+        """Propagate the rows that the current transaction wrote to the write target to this operational view, and from
+        it to its views. See docs/design/view-propagation.md.
+
+        Unlike a data-versioned view, this view updates and deletes its rows in place, so it needs the changed base rows
+        only to find its own rows to change. Every change of a view row is caused by a change of a row of the write
+        target, so the plans select the rows derived from the rows of the write target whose xact_id is the current
+        transaction id.
+
+        Args:
+            base_versions: as in _propagate_from_bases(); only the entry of the write target is not None
+            predicate_change: True if the write changed a column that this view's predicate references
+            membership_change: True if predicate_change, or if the write may have added rows to this view's base
+        """
+        from pixeltable.plan import Planner
+
+        changed_bases = [b for b, v in zip(self.path.get_bases(), base_versions) if v is not None]
+        assert len(changed_bases) == 1, changed_bases
+        changed_rows_clause = changed_bases[0].get().store_tbl.current_xact_id_clause()
+        # the changed rows of the write target can include rows that existed before the write, and that this view
+        # already has rows for
+        has_updates = len(propagate.updated_cols) > 0
+        needs_iterator_reload = any(self.is_iterator_column(col) for col in propagate.updated_cols)
+        recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
+
+        result = UpdateStatus()
+        if needs_iterator_reload:
+            # the changed base rows can produce different components: delete their rows and reload them below
+            result += self._delete_rows_op(changed_rows_clause)
+        elif predicate_change:
+            result += self._delete_rows_leaving_view(changed_bases)
+
+        if has_updates and not needs_iterator_reload and len(recomputed_cols) > 0:
+            plan, set_cols = Planner.create_view_update_plan(
+                self.path, recomputed_cols=recomputed_cols, created_at_current_version=changed_bases
+            )
+            get_runtime().catalog.mark_modified_tv(self.handle)
+            plan.ctx.title = self.display_str()
+            cols_with_excs, row_counts, _ = self.store_tbl.update_rows(plan, set_cols)
+            result += UpdateStatus(
+                row_count_stats=row_counts, cols_with_excs=self._cols_with_excs_names(cols_with_excs)
+            )
+
+        insert_plan: exec.ExecNode | None = None
+        if propagate.has_inserts or membership_change or needs_iterator_reload:
+            insert_plan = Planner.create_view_load_plan(
+                self.path,
+                created_at_current_version=changed_bases,
+                # after an iterator reload, no changed base row has rows in this view
+                exclude_existing_rows=has_updates and not needs_iterator_reload,
+            )
+            result += self._insert_rows(insert_plan)
+
+        # A descendant can depend on changed base columns even when this view has no rows to change. Rows of this view
+        # that were reloaded or loaded are new to its views.
+        result += self._propagate_to_views(
+            [None, *base_versions],
+            propagate,
+            base_membership_change=membership_change or needs_iterator_reload,
+            print_stats=print_stats,
+        )
+        if print_stats and insert_plan is not None:
+            insert_plan.ctx.profile.print(num_rows=result.num_rows)
+        return result
+
+    def _delete_rows_leaving_view(self, changed_bases: list[TableVersionHandle]) -> UpdateStatus:
+        """Delete the rows of this operational view whose changed base rows no longer satisfy its predicate, along with
+        the rows derived from them in its views.
+        """
+        from pixeltable import exec
+        from pixeltable.plan import FromClause, Planner
+
+        assert self.predicate is not None
+        changed_rows_clause = changed_bases[0].get().store_tbl.current_xact_id_clause()
+        predicate_clause = self.predicate.sql_expr(exprs.SqlElementCache())
+        if predicate_clause is not None:
+            # a base row is in the view only if the predicate is true; null doesn't qualify
+            return self._delete_rows_op(sql.and_(changed_rows_clause, predicate_clause.is_not(True)))
+
+        # The predicate requires Python evaluation: evaluate it for this view's rows of the changed base rows, and
+        # delete the rows that fail it in batches. The query snapshot doesn't see these deletes.
+        select_list = [self.predicate.copy()]
+        plan = Planner.create_query_plan(
+            FromClause(tbls=[self.path]),
+            select_list=select_list,
+            ignore_errors=True,
+            created_at_current_version=changed_bases,
+        )
+        predicate_slot_idx = select_list[0].slot_idx
+        sql_node = plan.get_node(exec.SqlNode)
+        assert sql_node is not None
+        sql_node.set_stream_results(True)
+        rowid_cols = self.store_tbl.rowid_columns()
+        result = UpdateStatus()
+        pks: list[tuple] = []
+
+        def delete_pks() -> None:
+            nonlocal result
+            result += self._delete_rows_op(sql.tuple_(*rowid_cols).in_(pks))
+            pks.clear()
+
+        with plan:
+            for row_batch in plan:
+                for row in row_batch:
+                    # same as FilterNode: a predicate that fails to evaluate doesn't qualify
+                    if row.has_exc(predicate_slot_idx) or not row[predicate_slot_idx]:
+                        pks.append(row.pk)
+                if len(pks) >= self._DELETE_BATCH_SIZE:
+                    delete_pks()
+        if len(pks) > 0:
+            delete_pks()
+        return result
+
+    def _delete_rows_op(self, where_clause: sql.ColumnElement[bool] | None) -> UpdateStatus:
+        """Delete the rows that match where_clause from this operational table, and the rows derived from them from its
+        views.
+
+        where_clause can reference this table and its bases. The views delete their rows first: their delete statements
+        join this table to find the rows derived from the deleted rows.
+        """
+        assert not self.is_data_versioned
+        result = UpdateStatus()
+        for view in self.mutable_views:
+            result += view.get()._delete_rows_op(where_clause).to_cascade()
+        get_runtime().catalog.mark_modified_tv(self.handle)
+        deleted_rows = self.store_tbl.delete_rows(where_clause=where_clause)
+        return UpdateStatus(row_count_stats=RowCountStats(deleted_rows=deleted_rows)) + result
 
     def _record_version(self, status: UpdateStatus) -> None:
         """Record status as the update status of the current version, and write the metadata of the new version."""
@@ -1950,28 +2105,26 @@ class TableVersion:
         get_runtime().catalog.mark_modified_tv(self.handle)
 
         sql_where_clause = where.sql_expr(exprs.SqlElementCache()) if where is not None else None
-        if self.is_data_versioned:
-            deleted_rows = self.store_tbl.soft_delete_rows(
-                self.version + 1, base_versions=base_versions, match_on_vmin=False, where_clause=sql_where_clause
-            )
-        else:
-            deleted_rows = self.store_tbl.delete_rows(where_clause=sql_where_clause)
+        if not self.is_data_versioned:
+            return self._delete_rows_op(sql_where_clause)
+
+        deleted_rows = self.store_tbl.soft_delete_rows(
+            self.version + 1, base_versions=base_versions, match_on_vmin=False, where_clause=sql_where_clause
+        )
         row_counts = RowCountStats(deleted_rows=deleted_rows)  # delete
         result = UpdateStatus(row_count_stats=row_counts)
         if deleted_rows == 0:
             # self.version belongs to an earlier operation, and the views would match that operation's retired rows
             return result
 
-        if self.is_data_versioned:
-            # we're creating a new version
-            self.bump_version(timestamp, bump_schema_version=False)
+        # we're creating a new version
+        self.bump_version(timestamp, bump_schema_version=False)
         for view in self.mutable_views:
             status = view.get().propagate_delete(
                 where=None, base_versions=[self.version, *base_versions], timestamp=timestamp
             )
             result += status.to_cascade()
-        if self.is_data_versioned:
-            self._record_version(result)
+        self._record_version(result)
 
         return result
 
@@ -2156,6 +2309,15 @@ class TableVersion:
     @property
     def is_data_versioned(self) -> bool:
         return self._tbl_md.is_data_versioned
+
+    @property
+    def tracks_xact_ids(self) -> bool:
+        """True if the store table has an xact_id column: an operational table with mutable views.
+
+        Catalog adds the column when it creates the first mutable view and drops it with the last one, in the same
+        transactions that change the set of mutable views.
+        """
+        return not self.is_data_versioned and len(self.mutable_views) > 0
 
     @property
     def has_default_idxs(self) -> bool:

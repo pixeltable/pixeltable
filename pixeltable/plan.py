@@ -1048,20 +1048,23 @@ class Planner:
         view: catalog.TableVersionPath,
         recomputed_cols: list[catalog.Column],
         created_at_current_version: list[catalog.TableVersionHandle],
-    ) -> exec.ExecNode:
+    ) -> tuple[exec.ExecNode, list[catalog.Column]]:
         """Creates a plan to materialize updated rows for a view, given that the base table has been updated.
         The plan:
-        - retrieves the view rows that were deleted at its current version and satisfy the view predicate
-        - materializes all stored columns and recomputed_cols
+        - data-versioned view: retrieves the view rows that were deleted at its current version and satisfy the view
+          predicate, and materializes all stored columns and recomputed_cols
+        - operational view: retrieves the view rows, and materializes recomputed_cols; the caller has already deleted
+          the rows that no longer satisfy the view predicate
 
         TODO: unify with create_view_load_plan()
 
         Args:
-            created_at_current_version: bases restricted to the rows created at their current version; the plan
-                reads every other base at its visible rows
+            created_at_current_version: bases restricted to the rows created at their current version (on an
+                operational table: the rows written in the current transaction); the plan reads every other base at
+                its visible rows
 
         Returns:
-            root node of the plan
+            root node of the plan, and the columns it computes
         """
         assert isinstance(view, catalog.TableVersionPath)
         assert view.is_view
@@ -1069,15 +1072,15 @@ class Planner:
         eval_cols, select_list, identity_cols = cls._build_update_columns(
             target, set(), set(recomputed_cols), return_rows=False
         )
-        # Read the just-expired rows (v_max == current_version) to copy stored column values
+        # A data-versioned view reads the just-expired rows (v_max == current_version) to copy stored column values
         plan = cls.create_query_plan(
             FromClause(tbls=[view]),
             select_list,
             columns=identity_cols,
-            where_clause=target.predicate,
+            where_clause=target.predicate if target.is_data_versioned else None,
             ignore_errors=True,
             created_at_current_version=created_at_current_version,
-            deleted_at_current_version=[view.tbl_version],
+            deleted_at_current_version=[view.tbl_version] if target.is_data_versioned else None,
         )
         # Register output columns with the row builder
         plan.row_builder.set_table_output(
@@ -1088,7 +1091,7 @@ class Planner:
         plan = cls._add_cell_materialization_node(plan)
         plan = cls._add_save_node(plan)
 
-        return plan
+        return plan, eval_cols
 
     @classmethod
     def create_view_load_plan(

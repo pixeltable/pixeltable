@@ -42,6 +42,9 @@ class StoreBase:
       when v_min <= V < v_max.
     * col_0, ..., col_N: user columns, i.e. all stored catalog columns, including cellmd columns, index value and undo
       columns.
+    * xact_id (operational tables with mutable views only): the id of the transaction that last inserted or updated
+      the row. It is added when the first view is created and dropped with the last one, and comes after the columns
+      that existed at that point. See docs/design/view-propagation.md.
 
     The following column groups are recognized and exposed by this class:
 
@@ -65,6 +68,8 @@ class StoreBase:
     # v_min_col and v_max_col exist only on data-versioned tables
     v_min_col: sql.Column | None
     v_max_col: sql.Column | None
+    # exists only on operational tables with mutable views
+    xact_id_col: sql.Column | None
 
     # We need to declare a `base` variable here, even though it's only defined for instances of `StoreView`,
     # since it's referenced by various methods of `StoreBase`
@@ -75,11 +80,14 @@ class StoreBase:
     # TODO: Perform more rigorous experiments with different table structures and OS environments to refine this.
     __INSERT_BATCH_SIZE = 10_000
 
+    XACT_ID_COL_NAME = 'xact_id'
+
     def __init__(self, tbl_version: catalog.TableVersion):
         self.tbl_version = tbl_version.handle
         self.sa_md = sql.MetaData()
         self.sa_tbl = None
         self._pk_cols = []
+        self.xact_id_col = None
 
         # we initialize _base lazily, because the base may not exist anymore at this point
         # (but we might still need sa_table to access our store table); do this before create_sa_tbl()
@@ -135,14 +143,12 @@ class StoreBase:
                 )
                 # System columns on a data-versioned table: rowid, [pos_0, pos_1, ...], v_min, v_max
                 # System columns on an operational table: rowid, [pos_0, pos_1, ...]
-                # System columns are always followed by at least one user column
+                # An operational view without stored columns has no other columns
                 col_names = [row[0] for row in conn.execute(sql.text(q)).fetchall()]
                 if len(col_names) == 0:
                     # We can get here if another process dropped this table between the existence
                     # check above and the select from info schema.
                     raise excs.table_was_dropped(self.tbl_version.id)
-                assert len(col_names) > 1, col_names
-                assert not col_names[-1].startswith('pos_'), col_names
 
                 rowid_cols = []
                 for i, col_name in enumerate(col_names):
@@ -199,6 +205,13 @@ class StoreBase:
                 all_cols.append(sa_cellmd_col)
             if col_md.id in tbl_version.cols_by_id:
                 tbl_version.cols_by_id[col_md.id].set_sa_cols(sa_col, sa_cellmd_col)
+
+        self.xact_id_col = None
+        if tbl_version.tracks_xact_ids:
+            self.xact_id_col = sql.Column(
+                self.XACT_ID_COL_NAME, sql.BigInteger, nullable=True, server_default=self._current_xact_id_sql()
+            )
+            all_cols.append(self.xact_id_col)
 
         if self.sa_tbl is not None:
             # if we're called in response to a schema change, we need to remove the old table first
@@ -260,6 +273,56 @@ class StoreBase:
         assert conn is not None
         get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
         conn.execute(sql.text(f'DROP TABLE {cls.storage_name(tbl_id, is_view)}'))
+
+    @classmethod
+    def _current_xact_id_sql(cls) -> sql.TextClause:
+        # pg_current_xact_id() returns xid8, which has no BRIN operator class and no direct cast to bigint
+        return sql.text('(pg_current_xact_id()::text::bigint)')
+
+    def current_xact_id_clause(self) -> sql.ColumnElement[bool]:
+        """Return a predicate that matches the rows inserted or updated in the current transaction.
+
+        View propagation uses it to find the rows that the write wrote. It also matches rows that earlier statements
+        of the same transaction wrote, so an operation must not write and propagate the same table more than once in
+        a transaction.
+        """
+        assert self.xact_id_col is not None
+        return self.xact_id_col == self._current_xact_id_sql()
+
+    @classmethod
+    def add_xact_id_col(cls, tbl_id: UUID, is_view: bool) -> None:
+        """Add the xact_id column and its index to the store table of an operational table, if they don't exist.
+
+        Existing rows get NULL. Adding the column without a default and setting the default separately keeps both
+        statements catalog-only, without a table rewrite.
+        """
+        conn = get_runtime().conn
+        assert conn is not None
+        get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
+        store_name = cls.storage_name(tbl_id, is_view)
+        col_name = cls.XACT_ID_COL_NAME
+        conn.execute(sql.text(f'ALTER TABLE {store_name} ADD COLUMN IF NOT EXISTS {col_name} BIGINT NULL'))
+        conn.execute(
+            sql.text(f'ALTER TABLE {store_name} ALTER COLUMN {col_name} SET DEFAULT {cls._current_xact_id_sql().text}')
+        )
+        # BRIN rather than B-tree: setting xact_id on every update would otherwise rule out HOT updates, which would
+        # make every update write a new entry into every index of the table, including embedding indexes; Postgres 16
+        # allows HOT updates of columns that only have BRIN indexes. Transaction ids only grow, so the summary of a
+        # page range matches the current transaction only if the range has rows written by it, or is not summarized.
+        conn.execute(
+            sql.text(f'CREATE INDEX IF NOT EXISTS xact_id_idx_{tbl_id.hex} ON {store_name} USING brin ({col_name})')
+        )
+        _logger.info(f'Added {col_name} to storage table {store_name}')
+
+    @classmethod
+    def drop_xact_id_col(cls, tbl_id: UUID, is_view: bool) -> None:
+        """Drop the xact_id column (along with its index) from the store table of an operational table, if it exists."""
+        conn = get_runtime().conn
+        assert conn is not None
+        get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
+        store_name = cls.storage_name(tbl_id, is_view)
+        conn.execute(sql.text(f'ALTER TABLE {store_name} DROP COLUMN IF EXISTS {cls.XACT_ID_COL_NAME}'))
+        _logger.info(f'Dropped {cls.XACT_ID_COL_NAME} from storage table {store_name}')
 
     @abc.abstractmethod
     def _rowid_join_predicate(self) -> sql.ColumnElement[bool]:
@@ -569,6 +632,9 @@ class StoreBase:
                         if is_data_versioned:
                             rowid = (next(rowids),) if rowids is not None else row.pk[:-1]
                             pk = (*rowid, v_min)
+                        elif tbl_version.is_view:
+                            # a view row takes its rowid from its base row
+                            pk = row.pk
                         else:
                             pk = (uuid7(),)
                         assert len(pk) == len(self._pk_cols)
@@ -715,7 +781,9 @@ class StoreBase:
 
     def _create_update_stmt(self, set_col_names: list[str]) -> sql.Update:
         pk_clause = sql.and_(*[c == self._bind_param(c) for c in self._pk_cols])
-        set_clause = {name: self._bind_param(self.sa_tbl.c[name]) for name in set_col_names}
+        set_clause: dict[str, Any] = {name: self._bind_param(self.sa_tbl.c[name]) for name in set_col_names}
+        if self.xact_id_col is not None:
+            set_clause[self.xact_id_col.name] = self._current_xact_id_sql()
         return sql.update(self.sa_tbl).where(pk_clause).values(set_clause)
 
     def update_rows(
@@ -853,9 +921,8 @@ class StoreBase:
         assert conn is not None
         get_runtime().catalog.assert_rows_write_locked(self.tbl_version.get())
         where_clause = sql.true() if where_clause is None else where_clause
-        rowid_join_clause = self._rowid_join_predicate()
-        assert rowid_join_clause.compare(sql.true()), 'TODO: implement for operational tables [PXT-1101]'
-        stmt = sql.delete(self.sa_tbl).where(where_clause)
+        # where_clause can reference the bases of a view, which requires joining them
+        stmt = sql.delete(self.sa_tbl).where(self._rowid_join_predicate(), where_clause)
         log_explain(_logger, stmt, conn)
         return conn.execute(stmt).rowcount
 
