@@ -1799,11 +1799,6 @@ class Catalog(CatalogBase):
         # If a table id is passed in advance, we guarantee that the returned table will be created with that id.
         # Therefore IfExistsParam.IGNORE is incompatible with explicit_tbl_id.
         assert explicit_tbl_id is None or if_exists != IfExistsParam.IGNORE
-        if _frozen.get():
-            # refused even if the table exists (see freeze()); raised here because the if_exists='ignore' shortcut
-            # runs in a read-only transaction and can return early without raising it.
-            raise ProhibitedWriteError()
-
         if additional_idxs is None:
             additional_idxs = []
 
@@ -1911,11 +1906,6 @@ class Catalog(CatalogBase):
         explicit_tbl_id: UUID | None = None,
     ) -> tuple[LocalTable, bool]:
         assert explicit_tbl_id is None or if_exists == IfExistsParam.ERROR
-        if _frozen.get():
-            # refused even if the view exists (see freeze()); raised here because the if_exists='ignore' shortcut
-            # runs in a read-only transaction and can return early without raising it.
-            raise ProhibitedWriteError()
-
         if additional_idxs is None:
             additional_idxs = []
 
@@ -3369,10 +3359,17 @@ class Catalog(CatalogBase):
         expected_snapshot: bool,
         base: TableVersionPath | None = None,
     ) -> UUID | None:
-        """Returns the id of the object at path if it has the expected type and base, otherwise None.
+        """Shortcut for a create with if_exists='ignore': returns the id of the object at path if it has the expected
+        type and base, otherwise None.
 
-        Runs in a metadata read transaction, without the directory lock.
+        Runs in a metadata read transaction, without the directory lock. Like the create, it is refused in a frozen
+        catalog (see freeze()), even if the object exists.
+
+        Raises:
+            ProhibitedWriteError: the catalog is frozen in this thread.
         """
+        if _frozen.get():
+            raise ProhibitedWriteError()
 
         @retry_md_read_loop()
         def find_fn() -> UUID | None:
