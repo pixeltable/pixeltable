@@ -157,6 +157,22 @@ test("pxt runs from the environment, with its bin directory first on PATH, and i
   assert.equal(readFileSync(`${env}/seen`, 'utf8'), `${env}/bin\nschema\ncheck\napp file.tsx\n`);
 });
 
+test('Ctrl-C reaches pxt once, from the terminal, and npx pxt waits for it to finish', async () => {
+  if (windows) {
+    return;
+  }
+  const env = scratch();
+  mkdirSync(`${env}/bin`);
+  writeFileSync(`${env}/bin/pxt`, `#!/bin/sh\ntrap 'touch "${env}/interrupted"' INT\nsleep 1\nexit 5\n`);
+  chmodSync(`${env}/bin/pxt`, 0o755);
+  const running = runPxt(env, ['ls'], process.platform, { PATH: '/usr/bin:/bin' });
+  // the signal that this process gets from the terminal; the terminal would send pxt its own
+  await new Promise<void>((resolve) => setTimeout(resolve, 300));
+  process.kill(process.pid, 'SIGINT');
+  assert.deepEqual(await running, { code: 5, signal: null });
+  assert.equal(existsSync(`${env}/interrupted`), false);
+});
+
 test("the environment's ffmpeg is the one Pixeltable's CI tests with", () => {
   const workflow = readFileSync(new URL('../../../.github/workflows/pytest.yml', import.meta.url).pathname, 'utf8');
   assert.equal(`ffmpeg==${/'ffmpeg==([^']+)'/.exec(workflow)?.[1]}`, FFMPEG_SPEC);

@@ -234,6 +234,7 @@ you to run `npx pxt install` again.
 3. It installs the Pixeltable release of the SDK's own version, with the serve extra that `pxt localproxy` needs:
    npm's `pixeltable` 0.7.28 installs PyPI's `pixeltable[serve]==0.7.28`. The SDK and the CLI are released together,
    from the same tag.
+4. It loads Pixeltable once. macOS checks each new binary as it is first loaded, which takes about half a minute.
 
 `PXT_TS_PIN` replaces the Pixeltable it installs with any pip requirement, such as
 `pixeltable[serve] @ git+https://github.com/pixeltable/pixeltable@<commit>`, or with `-e <absolute path>[serve]` for a

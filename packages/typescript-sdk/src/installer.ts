@@ -120,7 +120,7 @@ export async function installCli(target: Target): Promise<void> {
   rmSync(cliDir, { recursive: true, force: true });
   mkdirSync(setupDir, { recursive: true });
   try {
-    log('Installing Python and ffmpeg (step 1 of 2)...');
+    log('Installing Python and ffmpeg (step 1 of 3)...');
     let micromamba = onPath('micromamba', platform, env);
     if (micromamba === undefined) {
       const asset = micromambaAsset(platform, arch);
@@ -131,12 +131,17 @@ export async function installCli(target: Target): Promise<void> {
     const mambaEnv = { ...env, MAMBA_ROOT_PREFIX: `${setupDir}/mamba` };
     run('micromamba create', micromamba, ['create', '--quiet', '--yes', '--prefix', envDir, ...conda], mambaEnv);
 
-    log('Installing Pixeltable (step 2 of 2)...');
+    log('Installing Pixeltable (step 2 of 3)...');
     const python = platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
     const editable = /^(-e|--editable)\s+(.+)$/.exec(pin);
     const requirement = editable === null ? [pin] : ['--editable', editable[2]!];
     const pip = ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input', ...requirement];
     run('pip install', python, pip, env);
+
+    // macOS checks each new binary as it is first loaded, about half a minute for all of Pixeltable's, which the first
+    // command would otherwise spend waiting for its daemon
+    log('Loading Pixeltable for the first time (step 3 of 3)...');
+    run('loading Pixeltable', python, ['-c', 'import pixeltable, pixeltable_cli.server.daemon'], env);
   } finally {
     rmSync(setupDir, { recursive: true, force: true });
   }
@@ -198,9 +203,9 @@ export function runPxt(
 ): Promise<{ code: number | null; signal: string | null }> {
   const { command, env: childEnv } = pxtCommand(envDir, platform, env);
   const child = spawn(command, args, { stdio: 'inherit', env: childEnv });
-  // the child gets the terminal's signals too; this process outlives it to report its exit
-  const forward = (signal: string) => () => child.kill(signal);
-  const handlers = { SIGINT: forward('SIGINT'), SIGTERM: forward('SIGTERM') };
+  // this process outlives the child, to report its exit. On Ctrl-C, the terminal sends SIGINT to the child as well, and a
+  // second one would interrupt the child's own handling of the first.
+  const handlers = { SIGINT: () => undefined, SIGTERM: () => child.kill('SIGTERM') };
   for (const [signal, handler] of Object.entries(handlers)) {
     process.on(signal, handler);
   }
