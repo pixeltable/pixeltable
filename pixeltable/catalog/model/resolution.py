@@ -35,7 +35,6 @@ def prepare_model(
 
     Returns: a tuple of (rebound iterator, additional columns, additional idxs).
     """
-    # model validation guarantees that a view model's versioning matches its base table's
     assert base is None or is_data_versioned == base._from_clause._first_tbl.is_data_versioned()
     # This is where a model's definitions cross from the Python domain into the catalog's, and column names are folded.
     columns = fold_mapping_keys(columns)
