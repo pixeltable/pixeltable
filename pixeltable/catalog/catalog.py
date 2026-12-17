@@ -2038,7 +2038,6 @@ class Catalog(CatalogBase):
             )
 
         else:
-            assert is_data_versioned == base._first_tbl.is_data_versioned()
             return self._create_view(
                 path=path,
                 base=base._first_tbl,
