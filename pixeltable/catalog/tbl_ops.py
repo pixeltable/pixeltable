@@ -151,7 +151,7 @@ class CreateTableMdOp(TableOp):
 
     def undo(self, tv: TableVersion | None) -> None:
         assert get_runtime().in_xact
-        _delete_tbl_md_and_store(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_table(uuid.UUID(self.tbl_id), self.is_view)
 
 
 @dataclasses.dataclass
@@ -165,13 +165,13 @@ class DeleteTableMdOp(TableOp):
 
     def exec(self, tv: TableVersion | None) -> None:
         assert get_runtime().in_xact
-        _delete_tbl_md_and_store(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_table(uuid.UUID(self.tbl_id), self.is_view)
 
     def undo(self, tv: TableVersion | None) -> None:
         raise AssertionError()
 
 
-def _delete_tbl_md_and_store(tbl_id: uuid.UUID, is_view: bool) -> None:
+def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
     """Delete the table's metadata and store table.
 
     If the table was the last mutable view of an operational base, also drop the base's xact_id column.
