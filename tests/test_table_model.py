@@ -680,8 +680,9 @@ class TestTableModel:
 
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=rf'a view has the same `_is_data_versioned` value as its base table \(`{is_data_versioned}`\)\. '
-            r'Remove the `_is_data_versioned` argument\.',
+            match=rf'`_is_data_versioned={not is_data_versioned}` does not match the base table '
+            rf'\(`_is_data_versioned={is_data_versioned}`\)\. A view inherits the versioning of its base; '
+            r'remove the `_is_data_versioned` argument\.',
         ):
 
             class Mismatched(TableModel, name='mismatched', base=Base, _is_data_versioned=not is_data_versioned):
