@@ -181,17 +181,18 @@ def _delete_tbl_md_and_store(tbl_id: uuid.UUID, is_view: bool) -> None:
     cat = get_runtime().catalog
     tbl_md = cat.delete_tbl_md(tbl_id)
     StoreBase.drop(tbl_id, is_view)
-    if tbl_md.view_md is None or not tbl_md.is_mutable or tbl_md.is_data_versioned:
-        return
-    base_versions = tbl_md.view_md.base_versions
-    base_id = uuid.UUID(base_versions[0][0])
-    try:
-        other_views_remain = len(cat.get_view_ids(base_id)) > 0
-    except excs.NotFoundError:
-        # the base is being dropped together with its views, there's no point in dropping xact_id column
-        return
-    if not other_views_remain:
-        StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
+
+    if tbl_md.view_md is not None and not tbl_md.is_data_versioned:
+        base_versions = tbl_md.view_md.base_versions
+        base_id = uuid.UUID(base_versions[0][0])
+        # Determine if the base has other views that are not being dropped
+        try:
+            other_views_remain = len(cat.get_view_ids(base_id)) > 0
+        except excs.NotFoundError:
+            # the base table itself is being dropped, too, there's no point in dropping its xact_id column separately
+            return
+        if not other_views_remain:
+            StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
 
 
 @dataclasses.dataclass
