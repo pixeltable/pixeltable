@@ -662,6 +662,43 @@ class TestTableModel:
         ):
             TableModelV2.diff_all(root)
 
+    def test_view_model_versioning(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """A view model inherits its base's versioning."""
+        p = db_root.make_catalog_path
+        TableModel = pxt.model_base()
+
+        class Base(TableModel, name='base', _is_data_versioned=is_data_versioned):
+            val: pxt.Int
+
+        class Plain(TableModel, name='plain', base=Base):
+            doubled = Base.val * 2
+
+        class Explicit(
+            TableModel, name='explicit', base=Base.where(Base.val > 1), _is_data_versioned=is_data_versioned
+        ):
+            tripled = Base.val * 3
+
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf'a view has the same `_is_data_versioned` value as its base table \(`{is_data_versioned}`\)\. '
+            r'Remove the `_is_data_versioned` argument\.',
+        ):
+
+            class Mismatched(TableModel, name='mismatched', base=Base, _is_data_versioned=not is_data_versioned):
+                pass
+
+        TableModel.create_all(p(''))
+        for m in (Base, Plain, Explicit):
+            assert m.table.get_metadata()['is_data_versioned'] is is_data_versioned, m.__name__
+
+        Base.table.insert([{'val': 1}, {'val': 2}])
+        Base.table.update({'val': Base.table.val + 10}, where=Base.table.val == 1)
+        assert Plain.table.select(Plain.table.doubled).order_by(Plain.table.doubled).collect()['doubled'] == [4, 22]
+        assert Explicit.table.select(Explicit.table.tripled).order_by(Explicit.table.tripled).collect()['tripled'] == [
+            6,
+            33,
+        ]
+
     def test_primary_key_model(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """A model-declared primary key is enforced, and survives the schema change that `update_all()` applies."""
         p = db_root.make_catalog_path

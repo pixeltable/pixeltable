@@ -512,7 +512,7 @@ class TableModelMeta(type):
         media_validation: Literal['on_read', 'on_write'] = 'on_write',
         comment: str | None = None,
         custom_metadata: Any = None,
-        _is_data_versioned: bool = True,
+        _is_data_versioned: bool | None = None,
     ) -> MutableMapping[str, object]:
         if len(bases) == 0:
             # This is a model_base() class. No special processing.
@@ -571,11 +571,17 @@ class TableModelMeta(type):
                     )
 
             # A view always has the same versioning as its base
-            if base is not None and _is_data_versioned != base.model_cls.__table_spec__['is_data_versioned']:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{display_name}: the view and its base table must have the same `_is_data_versioned` value',
-                )
+            if base is not None:
+                base_is_data_versioned = base.model_cls.__table_spec__['is_data_versioned']
+                if _is_data_versioned is not None and _is_data_versioned != base_is_data_versioned:
+                    raise excs.RequestError(
+                        excs.ErrorCode.UNSUPPORTED_OPERATION,
+                        f'{display_name}: a view has the same `_is_data_versioned` value as its base table '
+                        f'(`{base_is_data_versioned}`). Remove the `_is_data_versioned` argument.',
+                    )
+                _is_data_versioned = base_is_data_versioned
+            elif _is_data_versioned is None:
+                _is_data_versioned = True
 
             # Validate iterator
             if iterator is not None:
