@@ -1109,7 +1109,7 @@ class Planner:
             created_at_current_version: bases restricted to the rows created at their current version; the plan
                 reads every other base at its visible rows
             exclude_existing_rows: if True, skip base rows for which the view already has a row that was deleted at
-                the view's current version
+                the view's current version; for an operational view, any row
             min_rowid: if not None, read only rows whose base table rowid is at least min_rowid
             max_rowid: if not None, read only rows whose base table rowid is less than max_rowid
 
