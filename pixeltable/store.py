@@ -817,12 +817,18 @@ class StoreBase:
         param_idxs = [*range(num_pk_cols), *set_col_idxs]
         bind_param_names = [self._update_bind_name(store_col_names[i]) for i in param_idxs]
         # stmt can be None if the plan does not actually update anything in the store.
-        # But we still want to execute it:
+        # But we still want to execute the plan:
         # - exec_plan records which rows matched for `if_not_exists`
         # - for row counts
         # - for returned rows
         # This is a legitimate use case that is supported by data-versioned tables.
-        stmt = self._create_update_stmt([store_col_names[i] for i in set_col_idxs]) if len(set_col_idxs) > 0 else None
+        # With an xact_id column, stmt always runs: view propagation finds the updated rows by their xact_id, even if
+        # no store column of this table changes (e.g. when recomputing an unstored column with stored view dependents)
+        stmt = (
+            self._create_update_stmt([store_col_names[i] for i in set_col_idxs])
+            if len(set_col_idxs) > 0 or self.xact_id_col is not None
+            else None
+        )
 
         table_rows: list[list[Any]] = []
         bind_params: list[dict[str, Any]] = []
