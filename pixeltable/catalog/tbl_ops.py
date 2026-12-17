@@ -149,11 +149,8 @@ class CreateTableMdOp(TableOp):
         pass
 
     def undo(self, tv: TableVersion | None) -> None:
-        from pixeltable.store import StoreBase
-
         assert get_runtime().in_xact
-        get_runtime().catalog.delete_tbl_md(uuid.UUID(self.tbl_id))
-        StoreBase.drop(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_tbl_md_and_store(uuid.UUID(self.tbl_id), self.is_view)
 
 
 @dataclasses.dataclass
@@ -166,15 +163,55 @@ class DeleteTableMdOp(TableOp):
     is_view: bool
 
     def exec(self, tv: TableVersion | None) -> None:
-        from pixeltable.store import StoreBase
-
         assert get_runtime().in_xact
-        cat = get_runtime().catalog
-        cat.delete_tbl_md(uuid.UUID(self.tbl_id))
-        StoreBase.drop(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_tbl_md_and_store(uuid.UUID(self.tbl_id), self.is_view)
 
     def undo(self, tv: TableVersion | None) -> None:
         raise AssertionError()
+
+
+def _delete_tbl_md_and_store(tbl_id: uuid.UUID, is_view: bool) -> None:
+    """Delete the table's metadata and store table.
+
+    If the table was the last mutable view of an operational base, also drop the base's xact_id column.
+    """
+    from pixeltable.store import StoreBase
+
+    cat = get_runtime().catalog
+    tbl_md = cat.delete_tbl_md(tbl_id)
+    StoreBase.drop(tbl_id, is_view)
+    if tbl_md.view_md is None or not tbl_md.is_mutable or tbl_md.is_data_versioned:
+        return
+    base_versions = tbl_md.view_md.base_versions
+    base_id = uuid.UUID(base_versions[0][0])
+    # the base can be gone if it was dropped together with its views
+    if cat.get_mutable_view_ids(base_id) == []:
+        StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
+
+
+@dataclasses.dataclass
+class AddBaseXactIdColOp(TableOp):
+    """Add the xact_id column to the store table of a mutable view's operational base, if it doesn't exist.
+
+    Runs in its own transaction, which locks the base. The view's base can't be written until the view's pending ops
+    are finalized, so no write is missed before the column exists. _delete_tbl_md_and_store() drops the column.
+    """
+
+    needs_tv: ClassVar[bool] = True
+    needs_xact: ClassVar[bool] = False
+
+    def exec(self, tv: TableVersion | None) -> None:
+        from pixeltable.store import StoreBase
+
+        assert not get_runtime().in_xact
+        base_versions = tv.view_md.base_versions
+        base_id = uuid.UUID(base_versions[0][0])
+        with get_runtime().catalog.begin_finalize_xact(base_id):
+            StoreBase.add_xact_id_col(base_id, is_view=len(base_versions) > 1)
+
+    def undo(self, tv: TableVersion | None) -> None:
+        # CreateTableMdOp.undo() drops the column if the base has no other mutable views
+        pass
 
 
 @dataclasses.dataclass
