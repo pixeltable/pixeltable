@@ -1823,7 +1823,7 @@ class TableVersion:
         # a view without a predicate still gains its base's new rows
         membership_change = base_membership_change or predicate_change
         if not self.is_data_versioned:
-            return self._propagate_from_bases_op(
+            return self._propagate_from_bases_in_place(
                 base_versions,
                 propagate,
                 predicate_change=predicate_change,
@@ -1909,7 +1909,7 @@ class TableVersion:
             ]
         return []
 
-    def _propagate_from_bases_op(
+    def _propagate_from_bases_in_place(
         self,
         base_versions: list[int | None],
         propagate: ViewPropagationInfo,
@@ -1945,7 +1945,7 @@ class TableVersion:
         result = UpdateStatus()
         if needs_iterator_reload:
             # the changed base rows can produce different components: delete their rows and reload them below
-            result += self._delete_rows_op(changed_rows_clause)
+            result += self._delete_rows_in_place(changed_rows_clause)
         elif predicate_change:
             result += self._delete_rows_leaving_view(changed_bases)
 
@@ -1994,7 +1994,7 @@ class TableVersion:
         predicate_clause = self.predicate.sql_expr(exprs.SqlElementCache())
         if predicate_clause is not None:
             # a base row is in the view only if the predicate is true; null doesn't qualify
-            return self._delete_rows_op(sql.and_(changed_rows_clause, predicate_clause.is_not(True)))
+            return self._delete_rows_in_place(sql.and_(changed_rows_clause, predicate_clause.is_not(True)))
 
         # The predicate requires Python evaluation: evaluate it for this view's rows of the changed base rows, and
         # delete the rows that fail it in batches. The query snapshot doesn't see these deletes.
@@ -2015,7 +2015,7 @@ class TableVersion:
 
         def delete_pks() -> None:
             nonlocal result
-            result += self._delete_rows_op(sql.tuple_(*rowid_cols).in_(pks))
+            result += self._delete_rows_in_place(sql.tuple_(*rowid_cols).in_(pks))
             pks.clear()
 
         with plan:
@@ -2030,7 +2030,7 @@ class TableVersion:
             delete_pks()
         return result
 
-    def _delete_rows_op(self, where_clause: sql.ColumnElement[bool] | None) -> UpdateStatus:
+    def _delete_rows_in_place(self, where_clause: sql.ColumnElement[bool] | None) -> UpdateStatus:
         """Delete the rows that match where_clause from this operational table, and the rows derived from them from its
         views.
 
@@ -2040,7 +2040,7 @@ class TableVersion:
         assert not self.is_data_versioned
         result = UpdateStatus()
         for view in self.mutable_views:
-            result += view.get()._delete_rows_op(where_clause).to_cascade()
+            result += view.get()._delete_rows_in_place(where_clause).to_cascade()
         get_runtime().catalog.mark_modified_tv(self.handle)
         deleted_rows = self.store_tbl.delete_rows(where_clause=where_clause)
         return UpdateStatus(row_count_stats=RowCountStats(deleted_rows=deleted_rows)) + result
@@ -2106,7 +2106,7 @@ class TableVersion:
 
         sql_where_clause = where.sql_expr(exprs.SqlElementCache()) if where is not None else None
         if not self.is_data_versioned:
-            return self._delete_rows_op(sql_where_clause)
+            return self._delete_rows_in_place(sql_where_clause)
 
         deleted_rows = self.store_tbl.soft_delete_rows(
             self.version + 1, base_versions=base_versions, match_on_vmin=False, where_clause=sql_where_clause
