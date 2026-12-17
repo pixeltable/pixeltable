@@ -576,8 +576,9 @@ class TableModelMeta(type):
                 if _is_data_versioned is not None and _is_data_versioned != base_is_data_versioned:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f'{display_name}: a view has the same `_is_data_versioned` value as its base table '
-                        f'(`{base_is_data_versioned}`). Remove the `_is_data_versioned` argument.',
+                        f'{display_name}: `_is_data_versioned={_is_data_versioned}` does not match the base table '
+                        f'(`_is_data_versioned={base_is_data_versioned}`). A view inherits the versioning of its base; '
+                        f'remove the `_is_data_versioned` argument.',
                     )
                 _is_data_versioned = base_is_data_versioned
             elif _is_data_versioned is None:
