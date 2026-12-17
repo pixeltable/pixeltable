@@ -182,6 +182,7 @@ def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
     tbl_md = cat.delete_tbl_md(tbl_id)
     StoreBase.drop(tbl_id, is_view)
 
+    # If it was an operational view, consider if its base's xact_id column can be dropped
     if tbl_md.view_md is not None and not tbl_md.is_data_versioned:
         base_versions = tbl_md.view_md.base_versions
         base_id = uuid.UUID(base_versions[0][0])
@@ -189,7 +190,7 @@ def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
         try:
             other_views_remain = len(cat.get_view_ids(base_id)) > 0
         except excs.NotFoundError:
-            # the base table itself is being dropped, too, there's no point in dropping its xact_id column separately
+            # The base table itself is being dropped, too, there's no point in dropping its xact_id column separately
             return
         if not other_views_remain:
             StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
@@ -212,7 +213,7 @@ class AddBaseXactIdColOp(TableOp):
             StoreBase.add_xact_id_col(base_id, is_view=len(base_versions) > 1)
 
     def undo(self, tv: TableVersion | None) -> None:
-        # CreateTableMdOp.undo() drops the column when possible
+        # CreateTableMdOp.undo() drops xact_id column when possible
         pass
 
 
