@@ -150,7 +150,7 @@ of each table it changes. See `docs/design/view-propagation.md`.
 
 - **Why:** derived data that silently misses a change returns wrong data with no error, and the wrong values persist;
   a stale index makes queries return wrong rows or miss rows.
-- **Breaks when:** a change to a table doesn't reach its views or reaches them twice, so view rows are missing,
+- **Breaks when:** a change to a table doesn't reach its views or reaches them more than once, so view rows are missing,
   stale or duplicated; rows deleted from a table stay in its views; view membership is recomputed incorrectly; an
   update re-inserts a row before soft-deleting the old one (this breaks primary-key uniqueness).
 - **Enforced in:** the insert, update, recompute and delete paths and their propagation to views in
