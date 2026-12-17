@@ -1752,6 +1752,24 @@ class TestView:
         v = pxt.create_view(p('test_view'), t, additional_columns={'v1': t.c2 + 1})
         validate_update_status(v.recompute_columns(v.v1, where=v.c2 < 10), expected_rows=10)
 
+    def test_recompute_unstored_column_propagates_to_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t.add_computed_column(u=add_unstored_base_val(t.n), stored=False)
+        v = pxt.create_view(p('view'), t, additional_columns={'w': t.u + 1})
+        if p('').startswith('pxt:'):
+            pytest.skip('the UDF reads in-process state, which TableProxy does not share')
+        global test_unstored_base_val  # noqa: PLW0603
+        try:
+            test_unstored_base_val = 0
+            t.insert([{'n': 1}, {'n': 2}])
+            assert v.select(v.w).order_by(v.n).collect()['w'] == [2, 3]
+            test_unstored_base_val = 100
+            t.recompute_columns(t.u)
+            assert v.select(v.w).order_by(v.n).collect()['w'] == [102, 103]
+        finally:
+            test_unstored_base_val = 0
+
     def test_circular_view_def(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         # tests for a specific scenario in which:
         # - A view `my_view` is created
