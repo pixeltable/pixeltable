@@ -12,6 +12,7 @@ import uuid
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import pixeltable.exceptions as excs
 import pixeltable.metadata.schema as schema
 from pixeltable.runtime import get_runtime
 from pixeltable.utils import fault_injection
@@ -184,8 +185,12 @@ def _delete_tbl_md_and_store(tbl_id: uuid.UUID, is_view: bool) -> None:
         return
     base_versions = tbl_md.view_md.base_versions
     base_id = uuid.UUID(base_versions[0][0])
-    # the base can be gone if it was dropped together with its views
-    if cat.get_mutable_view_ids(base_id) == []:
+    try:
+        other_views_remain = len(cat.get_view_ids(base_id)) > 0
+    except excs.NotFoundError:
+        # the base is being dropped together with its views, there's no point in dropping xact_id column
+        return
+    if not other_views_remain:
         StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
 
 

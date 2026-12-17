@@ -2462,7 +2462,10 @@ class Catalog(CatalogBase):
 
     @telemetry.spanned('pixeltable.catalog.get_view_ids', level=telemetry.DEBUG)
     def get_view_ids(self, tbl_id: UUID) -> list[UUID]:
-        """Return the ids of views that directly reference the given table"""
+        """Return the ids of views that directly reference the given table, excluding views that are being dropped.
+
+        Raises NotFoundError (TABLE_NOT_FOUND) if the table doesn't exist or is being dropped.
+        """
         telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.CatalogAttrs(table_id=str(tbl_id)))
         conn = get_runtime().conn
         # check whether this table still exists
@@ -3171,24 +3174,6 @@ class Catalog(CatalogBase):
                 self._incr_view_sn(UUID(base_id))
         return tbl_md
 
-    def get_mutable_view_ids(self, tbl_id: UUID) -> list[UUID] | None:
-        """Return the ids of the table's mutable views, including views that are being created or dropped.
-
-        Returns None if the table doesn't exist.
-        """
-        conn = get_runtime().conn
-        if conn.execute(sql.select(schema.Table.id).where(schema.Table.id == tbl_id)).one_or_none() is None:
-            return None
-        return [r[0] for r in conn.execute(self._mutable_view_ids_query(tbl_id)).all()]
-
-    @classmethod
-    def _mutable_view_ids_query(cls, tbl_id: UUID) -> sql.Select:
-        return (
-            sql.select(schema.Table.id)
-            .where(schema.Table.md['view_md']['base_versions'][0][0].astext == tbl_id.hex)
-            .where(schema.Table.md['view_md']['base_versions'][0][1].astext == None)
-        )
-
     def read_md_for_export(self, tbl: LocalTable) -> list[TableVersionMd]:
         """
         Load metadata for the given table along with all its ancestors. The values of TableMd.current_version and
@@ -3257,7 +3242,12 @@ class Catalog(CatalogBase):
         # load mutable view ids for mutable TableVersions
         mutable_view_ids: list[UUID] = []
         if key.effective_version is None:
-            mutable_view_ids = [r[0] for r in conn.execute(self._mutable_view_ids_query(key.tbl_id)).all()]
+            q = (
+                sql.select(schema.Table.id)
+                .where(schema.Table.md['view_md']['base_versions'][0][0].astext == key.tbl_id.hex)
+                .where(schema.Table.md['view_md']['base_versions'][0][1].astext == None)
+            )
+            mutable_view_ids = [r[0] for r in conn.execute(q).all()]
 
         mutable_views = [TableVersionHandle(TableVersionKey(id, None)) for id in mutable_view_ids]
 
