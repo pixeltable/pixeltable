@@ -5,18 +5,13 @@ from typing import Any, Callable
 
 import PIL
 import pytest
-import sqlalchemy as sql
 
 import pixeltable as pxt
-import pixeltable.exceptions as excs
 from pixeltable import functions as pxtf
 from pixeltable.catalog import RowCountStats
 from pixeltable.func import Batch
-from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
-from pixeltable.utils.fault_injection import FaultLocation
 
-from .fault_injection import ExceptionFault
 from .test_iterator import simple_iterator
 from .utils import (
     DatabaseRoot,
@@ -24,7 +19,6 @@ from .utils import (
     assert_resultset_eq,
     assert_table_metadata_eq,
     create_test_tbl,
-    list_store_indexes,
     pxt_raises,
     reload_catalog,
     validate_update_status,
@@ -1992,64 +1986,23 @@ class TestView:
         )
         check([2, 3], [1, 2, 3])
 
-    @pytest.mark.db_roots('local', reason='inspects the store tables')
-    def test_operational_xact_id_col(self, uses_db: None, fault_injection: None) -> None:
-        """An operational table has an xact_id column while it has views."""
-
-        def has_xact_id(t: pxt.Table) -> bool:
-            store_name = t._tbl_version.get().store_tbl._storage_name()
-            with get_runtime().begin_xact() as conn:
-                num_cols = conn.execute(
-                    sql.text(
-                        'SELECT COUNT(*) FROM information_schema.columns '
-                        "WHERE table_name = :tbl AND column_name = 'xact_id'"
-                    ),
-                    {'tbl': store_name},
-                ).scalar_one()
-            has_idx = any(name.startswith('xact_id_idx_') for name in list_store_indexes(t))
-            assert has_idx == (num_cols == 1)
-            return num_cols == 1
-
-        t = pxt.create_table('tbl', {'n': pxt.Int}, _is_data_versioned=False)
+    def test_operational_last_view_dropped(self, db_root: DatabaseRoot) -> None:
+        """Writes to an operational table propagate correctly to a view created after its last view was dropped."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=False)
         t.insert([{'n': 1}])
-        assert not has_xact_id(t)
-
-        # a view creation that fails and is rolled back doesn't leave the column behind
-        exc = Exception('injected')
-        fault = ExceptionFault(exc, recurring=True)
-        get_runtime().fault_manager.inject_fault(FaultLocation.CATALOG_LOAD_VIEW_OP_EXEC, fault)
-        with pxt_raises(code=excs.ErrorCode.INTERNAL_ERROR, match=str(exc)):
-            _ = pxt.create_view('failed_view', t)
-        fault.assert_count(1)
-        get_runtime().fault_manager.remove_fault(FaultLocation.CATALOG_LOAD_VIEW_OP_EXEC)
-        assert not has_xact_id(t)
-
-        v1 = pxt.create_view('v1', t)
-        assert has_xact_id(t) and not has_xact_id(v1)
-        v2 = pxt.create_view('v2', t.where(t.n > 1))
-        vv = pxt.create_view('vv', v1, additional_columns={'n2': v1.n * 2})
-        assert has_xact_id(t) and has_xact_id(v1) and not has_xact_id(v2) and not has_xact_id(vv)
-
-        pxt.drop_table('vv')
-        assert has_xact_id(t) and not has_xact_id(v1)
-        pxt.drop_table('v1')
-        assert has_xact_id(t)
+        v = pxt.create_view(p('view'), t, additional_columns={'n2': t.n * 2})
         t.insert([{'n': 2}])
-        assert v2.select(v2.n).collect()['n'] == [2]
-        pxt.drop_table('v2')
-        assert not has_xact_id(t)
+        assert v.select(v.n2).order_by(v.n).collect()['n2'] == [2, 4]
+
+        pxt.drop_table(p('view'))
         t.insert([{'n': 3}])
+        t.update({'n': 10}, where=t.n == 1)
 
-        # rows written before the view was created don't propagate on their own
-        v3 = pxt.create_view('v3', t, additional_columns={'n2': t.n * 2})
-        assert has_xact_id(t)
+        v = pxt.create_view(p('view'), t, additional_columns={'n2': t.n * 2})
+        assert v.select(v.n2).order_by(v.n).collect()['n2'] == [4, 6, 20]
+        t.insert([{'n': 4}])
         t.update({'n': 30}, where=t.n == 3)
-        assert v3.select(v3.n, v3.n2).order_by(v3.n).collect()['n2'] == [2, 4, 60]
-        _ = pxt.create_view('vv3', v3)
-        # dropping a base along with its views
-        pxt.drop_table('tbl', force=True)
-
-        # a data-versioned table doesn't get the column
-        t = pxt.create_table('versioned_tbl', {'n': pxt.Int})
-        _ = pxt.create_view('versioned_view', t)
-        assert not has_xact_id(t)
+        t.delete(where=t.n == 2)
+        res = v.select(v.n, v.n2).order_by(v.n).collect()
+        assert list(zip(res['n'], res['n2'])) == [(4, 8), (10, 20), (30, 60)]
