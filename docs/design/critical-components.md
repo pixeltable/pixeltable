@@ -155,8 +155,8 @@ of each table it changes. See `docs/design/view-propagation.md`.
   `pixeltable/catalog/table_version.py`; the view load and update plans in `pixeltable/plan.py`; soft deletion in
   `pixeltable/store.py`, which also moves index values to their undo columns so the store index sees only live rows;
   for operational tables, the `xact_id` column in `pixeltable/store.py`, which the pending table ops in
-  `pixeltable/catalog/tbl_ops.py` add and drop with the table's mutable views, and `TableVersion._delete_rows_op()`,
-  which deletes view rows before base rows.
+  `pixeltable/catalog/tbl_ops.py` add and drop with the table's mutable views, and
+  `TableVersion._delete_rows_in_place()`, which deletes view rows before base rows.
 
 ### <a id="incr-1"></a>INCR-1: Revert restores the previous version exactly
 

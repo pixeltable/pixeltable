@@ -127,7 +127,7 @@ In `base_versions`, only the write target's entry is not None. The intermediate 
 
 ### 3.3 Insert, update and recompute
 
-For each mutable view, `_propagate_from_bases_op()` runs these steps in order:
+For each mutable view, `_propagate_from_bases_in_place()` runs these steps in order:
 
 1. If the iterator needs to run again, the view deletes its rows derived from the changed base rows, and the views on
    top of it delete theirs (see 3.4). Step 4 reloads them.
@@ -150,9 +150,10 @@ same base rows that the view creation picked.
 
 ### 3.4 Delete
 
-`_delete_rows_op()` deletes the rows that match a `WHERE` clause from a table and its views. It deletes from the views
-first, recursively, because each view's `DELETE` joins its bases on the rowid (`StoreBase._rowid_join_predicate()`)
-and evaluates the same clause on them; if the base rows were deleted first, the join would find nothing. A user's
+`_delete_rows_in_place()` deletes the rows that match a `WHERE` clause from a table and its views. It deletes from the
+views first, recursively, because each view's `DELETE` joins its bases on the rowid
+(`StoreBase._rowid_join_predicate()`) and evaluates the same clause on them; if the base rows were deleted first, the
+join would find nothing. A user's
 `delete()` passes its `where` argument. Steps 1 and 2 above pass the changed-rows filter, possibly combined with the
 negated view filter or with a list of rowids.
 
