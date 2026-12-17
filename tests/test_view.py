@@ -2053,14 +2053,3 @@ class TestView:
         t = pxt.create_table('versioned_tbl', {'n': pxt.Int})
         _ = pxt.create_view('versioned_view', t)
         assert not has_xact_id(t)
-
-    def test_operational_snapshot(self, db_root: DatabaseRoot) -> None:
-        p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=False)
-        v = pxt.create_view(p('view'), t)
-        for base in (t, v, t.where(t.n > 0)):
-            with pxt_raises(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                match=r"Cannot create a snapshot of '.+': operational tables do not support snapshots\.",
-            ):
-                pxt.create_snapshot(p('snap'), base)

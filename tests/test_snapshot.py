@@ -285,6 +285,15 @@ class TestSnapshot:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot add an index to a snapshot.'):
             snap.add_btree_index('c2')
 
+        op_tbl = pxt.create_table(p('op_tbl'), {'n': pxt.Int}, _is_data_versioned=False)
+        op_view = pxt.create_view(p('op_view'), op_tbl)
+        for base in (op_tbl, op_view, op_tbl.where(op_tbl.n > 0)):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=r"Cannot create a snapshot of '.+': operational tables do not support snapshots\.",
+            ):
+                pxt.create_snapshot(p('op_snap'), base)
+
     @pytest.mark.parametrize('anonymous', [True, False])
     def test_views_of_snapshots(self, anonymous: bool, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
