@@ -1951,13 +1951,6 @@ class Catalog(CatalogBase):
             assert tbl_id == UUID(md.tbl_md.tbl_id)
             md.tbl_md.pending_stmt = schema.TableStatement.CREATE_VIEW
             self.write_tbl_md(tbl_id, dir._id, md.tbl_md, md.version_md, md.schema_version_md, ops)
-            if not base.is_data_versioned():
-                assert not is_snapshot
-                from pixeltable.store import StoreBase
-
-                # add the xact_id column to the operational base (if not exists yet) which is necessary for the row
-                # propagation to views to work
-                StoreBase.add_xact_id_col(base.tbl_id, base.is_view())
             if not md.tbl_md.is_pure_snapshot:
                 self._create_store_tbl(md.tbl_md)
             fault_injection.process_fault(FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED)
@@ -3171,8 +3164,8 @@ class Catalog(CatalogBase):
         assert res.rowcount == 1, res.rowcount
 
     @telemetry.spanned('pixeltable.catalog.delete_tbl_md')
-    def delete_tbl_md(self, tbl_id: UUID) -> None:
-        """Delete all of the table's metadata from the store.
+    def delete_tbl_md(self, tbl_id: UUID) -> schema.TableMd:
+        """Delete all of the table's metadata from the store and return the deleted TableMd.
 
         Deleting a mutable view of a mutable base also advances the base's view_sn, which requires an EXCLUSIVE or
         stronger lock on the base's store table.
@@ -3203,27 +3196,25 @@ class Catalog(CatalogBase):
             base_id, base_version = tbl_md.view_md.base_versions[0]
             if base_version is None:
                 self._incr_view_sn(UUID(base_id))
-                if not tbl_md.is_data_versioned:
-                    self._drop_xact_id_col_if_unused(UUID(base_id))
+        return tbl_md
 
-    def _drop_xact_id_col_if_unused(self, tbl_id: UUID) -> None:
-        """Drop the xact_id column of an operational table that no longer has mutable views.
+    def get_mutable_view_ids(self, tbl_id: UUID) -> list[UUID] | None:
+        """Return the ids of the table's mutable views, including views that are being created or dropped.
 
-        Does nothing if the table is gone. That can happen when a base and its views are dropped together.
+        Returns None if the table doesn't exist.
         """
-        from pixeltable.store import StoreBase
-
         conn = get_runtime().conn
-        md = conn.execute(sql.select(schema.Table.md).where(schema.Table.id == tbl_id)).scalar_one_or_none()
-        if md is None:
-            return
-        num_views = conn.execute(
-            sql.select(sql.func.count())
+        if conn.execute(sql.select(schema.Table.id).where(schema.Table.id == tbl_id)).one_or_none() is None:
+            return None
+        return [r[0] for r in conn.execute(self._mutable_view_ids_query(tbl_id)).all()]
+
+    @classmethod
+    def _mutable_view_ids_query(cls, tbl_id: UUID) -> sql.Select:
+        return (
+            sql.select(schema.Table.id)
             .where(schema.Table.md['view_md']['base_versions'][0][0].astext == tbl_id.hex)
             .where(schema.Table.md['view_md']['base_versions'][0][1].astext == None)
-        ).scalar_one()
-        if num_views == 0:
-            StoreBase.drop_xact_id_col(tbl_id, is_view=md['view_md'] is not None)
+        )
 
     def read_md_for_export(self, tbl: LocalTable) -> list[TableVersionMd]:
         """
@@ -3293,12 +3284,7 @@ class Catalog(CatalogBase):
         # load mutable view ids for mutable TableVersions
         mutable_view_ids: list[UUID] = []
         if key.effective_version is None:
-            q = (
-                sql.select(schema.Table.id)
-                .where(schema.Table.md['view_md']['base_versions'][0][0].astext == key.tbl_id.hex)
-                .where(schema.Table.md['view_md']['base_versions'][0][1].astext == None)
-            )
-            mutable_view_ids = [r[0] for r in conn.execute(q).all()]
+            mutable_view_ids = [r[0] for r in conn.execute(self._mutable_view_ids_query(key.tbl_id)).all()]
 
         mutable_views = [TableVersionHandle(TableVersionKey(id, None)) for id in mutable_view_ids]
 

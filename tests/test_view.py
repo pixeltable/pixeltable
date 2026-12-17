@@ -8,12 +8,15 @@ import pytest
 import sqlalchemy as sql
 
 import pixeltable as pxt
+import pixeltable.exceptions as excs
 from pixeltable import functions as pxtf
 from pixeltable.catalog import RowCountStats
 from pixeltable.func import Batch
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
+from pixeltable.utils.fault_injection import FaultLocation
 
+from .fault_injection import ExceptionFault
 from .test_iterator import simple_iterator
 from .utils import (
     DatabaseRoot,
@@ -1972,7 +1975,7 @@ class TestView:
         check([2, 3], [1, 2, 3])
 
     @pytest.mark.db_roots('local', reason='inspects the store tables')
-    def test_operational_xact_id_col(self, uses_db: None) -> None:
+    def test_operational_xact_id_col(self, uses_db: None, fault_injection: None) -> None:
         """An operational table has an xact_id column while it has views."""
 
         def has_xact_id(t: pxt.Table) -> bool:
@@ -1992,6 +1995,17 @@ class TestView:
         t = pxt.create_table('tbl', {'n': pxt.Int}, _is_data_versioned=False)
         t.insert([{'n': 1}])
         assert not has_xact_id(t)
+
+        # a view creation that fails and is rolled back doesn't leave the column behind
+        exc = Exception('injected')
+        fault = ExceptionFault(exc, recurring=True)
+        get_runtime().fault_manager.inject_fault(FaultLocation.CATALOG_LOAD_VIEW_OP_EXEC, fault)
+        with pxt_raises(code=excs.ErrorCode.INTERNAL_ERROR, match=str(exc)):
+            _ = pxt.create_view('failed_view', t)
+        fault.assert_count(1)
+        get_runtime().fault_manager.remove_fault(FaultLocation.CATALOG_LOAD_VIEW_OP_EXEC)
+        assert not has_xact_id(t)
+
         v1 = pxt.create_view('v1', t)
         assert has_xact_id(t) and not has_xact_id(v1)
         v2 = pxt.create_view('v2', t.where(t.n > 1))

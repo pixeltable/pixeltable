@@ -291,7 +291,7 @@ class StoreBase:
 
     @classmethod
     def add_xact_id_col(cls, tbl_id: UUID, is_view: bool) -> None:
-        """Add the xact_id column and its index to the store table of an operational table, if they don't exist.
+        """Add the xact_id column and its index to the store table, if they don't exist.
 
         Existing rows get NULL. Adding the column without a default and setting the default separately keeps both
         statements catalog-only, without a table rewrite.
@@ -316,7 +316,7 @@ class StoreBase:
 
     @classmethod
     def drop_xact_id_col(cls, tbl_id: UUID, is_view: bool) -> None:
-        """Drop the xact_id column (along with its index) from the store table of an operational table, if it exists."""
+        """Drop the xact_id column (along with its index) from the store table, if it exists."""
         conn = get_runtime().conn
         assert conn is not None
         get_runtime().catalog.assert_store_schema_write_locked(tbl_id)

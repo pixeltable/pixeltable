@@ -94,17 +94,19 @@ only their own rows.
 
 A table without views doesn't pay for the column, its index, or setting it on every write:
 
-- Creating a mutable view of an operational table adds the column to the base (`StoreBase.add_xact_id_col()`, called
-  from `Catalog._create_view()`). The column is added without a default, so existing rows get NULL without a table
-  rewrite, and then the default is set.
-- Deleting the metadata of the base's last mutable view drops the column (`Catalog._drop_xact_id_col_if_unused()`,
-  called from `Catalog.delete_tbl_md()`). This also covers undoing a failed view creation.
 - `TableVersion.tracks_xact_ids` is True for an operational table with mutable views. `StoreBase.create_sa_tbl()`
   uses it to decide whether the store table has the column.
+- Creating a mutable view of an operational table adds the column to the base with a pending table op,
+  `AddBaseXactIdColOp`, which runs before `LoadViewOp`. It is not transactional: it adds the column and its index in
+  a transaction of its own that holds `ACCESS EXCLUSIVE` on the base, so the view's other ops don't have to lock the
+  base. The column is added without a default, so existing rows get NULL without a table rewrite, and then the default
+  is set.
+- Deleting the metadata of a view drops the column of its operational base if the base has no mutable views left. This
+  happens in `DeleteTableMdOp` and, when a view creation is rolled back, in `CreateTableMdOp.undo()`. Both run in the
+  transaction that deletes the view's metadata and holds `ACCESS EXCLUSIVE` on the base.
 
-Both changes run in the transaction that changes the base's set of mutable views and advances its `view_sn`, and that
-transaction holds `ACCESS EXCLUSIVE` on the base. So whenever a transaction sees a table's views, the column matches
-them.
+No write can run between the view's metadata commit and `AddBaseXactIdColOp`: a write first finalizes the pending ops
+of every view in its mutable tree. So whenever a write sees a table's mutable views, the column exists.
 
 A view's own store table gets the column when a view of it is created, because a write to the view (an update of one of
 its columns, or `recompute_columns()`) propagates to its views.
