@@ -1730,19 +1730,20 @@ class TableVersion:
         A data-versioned table replaces the rows at its current version. An operational table updates them in place.
         """
         if not self.is_data_versioned:
-            # update rows in-place
-            get_runtime().catalog.mark_modified_tv(self.handle)
-            update_plan.root.ctx.title = self.display_str()
-            cols_with_excs, row_counts, rows = self.store_tbl.update_rows(
-                update_plan.root, update_plan.set_cols, return_rows=return_rows
-            )
-            return UpdateStatus(
-                row_count_stats=row_counts, cols_with_excs=self._cols_with_excs_names(cols_with_excs), rows=rows
-            )
+            return self._update_rows_in_place(update_plan.root, update_plan.set_cols, return_rows=return_rows)
 
         assert update_plan.soft_delete_where_clause is not None
         return self._replace_rows(
             [update_plan.root], update_plan.soft_delete_where_clause, base_versions=[], return_rows=return_rows
+        )
+
+    def _update_rows_in_place(self, plan: exec.ExecNode, set_cols: list[Column], *, return_rows: bool) -> UpdateStatus:
+        """Update the rows of this operational table that plan produces, without propagating them to views."""
+        get_runtime().catalog.mark_modified_tv(self.handle)
+        plan.ctx.title = self.display_str()
+        cols_with_excs, row_counts, rows = self.store_tbl.update_rows(plan, set_cols, return_rows=return_rows)
+        return UpdateStatus(
+            row_count_stats=row_counts, cols_with_excs=self._cols_with_excs_names(cols_with_excs), rows=rows
         )
 
     def _replace_rows(
@@ -1810,19 +1811,20 @@ class TableVersion:
         base_membership_change: bool,
         print_stats: bool,
     ) -> UpdateStatus:
-        """Propagate the bases' rows created at their current versions to this view, and from it to its views.
+        """Propagate the bases' rows changed by the write to this view, and from it to its views.
+        See docs/design/view-propagation.md.
 
         Args:
             base_versions: one entry per base, nearest first, ending at the table of the write: the base's current
-                version, so that the replacement reads only its rows created at that version, or None, so that it
-                reads the base's visible rows; the table of the write always has its version, a view only if it
-                replaced rows
+                version, so that the plans read only its rows created at that version (on an operational table: the
+                rows written in the current transaction), or None, so that they read the base's visible rows; the
+                table of the write always has its version, a data-versioned view only if it replaced rows
             base_membership_change: True if the write may have added rows to this view's base; this view needs to load
                 them, whether or not it has a predicate of its own
             print_stats: if True, print the profile of each plan that loads new rows into a view
         """
-        from pixeltable.plan import Planner
-
+        changed_bases = [b for b, v in zip(self.path.get_bases(), base_versions) if v is not None]
+        assert len(changed_bases) > 0  # the table of the write always has its version in base_versions
         updated_qids = {c.qid for c in propagate.updated_cols}
         # an update can move a row in or out of a filtered view, but only if it changed a column in the filter
         predicate_change = (
@@ -1831,165 +1833,112 @@ class TableVersion:
         )
         # a view without a predicate still gains its base's new rows
         membership_change = base_membership_change or predicate_change
-        if not self.is_data_versioned:
-            return self._propagate_from_bases_in_place(
-                base_versions,
-                propagate,
-                predicate_change=predicate_change,
-                membership_change=membership_change,
-                print_stats=print_stats,
-            )
-
-        replace_plans = self._create_replace_plans(base_versions, propagate, membership_change)
-        insert_plans: list[exec.ExecNode] = []
-        if propagate.first_inserted_rowid is not None:
-            insert_plans.append(
-                Planner.create_view_load_plan(
-                    self.path,
-                    created_at_current_version=self.path.get_bases(),
-                    min_rowid=propagate.first_inserted_rowid,
-                )
-            )
-
-        has_plans = len(replace_plans) > 0 or len(insert_plans) > 0
-        if has_plans:
-            self.bump_version(propagate.timestamp, bump_schema_version=False)
-        # These plans were built before the version bump, but read their inputs when executed. _replace_rows() retires
-        # the old view rows first; update plans read those rows to preserve unchanged stored values.
-        result = self._replace_rows(replace_plans, None, base_versions)
-        for p in insert_plans:
-            result += self._insert_rows(p)
-        # A descendant can depend on changed base columns even when this view has no rows to rewrite.
-        result += self._propagate_to_views(
-            [None if len(replace_plans) == 0 else self.version, *base_versions],
-            propagate,
-            base_membership_change=membership_change,
-            print_stats=print_stats,
-        )
-        if has_plans:
-            self._record_version(result)
-        if print_stats:
-            for p in insert_plans:
-                p.ctx.profile.print(num_rows=result.num_rows)
-        return result
-
-    def _create_replace_plans(
-        self, base_versions: list[int | None], propagate: ViewPropagationInfo, membership_change: bool
-    ) -> list[exec.ExecNode]:
-        """Create the plans that replace this view's rows derived from updated base rows.
-
-        The plans exclude the inserted base rows: load plans by rowid, update plans by reading only the just-retired
-        view rows.
-        """
-        from pixeltable.plan import Planner
-
-        updated_bases = [b for b, v in zip(self.path.get_bases(), base_versions) if v is not None]
-        assert len(updated_bases) > 0  # the table of the write always has its version in base_versions
         # any and all are equivalent since all iterator columns share the same input columns meaning
         # if one is recomputed they all are. However any is more efficient since it can short circuit.
         needs_iterator_reload = any(self.is_iterator_column(col) for col in propagate.updated_cols)
-        if needs_iterator_reload:
-            return [
-                Planner.create_view_load_plan(
-                    self.path, created_at_current_version=updated_bases, max_rowid=propagate.first_inserted_rowid
-                )
-            ]
-        recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
-        if membership_change:
-            return [
-                # rows already in the view that still satisfy the predicate; their stored columns that aren't
-                # recomputed carry over from the row that was just soft-deleted
-                Planner.create_view_update_plan(
-                    self.path, recomputed_cols=recomputed_cols, created_at_current_version=updated_bases
-                )[0],
-                # rows that satisfy the predicate now and weren't in the view; nothing to carry over
-                Planner.create_view_load_plan(
-                    self.path,
-                    created_at_current_version=updated_bases,
-                    exclude_existing_rows=True,
-                    max_rowid=propagate.first_inserted_rowid,
-                ),
-            ]
-        if len(recomputed_cols) > 0:
-            return [
-                Planner.create_view_update_plan(
-                    self.path, recomputed_cols=recomputed_cols, created_at_current_version=updated_bases
-                )[0]
-            ]
-        return []
+        update_plan, load_plans, insert_plan = self._create_propagation_plans(
+            changed_bases, propagate, membership_change=membership_change, needs_iterator_reload=needs_iterator_reload
+        )
+        has_plans = update_plan is not None or len(load_plans) > 0 or insert_plan is not None
 
-    def _propagate_from_bases_in_place(
-        self,
-        base_versions: list[int | None],
-        propagate: ViewPropagationInfo,
-        *,
-        predicate_change: bool,
-        membership_change: bool,
-        print_stats: bool,
-    ) -> UpdateStatus:
-        """Propagate the rows that the current transaction wrote to the write target to this operational view, and from
-        it to its views. See docs/design/view-propagation.md.
-
-        Unlike a data-versioned view, this view updates and deletes its rows in place, so it needs the changed base rows
-        only to find its own rows to change. Every change of a view row is caused by a change of a row of the write
-        target, so the plans select the rows derived from the rows of the write target whose xact_id is the current
-        transaction id.
-
-        Args:
-            base_versions: as in _propagate_from_bases(); only the entry of the write target is not None
-            predicate_change: True if the write changed a column that this view's predicate references
-            membership_change: True if predicate_change, or if the write may have added rows to this view's base
-        """
-        from pixeltable.plan import Planner
-
-        changed_bases = [b for b, v in zip(self.path.get_bases(), base_versions) if v is not None]
-        assert len(changed_bases) == 1, changed_bases
-        changed_rows_clause = changed_bases[0].get().store_tbl.current_xact_id_clause()
-        # the changed rows of the write target can include rows that existed before the write, and that this view
-        # already has rows for
-        has_updates = len(propagate.updated_cols) > 0
-        needs_iterator_reload = any(self.is_iterator_column(col) for col in propagate.updated_cols)
-        recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
-
-        result = UpdateStatus()
-        if needs_iterator_reload:
-            # the changed base rows can produce different components: delete their rows and reload them below
-            result += self._delete_rows_in_place(changed_rows_clause)
-        elif predicate_change:
-            result += self._delete_rows_leaving_view(changed_bases)
-
-        if has_updates and not needs_iterator_reload and len(recomputed_cols) > 0:
-            plan, set_cols = Planner.create_view_update_plan(
-                self.path, recomputed_cols=recomputed_cols, created_at_current_version=changed_bases
-            )
-            get_runtime().catalog.mark_modified_tv(self.handle)
-            plan.ctx.title = self.display_str()
-            cols_with_excs, row_counts, _ = self.store_tbl.update_rows(plan, set_cols)
-            result += UpdateStatus(
-                row_count_stats=row_counts, cols_with_excs=self._cols_with_excs_names(cols_with_excs)
-            )
-
-        insert_plan: exec.ExecNode | None = None
-        if propagate.has_inserts or membership_change or needs_iterator_reload:
-            insert_plan = Planner.create_view_load_plan(
-                self.path,
-                created_at_current_version=changed_bases,
-                # after an iterator reload, no changed base row has rows in this view
-                exclude_existing_rows=has_updates and not needs_iterator_reload,
-            )
+        if self.is_data_versioned:
+            replace_plans = ([] if update_plan is None else [update_plan[0]]) + load_plans
+            if has_plans:
+                self.bump_version(propagate.timestamp, bump_schema_version=False)
+            # These plans were built before the version bump, but read their inputs when executed. _replace_rows()
+            # retires this view's rows of the changed base rows first; the update plan reads those rows to preserve
+            # unchanged stored values.
+            result = self._replace_rows(replace_plans, None, base_versions)
+            # the views of this view read only its rows created at its current version, if it replaced rows
+            view_version = self.version if len(replace_plans) > 0 else None
+        else:
+            # This view changes its rows in place, so it first deletes the rows that the load plans reload or that left
+            # the view
+            result = UpdateStatus()
+            if needs_iterator_reload:
+                # the changed base rows can produce different components
+                result += self._delete_rows_in_place(changed_bases[0].get().store_tbl.current_xact_id_clause())
+            elif predicate_change:
+                result += self._delete_rows_leaving_view(changed_bases)
+            if update_plan is not None:
+                result += self._update_rows_in_place(*update_plan, return_rows=False)
+            for p in load_plans:
+                result += self._insert_rows(p)
+            view_version = None
+        if insert_plan is not None:
             result += self._insert_rows(insert_plan)
 
-        # A descendant can depend on changed base columns even when this view has no rows to change. Rows of this view
-        # that were reloaded or loaded are new to its views.
+        # A descendant can depend on changed base columns even when this view has no rows to change. The rows that this
+        # view loaded, including after an iterator reload, are new to its views.
         result += self._propagate_to_views(
-            [None, *base_versions],
+            [view_version, *base_versions],
             propagate,
             base_membership_change=membership_change or needs_iterator_reload,
             print_stats=print_stats,
         )
-        if print_stats and insert_plan is not None:
-            insert_plan.ctx.profile.print(num_rows=result.num_rows)
+        if self.is_data_versioned and has_plans:
+            self._record_version(result)
+        if print_stats:
+            for p in [*load_plans, *([] if insert_plan is None else [insert_plan])]:
+                p.ctx.profile.print(num_rows=result.num_rows)
         return result
+
+    def _create_propagation_plans(
+        self,
+        changed_bases: list[TableVersionHandle],
+        propagate: ViewPropagationInfo,
+        *,
+        membership_change: bool,
+        needs_iterator_reload: bool,
+    ) -> tuple[tuple[exec.ExecNode, list[Column]] | None, list[exec.ExecNode], exec.ExecNode | None]:
+        """Create the plans that bring this view's rows of the changed base rows up to date.
+
+        Returns:
+            - the plan that recomputes the rows that stay in this view, and the columns it computes, if any; a
+              data-versioned view replaces these rows, so its plan also copies their other stored columns
+            - the plans that load rows for updated base rows: after an iterator reload, or rows that entered the view
+            - the plan that loads rows for inserted base rows, if any
+        """
+        from pixeltable.plan import Planner
+
+        recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
+        # Data-versioned tables mark the boundary between updated and inserted rows. Without it (operational tables),
+        # the plans for updated base rows also load the rows for inserted ones.
+        max_rowid = propagate.first_inserted_rowid
+        update_plan: tuple[exec.ExecNode, list[Column]] | None = None
+        load_plans: list[exec.ExecNode] = []
+        if needs_iterator_reload:
+            load_plans.append(
+                Planner.create_view_load_plan(self.path, created_at_current_version=changed_bases, max_rowid=max_rowid)
+            )
+        elif membership_change or len(recomputed_cols) > 0:
+            # a data-versioned view replaces all its rows of the changed base rows, including the rows it doesn't
+            # recompute; an operational view leaves those in place
+            if self.is_data_versioned or len(recomputed_cols) > 0:
+                update_plan = Planner.create_view_update_plan(
+                    self.path, recomputed_cols=recomputed_cols, created_at_current_version=changed_bases
+                )
+            if membership_change:
+                # rows that entered the view
+                load_plans.append(
+                    Planner.create_view_load_plan(
+                        self.path,
+                        created_at_current_version=changed_bases,
+                        exclude_existing_rows=True,
+                        max_rowid=max_rowid,
+                    )
+                )
+
+        insert_plan: exec.ExecNode | None = None
+        if propagate.has_inserts and (propagate.first_inserted_rowid is not None or len(load_plans) == 0):
+            insert_plan = Planner.create_view_load_plan(
+                self.path,
+                created_at_current_version=changed_bases,
+                # without the boundary, the changed base rows include updated rows that already have rows in this view
+                exclude_existing_rows=propagate.first_inserted_rowid is None and len(propagate.updated_cols) > 0,
+                min_rowid=propagate.first_inserted_rowid,
+            )
+        return update_plan, load_plans, insert_plan
 
     def _delete_rows_leaving_view(self, changed_bases: list[TableVersionHandle]) -> UpdateStatus:
         """Delete the rows of this operational view whose changed base rows no longer satisfy its predicate, along with

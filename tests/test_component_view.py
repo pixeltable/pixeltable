@@ -929,6 +929,34 @@ class TestComponentView:
         assert [r['scol'] for r in v3_rows] == ['s 0']
         assert [r['derived'] for r in v3_rows] == ['t 1_suffix']
 
+    def test_iterator_yields_more_rows_after_update(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """Views of a component view gain rows when an update makes the iterator yield more rows (PXT-1896)."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('tbl'), {'id': pxt.Int, 'n': pxt.Int}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
+        t.insert([{'id': 1, 'n': 1}, {'id': 2, 'n': 0}])
+        cv = pxt.create_view(p('cv'), t, iterator=simple_iterator(t.n))
+        plain = pxt.create_view(p('plain'), cv)
+        computed = pxt.create_view(p('computed'), cv, additional_columns={'icol10': cv.icol * 10})
+
+        def check(expected: list[tuple[int, int]]) -> None:
+            res = cv.select(cv.id, cv.icol).order_by(cv.id, cv.icol).collect()
+            assert list(zip(res['id'], res['icol'])) == expected
+            res = plain.select(plain.id, plain.icol).order_by(plain.id, plain.icol).collect()
+            assert list(zip(res['id'], res['icol'])) == expected
+            res = computed.select(computed.id, computed.icol10).order_by(computed.id, computed.icol10).collect()
+            assert list(zip(res['id'], res['icol10'])) == [(id, icol * 10) for id, icol in expected]
+
+        check([(1, 0)])
+        t.update({'n': 3}, where=t.id == 1)
+        t.update({'n': 2}, where=t.id == 2)
+        check([(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)])
+        t.batch_update([{'id': 2, 'n': 3}, {'id': 3, 'n': 1}], if_not_exists='insert')
+        check([(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2), (3, 0)])
+        t.update({'n': 1})
+        check([(1, 0), (2, 0), (3, 0)])
+
     def test_unstored_output_with_sql_json_fn(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         """The iterator gets its reconstructed Json arg when the query also computes a function of it in SQL."""
         p = db_root.make_catalog_path
