@@ -1951,10 +1951,12 @@ class Catalog(CatalogBase):
             assert tbl_id == UUID(md.tbl_md.tbl_id)
             md.tbl_md.pending_stmt = schema.TableStatement.CREATE_VIEW
             self.write_tbl_md(tbl_id, dir._id, md.tbl_md, md.version_md, md.schema_version_md, ops)
-            if bumps_base_view_sn and not base.is_data_versioned():
+            if not base.is_data_versioned():
+                assert not is_snapshot
                 from pixeltable.store import StoreBase
 
-                # the base's view propagation finds the rows written in the current transaction by their xact_id
+                # add the xact_id column to the operational base (if not exists yet) which is necessary for the row
+                # propagation to views to work
                 StoreBase.add_xact_id_col(base.tbl_id, base.is_view())
             if not md.tbl_md.is_pure_snapshot:
                 self._create_store_tbl(md.tbl_md)
