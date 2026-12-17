@@ -2324,7 +2324,7 @@ class TableVersion:
         """True if the store table has an xact_id column: an operational table with mutable views.
 
         AddBaseXactIdColOp adds the column in a finalization transaction after the first mutable view's metadata
-        commits, and _delete_tbl_md_and_store() drops it with the last mutable view's metadata.
+        commits, and _delete_table() drops it with the last mutable view's metadata.
         """
         return not self.is_data_versioned and len(self.mutable_views) > 0
 
