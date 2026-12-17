@@ -197,11 +197,7 @@ def _delete_tbl_md_and_store(tbl_id: uuid.UUID, is_view: bool) -> None:
 
 @dataclasses.dataclass
 class AddBaseXactIdColOp(TableOp):
-    """Add the xact_id column to the store table of a mutable view's operational base, if it doesn't exist.
-
-    Runs in its own transaction, which locks the base. The view's base can't be written until the view's pending ops
-    are finalized, so no write is missed before the column exists. _delete_tbl_md_and_store() drops the column.
-    """
+    """Add the xact_id column to the store table of a mutable view's operational base, if it doesn't exist."""
 
     needs_tv: ClassVar[bool] = True
     needs_xact: ClassVar[bool] = False
@@ -216,7 +212,7 @@ class AddBaseXactIdColOp(TableOp):
             StoreBase.add_xact_id_col(base_id, is_view=len(base_versions) > 1)
 
     def undo(self, tv: TableVersion | None) -> None:
-        # CreateTableMdOp.undo() drops the column if the base has no other mutable views
+        # CreateTableMdOp.undo() drops the column when possible
         pass
 
 
