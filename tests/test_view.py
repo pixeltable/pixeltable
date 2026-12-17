@@ -2061,6 +2061,6 @@ class TestView:
         for base in (t, v, t.where(t.n > 0)):
             with pxt_raises(
                 pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                match=r"Cannot create a snapshot of '.+': it is an operational table",
+                match=r"Cannot create a snapshot of '.+': operational tables do not support snapshots\.",
             ):
                 pxt.create_snapshot(p('snap'), base)
