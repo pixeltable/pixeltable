@@ -197,9 +197,8 @@ Pending operations run in one of two ways:
   while holding `ACCESS EXCLUSIVE`.
 - With `needs_xact = False`, finalization executes the operation outside that transaction and records completion
   in the next transaction. These operations must be idempotent because multiple processes can try to complete them.
-  `CreateStoreColumnsOp` and `CreateStoreIdxsOp` run each DDL statement in its own finalization transaction. Statements use
-  `IF NOT EXISTS`. `AddBaseXactIdColOp`, a view's op, runs its DDL in a finalization transaction of the view's base, so
-  the base is locked only while the DDL runs.
+  `CreateStoreColumnsOp`, `CreateStoreIdxsOp` and `AddBaseXactIdColOp` run their DDL in finalization transactions of
+  their own. Statements use `IF NOT EXISTS`.
   `DeleteTableMediaFilesOp` deletes a dropped table's media files.
 
 ### Finalization always waits
