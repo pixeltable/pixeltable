@@ -410,8 +410,7 @@ def create_view(
         if is_snapshot and not tbl_path.is_data_versioned():
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Cannot create a snapshot of {tbl_path.tbl_name()!r}: it is an operational table, which keeps no '
-                'version history. Call `pxt.create_view()` to create a view of it instead.',
+                f'Cannot create a snapshot of {tbl_path.tbl_name()!r}: operational tables do not support snapshots.',
             )
 
         path_obj = catalog.Path.parse(path)
