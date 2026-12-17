@@ -334,7 +334,6 @@ class View(LocalTable):
                 CreateTableMdOp, is_view=True
             )
             if not base.is_data_versioned():
-                assert not is_snapshot
                 ops_builder.add(AddBaseXactIdColOp)
             ops = ops_builder.add(LoadViewOp, view_path=view_path.as_dict()).build()
             return md, ops
