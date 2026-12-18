@@ -106,8 +106,6 @@ Antigravity, Codex, and Cursor to write Pixeltable apps
 - low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
 - all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
 
-</dd></dl>
-
 **Native Python SDK**\
 Similar to SQLAlchemy and Pydantic, Pixeltable's
 [class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
