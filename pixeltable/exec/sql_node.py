@@ -415,16 +415,14 @@ class SqlNode(ExecNode):
             # the exclusion is implemented as (exclude_deleted_at_current_version is always a view):
             #   LEFT OUTER JOIN view ON view.rowid = tbl.rowid AND view.v_max = :v_max_1
             #   WHERE ... AND view.rowid IS NULL
-            # An operational view has no v_max: the join matches any row of the view.
             excluded_tv = exclude_deleted_at_current_version.get()
             excluded_rowid_cols = excluded_tv.store_tbl.rowid_columns()
             path_rowid_cols = tbl.tbl_version.get().store_tbl.rowid_columns()
             assert len(excluded_rowid_cols) >= len(path_rowid_cols)
-            on_clause = sql.and_(
-                *[c1 == c2 for c1, c2 in zip(excluded_rowid_cols, path_rowid_cols)],
-                excluded_tv.store_tbl.v_max_col == excluded_tv.version if is_data_versioned else sql.true(),
-            )
-            stmt = stmt.join(excluded_tv.store_tbl.sa_tbl, onclause=on_clause, isouter=True).where(
+            on_clauses = [c1 == c2 for c1, c2 in zip(excluded_rowid_cols, path_rowid_cols)]
+            if is_data_versioned:
+                on_clauses.append(excluded_tv.store_tbl.v_max_col == excluded_tv.version)
+            stmt = stmt.join(excluded_tv.store_tbl.sa_tbl, onclause=sql.and_(*on_clauses), isouter=True).where(
                 excluded_rowid_cols[0].is_(None)
             )
 
