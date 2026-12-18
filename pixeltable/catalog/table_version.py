@@ -1911,15 +1911,12 @@ class TableVersion:
         from pixeltable.plan import Planner
 
         recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
-        # Data-versioned tables mark the boundary between updated and inserted rows. Without it (operational tables),
-        # the plans for updated base rows also load the rows for inserted ones.
-        max_rowid = propagate.first_inserted_rowid
         update_plan: tuple[exec.ExecNode, list[Column]] | None = None
         load_plans: list[exec.ExecNode] = []
         if needs_iterator_reload:
             load_plans.append(
                 Planner.create_view_load_plan(
-                    self.path, created_at_current_version=bases_to_filter_by, max_rowid=max_rowid
+                    self.path, created_at_current_version=bases_to_filter_by, max_rowid=propagate.first_inserted_rowid
                 )
             )
         elif membership_change or len(recomputed_cols) > 0:
@@ -1936,7 +1933,7 @@ class TableVersion:
                         self.path,
                         created_at_current_version=bases_to_filter_by,
                         exclude_existing_rows=True,
-                        max_rowid=max_rowid,
+                        max_rowid=propagate.first_inserted_rowid,
                     )
                 )
 
