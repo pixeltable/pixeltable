@@ -180,8 +180,6 @@ class TableVersion:
     two classes.
     """
 
-    # number of rows per delete statement, when the rows to delete are identified in Python
-
     key: TableVersionKey
 
     # record metadata stored in catalog
