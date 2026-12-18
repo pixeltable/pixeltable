@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-dark.svg">
-    <img alt="Pixeltable" src="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-light.svg" width="80">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/apreshill/pixeltable/readme-product/docs/_hero/logo-p-dark.svg">
+    <img alt="Pixeltable" src="https://raw.githubusercontent.com/apreshill/pixeltable/readme-product/docs/_hero/logo-p-light.svg" width="80">
   </picture>
 </p>
 
