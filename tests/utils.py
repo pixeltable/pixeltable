@@ -1281,6 +1281,7 @@ NETWORK_ERROR_PATTERNS = [
     'ExternalServiceError',
     'URLError',
     'Remote end closed connection',
+    'Cannot connect to host',
 ]
 
 

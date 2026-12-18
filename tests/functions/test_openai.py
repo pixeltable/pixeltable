@@ -1035,10 +1035,24 @@ class TestOpenaiTypedDictAdherence:
 
         # ResponseOutputItem is an Annotated union
         output_items = list(typing.get_args(typing.get_args(response_output_item.ResponseOutputItem)[0]))
+        added_by_openai_3_68 = {
+            'deadline',
+            'current_time',
+            'file_id',
+            'video_id',
+            'compression',
+            'start_seconds',
+            'end_seconds',
+            'frames',
+            'modalities',
+        }
+        sdk_item_keys = {info.alias or name for item in output_items for name, info in item.model_fields.items()}
+        assert_sdk_mirrors(
+            [(pxt_openai.ResponseOutputItem, output_items)], synth=frozenset(added_by_openai_3_68 - sdk_item_keys)
+        )
         assert_sdk_mirrors(
             [
                 (pxt_openai.Response, [response.Response]),
-                (pxt_openai.ResponseOutputItem, output_items),
                 (
                     pxt_openai.ResponseOutputContent,
                     [
@@ -1228,7 +1242,7 @@ class TestOpenaiTypedDictAdherence:
         # size: pydantic_model_fields() drops its str | Literal[...] | None annotation; str | None is the mirror.
         overrides = {'data', 'size'}
         # declared by newer SDKs only, so a response from an older one lacks them
-        added_by_sdk = {'safety_identifier', 'svg_usage'}  # openai>=3.33 / >=3.46
+        added_by_sdk = {'safety_identifier', 'svg_usage', 'model'}  # openai>=3.33 / >=3.46 / >=3.68
         absent_from_sdk = added_by_sdk - set(SdkImagesResponse.model_fields)
         assert set(ours_fields) - absent_from_sdk == set(SdkImagesResponse.model_fields), (
             f'ImagesResponse field set drifted: ours={set(ours_fields)} sdk={set(SdkImagesResponse.model_fields)}'
