@@ -572,7 +572,7 @@ The alternative is to have your coding agent generate a large amount of glue cod
 infrastructure pieces. Generating that code is easy, but making sure it actually works and maintaining it is not.
 
 
-**Pixeltable gives you minimal request latency through optimal parallelism.**
+**Minimal request latency through optimal parallelism**
 
 The Pixeltable runtime understands your request's computational graph and all its dependencies, and is able to
 orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
