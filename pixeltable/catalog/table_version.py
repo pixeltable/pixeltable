@@ -1830,8 +1830,6 @@ class TableVersion:
         predicate_change = not predicate_qids.isdisjoint(c.qid for c in propagate.updated_cols)
         # a view without a predicate still gains its base's new rows
         membership_change = base_membership_change or predicate_change
-        # any and all are equivalent since all iterator columns share the same input columns meaning
-        # if one is recomputed they all are. However any is more efficient since it can short circuit.
         needs_iterator_reload = any(self.is_iterator_column(col) for col in propagate.updated_cols)
         update_plan, load_plans, insert_plan = self._create_propagation_plans(
             changed_bases, propagate, membership_change=membership_change, needs_iterator_reload=needs_iterator_reload
