@@ -306,6 +306,9 @@ class Catalog(CatalogBase):
     # locked for write
     _column_dependents: dict[QColumnId, set[QColumnId]] | None
 
+    # see check_in_first_write_xact()
+    _first_write_xact_check: Callable[[], None] | None
+
     def __init__(self) -> None:
         self._tbl_versions = OrderedDict()
         self._tbls = OrderedDict()
@@ -318,6 +321,7 @@ class Catalog(CatalogBase):
         self._tbl_md_read_allowed = False
         self._column_dependencies = {}
         self._column_dependents = None
+        self._first_write_xact_check = None
         self._init_store()
 
     def __deepcopy__(self, memo: dict[int, object]) -> 'Catalog':
@@ -398,6 +402,21 @@ class Catalog(CatalogBase):
             yield
         finally:
             self._tbl_md_read_allowed = False
+
+    @contextmanager
+    def check_in_first_write_xact(self, check: Callable[[], None]) -> Iterator[None]:
+        """Run check in the first write transaction that this thread opens in this context.
+
+        check runs after the transaction's locks are taken and its metadata is refreshed, before the caller's work.
+        An exception from check aborts the transaction and propagates to the caller. Nested transactions and
+        pending-op finalization don't run it.
+        """
+        assert self._first_write_xact_check is None
+        self._first_write_xact_check = check
+        try:
+            yield
+        finally:
+            self._first_write_xact_check = None
 
     @classmethod
     @contextmanager
@@ -583,6 +602,10 @@ class Catalog(CatalogBase):
                             if _logger.isEnabledFor(logging.DEBUG):
                                 # validate only when we don't see errors
                                 self.validate()
+                            if for_write and request.op_class is not TblOpClass.FINALIZE:
+                                check = self._first_write_xact_check
+                                if check is not None:
+                                    check()
                         except PendingTableOpsError as e:
                             has_exc = True
                             if finalize_pending_ops:
@@ -606,6 +629,8 @@ class Catalog(CatalogBase):
                     # caller's work under the yield; the finally below then sees None and no-ops
                     telemetry.span_end(xact_span)
                     xact_span = None
+                    if for_write and request.op_class is not TblOpClass.FINALIZE:
+                        self._first_write_xact_check = None
                     yield conn
                     return
 
