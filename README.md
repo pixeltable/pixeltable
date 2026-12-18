@@ -38,9 +38,8 @@ hosted service.
 
 ## What can I do with Pixeltable
 
-**Build backends for AI apps**
-
-Database, orchestration, and HTTP serving from one source file.
+**Build backends for AI apps**\
+Each served over HTTP from a single source file.
 
 - [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
 - [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
@@ -48,9 +47,8 @@ Database, orchestration, and HTTP serving from one source file.
 - Complex orchestration pipelines involving media files and documents
 - Structured data from PDFs and scans
 
-**Curate ML datasets**
-
-Database and orchestration, then share the table and export for training and evals.
+**Curate ML datasets**\
+Each versioned, shareable, and ready to export for training and evals.
 
 - Model and prompt evals with LLM judges
 - Golden sets from production traces
