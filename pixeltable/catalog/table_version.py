@@ -1739,7 +1739,6 @@ class TableVersion:
 
     def _update_rows_in_place(self, plan: exec.ExecNode, set_cols: list[Column], *, return_rows: bool) -> UpdateStatus:
         """Update the rows of this operational table that plan produces, without propagating them to views."""
-        get_runtime().catalog.mark_modified_tv(self.handle)
         plan.ctx.title = self.display_str()
         cols_with_excs, row_counts, rows = self.store_tbl.update_rows(plan, set_cols, return_rows=return_rows)
         return UpdateStatus(
@@ -1999,7 +1998,6 @@ class TableVersion:
         result = UpdateStatus()
         for view in self.mutable_views:
             result += view.get()._delete_rows_in_place(where_clause).to_cascade()
-        get_runtime().catalog.mark_modified_tv(self.handle)
         deleted_rows = self.store_tbl.delete_rows(where_clause=where_clause)
         return UpdateStatus(row_count_stats=RowCountStats(deleted_rows=deleted_rows)) + result
 
@@ -2060,8 +2058,6 @@ class TableVersion:
         self, where: exprs.Expr | None, base_versions: list[int | None], timestamp: float
     ) -> UpdateStatus:
         """Delete rows in this table and propagate to views"""
-        get_runtime().catalog.mark_modified_tv(self.handle)
-
         sql_where_clause = where.sql_expr(exprs.SqlElementCache()) if where is not None else None
         if not self.is_data_versioned:
             return self._delete_rows_in_place(sql_where_clause)
