@@ -1,6 +1,8 @@
 <p align="center">
-  <img alt="Pixeltable" src="docs/_hero/logo-p-light.svg#gh-light-mode-only" height="170">
-  <img alt="Pixeltable" src="docs/_hero/logo-p-dark.svg#gh-dark-mode-only" height="170">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-dark.svg">
+    <img alt="Pixeltable" src="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-light.svg" height="170">
+  </picture>
 </p>
 
 <h1 align="center">Pixeltable</h1>
