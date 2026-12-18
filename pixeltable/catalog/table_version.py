@@ -1870,7 +1870,9 @@ class TableVersion:
                 result += self._update_rows_in_place(*update_plan, return_rows=False)
             for load_plan in load_plans:
                 result += self._insert_rows(load_plan)
-            # Filtering on this view's xact_id would skip rows whose base columns changed without a rewrite here.
+            # Unlike a data-versioned view, which replaces all affected rows, an operational view
+            # only marks the rows it rewrites. Its descendants may depend on changed base columns
+            # even under rows it didn't rewrite, so keep filtering only on the write target.
             child_bases_to_filter_by = bases_to_filter_by
         if insert_plan is not None:
             result += self._insert_rows(insert_plan)
