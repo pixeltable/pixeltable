@@ -26,10 +26,9 @@
 
 <br>
 
-Pixeltable is a database and orchestration system for AI applications.
-
-Declare your tables as Python classes, with model calls and media transformations as computed columns. Pixeltable
-runs them as data arrives, stores the results, and serves them over HTTP. Your UI calls those routes.
+Pixeltable is a database and orchestration system for AI applications. Declare your tables as Python classes, and
+your model calls and media transformations as computed columns. Pixeltable runs them as data arrives, stores the
+results, and serves them over HTTP.
 
 Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
@@ -41,7 +40,7 @@ hosted service.
 
 **Build backends for AI apps**
 
-Database, orchestration, and HTTP serving from one source file. Your UI calls the routes.
+Database, orchestration, and HTTP serving from one source file.
 
 - [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
 - [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
@@ -121,7 +120,7 @@ Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, als
 
 ## Building backends for AI apps
 
-Pixeltable lets you create serving backends for online applications that deal with media data and/or have
+Pixeltable lets you build backends for online applications that deal with media data and/or have
 complex orchestration logic:
 - Create table structures, custom logic, and HTTP services programmatically, in Python source files.
 - Use the CLI to create tables in your database and start and stop services, from the source files.
