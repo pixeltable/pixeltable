@@ -530,6 +530,16 @@ class Column:
                 f'{self.value_expr!s}\n{AGGREGATE_IN_COLUMN_HINT}',
                 guide='queries',
             )
+        if self._value_expr.contains_(
+            filter=lambda e: isinstance(e, exprs.FunctionCall) and e.is_partition_window_fn_call
+        ):
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Column {self.name!r}: window functions without order_by are not supported in computed columns:\n'
+                f'{self.value_expr!s}\n'
+                'Compute the value over the entire group in a query, or add order_by for a running value.',
+                guide='queries',
+            )
         if not self.stored and self.is_computed and self.has_window_fn_call():
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
