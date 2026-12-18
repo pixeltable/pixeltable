@@ -1816,12 +1816,9 @@ class TableVersion:
             print_stats: if True, print the profile of each plan that loads new rows into a view
         """
         assert len(changed_bases) > 0
-        updated_qids = {c.qid for c in propagate.updated_cols}
+        predicate_qids = set() if self.predicate is None else exprs.Expr.get_refd_column_ids(self.predicate.as_dict())
         # an update can move a row in or out of a filtered view, but only if it changed a column in the filter
-        predicate_change = (
-            self.predicate is not None
-            and len(exprs.Expr.get_refd_column_ids(self.predicate.as_dict()) & updated_qids) > 0
-        )
+        predicate_change = not predicate_qids.isdisjoint(c.qid for c in propagate.updated_cols)
         # a view without a predicate still gains its base's new rows
         membership_change = base_membership_change or predicate_change
         # any and all are equivalent since all iterator columns share the same input columns meaning
