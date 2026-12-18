@@ -572,13 +572,16 @@ orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
 ## Curating ML datasets
 
 Pixeltable lets you build multimodal datasets and curate them for training and evals:
-- **Ingest** samples from CSV, Parquet, pandas, or Hugging Face datasets, with media referenced by URL or path
-- **Preprocess** in computed columns: resize and crop images, extract video frames and audio, chunk documents
-- **Pre-label** with models: classifiers, object detectors, segmentation and captioning models, LLMs and VLMs
-- **Curate**: filter on model scores and metadata, find near-duplicates with embedding search, draw stratified samples
-- **Evaluate** models: store predictions next to the ground truth, compute per-sample and aggregate metrics such as mAP
-- **Freeze** a training set as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet, or FiftyOne
-- **Incrementally add new samples** to a dataset: computed columns are automatically updated.
+
+- **Ingest samples** from CSV, Parquet, pandas, or Hugging Face datasets, with media referenced by URL or path
+- **Preprocess in computed columns** to resize and crop images, extract video frames and audio, and chunk documents
+- **Pre-label with models** such as classifiers, object detectors, segmentation and captioning models, LLMs, and VLMs
+- **Curate samples** by filtering on model scores and metadata, finding near-duplicates with embedding search, and
+  drawing stratified samples
+- **Evaluate models** by storing predictions next to the ground truth and computing per-sample and aggregate metrics
+  such as mAP
+- **Freeze a training set** as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet, or FiftyOne
+- **Add new samples incrementally**, and computed columns update automatically
 
 
 ### Example 1: using a custom model to identify image samples and create a PyTorch dataset
