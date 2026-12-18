@@ -36,11 +36,12 @@ from pixeltable.env import Env
 from pixeltable.io.data_sources import SqlDataSource
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
+from pixeltable.utils.console_output import collect_console, get_console_collector
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import ObjectOps, home_bucket_uri
 
 from . import proxy_protocol
-from .proxy_protocol import PROTOCOL_VERSION, ProxyRequest, protocol_mismatch_message
+from .proxy_protocol import PROTOCOL_VERSION, ProxyRequest, ProxyResponse, protocol_mismatch_message
 
 _logger = logging.getLogger(__name__)
 
@@ -51,7 +52,15 @@ if TYPE_CHECKING:
 
 
 def handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool = False) -> bytes:
-    """Entry point for an incoming proxy request; always returns an encoded response body."""
+    """Entry point for an incoming proxy request; always returns an encoded response body.
+
+    The response contains the console messages logged while handling the request.
+    """
+    with collect_console():
+        return _handle(request_json, request_parts, include_error_detail=include_error_detail)
+
+
+def _handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool) -> bytes:
     request = ProxyRequest.model_validate_json(request_json)
     request._binary_parts = request_parts
     path_label = request.path_key.get('tbl_key', request.path_key) if request.path_key else ''
@@ -85,7 +94,7 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
             error_dict['server_protocol_version'] = PROTOCOL_VERSION
             _logger.info('%s.%s error (%.2fs)', request.class_name, request.method, time.monotonic() - t0)
             error = mismatch
-            return proxy_protocol.encode_response({'error': error_dict})
+            return _encode_response({'error': error_dict})
         with Catalog.freeze() if request.catalog_frozen else contextlib.nullcontext():
             return _dispatch(request, key, path_label, t0)
 
@@ -99,12 +108,12 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
         error_dict['message'] = _restore_upload_names(error_dict['message'], request._uploaded_names)
         if 'cause' in error_dict:
             error_dict['cause'] = _restore_upload_names(error_dict['cause'], request._uploaded_names)
-        return proxy_protocol.encode_response({'error': error_dict})
+        return _encode_response({'error': error_dict})
 
     except ProhibitedWriteError as e:
         error = e
         _logger.info('%s.%s prohibited write (%.2fs)', request.class_name, request.method, time.monotonic() - t0)
-        return proxy_protocol.encode_response({'prohibited_write': True})
+        return _encode_response({'prohibited_write': True})
 
     except Exception as e:
         error = e
@@ -125,7 +134,7 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
         error_dict = err.to_dict()
         if include_error_detail:
             error_dict['detail'] = tb
-        return proxy_protocol.encode_response({'error': error_dict})
+        return _encode_response({'error': error_dict})
 
     finally:
         telemetry.span_end(rpc_span, exc=error)
@@ -138,6 +147,13 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
                 pathlib.Path(temp_path).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _encode_response(response: ProxyResponse) -> bytes:
+    """Encode response, adding the console messages collected for the current request."""
+    collector = get_console_collector()
+    assert collector is not None
+    return proxy_protocol.encode_response({**response, 'console_out': collector.messages()})
 
 
 def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: float) -> bytes:
@@ -156,19 +172,19 @@ def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: 
                 md = cat.read_md_for_export(tbl)
             if snapshot_key != _current_key(md):
                 # return the current md and is_stale_md=True so the client refreshes and retries
-                return proxy_protocol.encode_response({'current_md': md, 'is_stale_md': True})
+                return _encode_response({'current_md': md, 'is_stale_md': True})
 
         _prefetch_remote_parts(request)
         result = _convert_result(key, table_handler(request, tbl))
         if not is_mutation:
             # a read leaves the schema unchanged, so the client's md stays valid; no need to send it back
-            return proxy_protocol.encode_response({'result': result})
+            return _encode_response({'result': result})
 
         # a mutation bumps the table version; return the new md so the client's path refreshes
         with cat.begin_md_read_xact():
             md = cat.read_md_for_export(tbl)
         _logger.debug('%s.%s %s (%.2fs)', request.class_name, request.method, path_label, time.monotonic() - t0)
-        return proxy_protocol.encode_response({'result': result, 'current_md': md})
+        return _encode_response({'result': result, 'current_md': md})
 
     handler = _HANDLERS.get(key)
     if handler is None:
@@ -179,9 +195,10 @@ def _dispatch(request: ProxyRequest, key: tuple[str, str], path_label: Any, t0: 
     result = handler(request)
     body: bytes
     if key in _BODY_METHODS:
+        # TODO: forward the console messages of a method whose handler encodes its own response body
         body = result
     else:
-        body = proxy_protocol.encode_response({'result': _convert_result(key, result)})
+        body = _encode_response({'result': _convert_result(key, result)})
     _logger.debug('%s.%s (%.2fs)', request.class_name, request.method, time.monotonic() - t0)
     return body
 
