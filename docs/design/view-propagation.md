@@ -83,8 +83,7 @@ only their own rows.
 
 A table without views doesn't pay for the column, its index, or setting it on every write:
 
-- `TableVersion.tracks_xact_ids` is True for an operational table with mutable views. `StoreBase.create_sa_tbl()`
-  uses it to decide whether the store table has the column.
+- `StoreBase.create_sa_tbl()` includes the column if the table is operational and has mutable views.
 - Creating a mutable view of an operational table adds the column to the base with a pending table op,
   `AddBaseXactIdColOp`, which runs before `LoadViewOp`. It is not transactional: it adds the column and its index in
   a transaction of its own that holds `ACCESS EXCLUSIVE` on the base, so the view's other ops don't have to lock the

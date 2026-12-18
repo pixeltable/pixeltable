@@ -207,7 +207,7 @@ class StoreBase:
                 tbl_version.cols_by_id[col_md.id].set_sa_cols(sa_col, sa_cellmd_col)
 
         self.xact_id_col = None
-        if tbl_version.tracks_xact_ids:
+        if not tbl_version.is_data_versioned and len(tbl_version.mutable_views) > 0:
             self.xact_id_col = sql.Column(
                 self.XACT_ID_COL_NAME, sql.BigInteger, nullable=True, server_default=self._current_xact_id_sql()
             )
