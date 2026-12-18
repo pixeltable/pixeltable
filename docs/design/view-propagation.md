@@ -116,8 +116,8 @@ In `base_versions`, only the write target's entry is not None. The intermediate 
 
 ### 3.3 Delete
 
-`_delete_rows_in_place()` deletes the rows that match a `WHERE` clause from a table and its views. It deletes from the
-views first, recursively, because each view's `DELETE` joins its bases on the rowid
+`_propagate_delete_in_place()` deletes the rows that match a `WHERE` clause from a table and its views. It deletes
+from the views first, recursively, because each view's `DELETE` joins its bases on the rowid
 (`StoreBase._rowid_join_predicate()`) and evaluates the same clause on them; if the base rows were deleted first, the
 join would find nothing. A user's `delete()` passes its `where` argument. Propagation (section 4) passes the
 changed-rows filter, possibly combined with the negated view filter or with a list of rowids.
