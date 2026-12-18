@@ -51,6 +51,7 @@ class OperationalTableOpsConfig(RandomOpsConfig):
         return super().validate()
 
 
+# TODO: merge into random_ops.py
 class OperationalTableOps(RandomOps):
     """
     Runs random operations on operational tables with the primary key `id`.
@@ -66,6 +67,9 @@ class OperationalTableOps(RandomOps):
     - reads and writes that filter on a non-key column and scan the whole table, which run longer as the table grows;
     - schema changes, of which add_computed_column fills every row and blocks the table for longer as it grows.
     """
+
+    # TODO: measure and report the latency of each operation at several percentiles
+    # TODO: add short reads and writes that don't touch the hot rows, such as lookups by key instead of full scans
 
     CONFIG_CLS = OperationalTableOpsConfig
     KEY_COL = 'id'

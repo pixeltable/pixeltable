@@ -186,6 +186,11 @@ class RandomOps:
     random_ops: list[tuple[float, Callable]]
 
     worker_id: int
+    stats_file: str | None
+    _op_counts: dict[str, int]
+    _err_counts: dict[str, dict[str, int]]  # op_name -> {sanitized_msg -> count}
+    _last_flush_ts: float
+    _last_disk_log_ts: float
 
     def __init__(
         self, worker_id: int, ops: TableOps, config: RandomOpsConfig, *, stats_file: str | None = None
@@ -193,10 +198,10 @@ class RandomOps:
         self.worker_id = worker_id
         self.config = config
         self.stats_file = stats_file
-        self._op_counts: dict[str, int] = {name: 0 for name, _ in ops}
-        self._err_counts: dict[str, dict[str, int]] = {}  # op_name -> {sanitized_msg -> count}
-        self._last_flush_ts: float = 0.0
-        self._last_disk_log_ts: float = 0.0
+        self._op_counts = {name: 0 for name, _ in ops}
+        self._err_counts = {}
+        self._last_flush_ts = 0.0
+        self._last_disk_log_ts = 0.0
 
         # Initialize random_ops.
         self.random_ops = []
