@@ -143,12 +143,14 @@ class StoreBase:
                 )
                 # System columns on a data-versioned table: rowid, [pos_0, pos_1, ...], v_min, v_max
                 # System columns on an operational table: rowid, [pos_0, pos_1, ...]
-                # An operational view without stored columns has no other columns
                 col_names = [row[0] for row in conn.execute(sql.text(q)).fetchall()]
                 if len(col_names) == 0:
                     # We can get here if another process dropped this table between the existence
                     # check above and the select from info schema.
                     raise excs.table_was_dropped(self.tbl_version.id)
+                if self.tbl_version.get().is_data_versioned:
+                    assert len(col_names) > 1, col_names
+                    assert not col_names[-1].startswith('pos_'), col_names
 
                 rowid_cols = []
                 for i, col_name in enumerate(col_names):
