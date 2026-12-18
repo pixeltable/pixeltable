@@ -27,8 +27,8 @@
 <br>
 
 Pixeltable is a database and orchestration system for AI applications. Declare your tables as Python classes, and
-your model calls and media transformations as computed columns. Pixeltable runs them as data arrives, stores the
-results, and serves them over HTTP.
+your model calls and media transformations as computed columns. Pixeltable runs them when you insert rows, stores
+the results, and serves them over HTTP.
 
 Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
