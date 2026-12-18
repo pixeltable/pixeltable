@@ -81,7 +81,7 @@ keys in `config.toml` or in the environment, and set them for Pixeltable Cloud w
 key at either scope: `pxt secret set pxt://org OPENAI_API_KEY=...` sets it for every database in the organization
 without its own `OPENAI_API_KEY`, and `pxt secret set pxt://org:db OPENAI_API_KEY=...` with the local database's uri
 sets it for them alone. The local database's uri appears in the output of `pxt db update`, which registers the database
-in Pixeltable Cloud. Run `pxt db update` after `pxt secret set` to deploy the UDF servers with the key.
+in Pixeltable Cloud. Run `pxt db update` after `pxt secret set` to deploy the UDF servers with the key. See [Modal](/integrations/modal).
 
 ```toml
 # pixeltable.toml

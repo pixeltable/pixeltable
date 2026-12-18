@@ -1,73 +1,77 @@
 # Modal UDF demo
 
-Each UDF under `[tool.pixeltable.udf]` in `pyproject.toml` runs on its own UDF server in Pixeltable Cloud, with the
-CPU, memory and GPU given there. The tables are in the local database; only the UDF calls leave the machine.
-`app.py` defines:
+Each UDF under `[tool.pixeltable.udf]` in `pyproject.toml` runs on its own Modal Server, with the CPU, memory and GPU
+given there. The tables are in the local database; only the calls to those UDFs leave the machine. `app.py` defines:
 
-- `demo/videos`: uploaded videos, with a 2-second excerpt (`clip()`) and 5-second segments (`segment_video()`).
-- `demo/frames`: one frame per second of each video, rotated (`rotate()`), captioned on a T4 GPU
-  (`image_captioning()`), with detected objects (`detr_for_object_detection()`) and a CLIP embedding index
-  (`clip()`).
+- `demo/videos`: uploaded videos, with a 2-second excerpt (`clip()`) cut on a CPU container.
+- `demo/frames`: one frame per second of each video, captioned on a T4 GPU (`image_captioning()`), with objects
+  detected on a T4 GPU (`detr_for_object_detection()`) and drawn locally (`bboxes_draw()`), and a CLIP embedding index
+  computed on a T4 GPU (`clip()`).
 - The `demo` service: an insert route, `/videos`, and the query routes `/frames`, `/similar` and `/with-excerpt`.
-  `/with-excerpt` appends a video's excerpt to the video with `concat_videos()`.
+  `/with-excerpt` appends a video's excerpt to the video with `concat_videos()`, on a CPU container, when it is queried.
 
-TODO: remove the /modal-poc folder once the UDF servers are documented in the user docs.
+TODO: remove the /modal-poc folder once the UDF servers are fully rolled out.
 
 ## Setup
 
-You need a Pixeltable Cloud account and [uv](https://docs.astral.sh/uv/). Run all commands in this directory.
+You need [uv](https://docs.astral.sh/uv/), and a Pixeltable Cloud account or a Modal account. Run all commands in this
+directory.
 
-1. Pin pixeltable in `pyproject.toml` to the commit of this checkout, which has to be pushed: Pixeltable Cloud builds
-   the image of the UDF servers from `uv.lock`, and `pxt` refuses a lock with another pixeltable than the one it
-   runs.
-
-   ```bash
-   git rev-parse HEAD  # put this into `rev` under [tool.uv.sources], and the repository's URL into `git`
-   ```
-
-2. Create the demo's virtual environment:
+1. Create the demo's virtual environment. With your own Modal workspace, add `--extra modal-cli`.
 
    ```bash
-   uv sync
+   uv sync --python 3.12
    source .venv/bin/activate
    ```
 
-   `uv sync` installs pixeltable, and torch and transformers, which the local process needs to load the CLIP model.
-   It also writes `uv.lock`.
+   `uv sync` installs `pixeltable` 0.7.26 from PyPI, and `torch` and `transformers`, which the local process needs to
+   load the CLIP model for text search queries. It also writes `uv.lock`, from which the image of the UDF servers is
+   built. The image runs the local Python version, and Modal supports 3.10 to 3.13.
 
-3. Sign in to Pixeltable Cloud:
-
-   ```bash
-   pxt login
-   ```
-
-4. In each shell you use for the demo, set:
+2. In each shell you use for the demo, set:
 
    ```bash
    export PIXELTABLE_HOME=~/.pixeltable-modal-poc  # the demo's own database, apart from ~/.pixeltable
    export PXT_PORT=22189                           # the demo's own pxt daemon, apart from the default one
    ```
 
-5. Deploy the UDF servers:
+3. Deploy the UDF servers with Pixeltable Cloud:
 
    ```bash
+   pxt login
    pxt db update
    ```
 
    Without a database URI, `pxt db update` acts on the local database: it uploads the project, builds an image from
-   `uv.lock`, and deploys one UDF server per entry of `[tool.pixeltable.udf]`. The first run took 11 minutes, most of
-   it for the image with torch and transformers. `pxt db status` shows the result.
+   `uv.lock`, and deploys one UDF server per entry of `[tool.pixeltable.udf]`. `pxt db status` shows the result. The
+   `[[tool.pixeltable.database]]` entry named `local` in `pyproject.toml` adds `ffmpeg` to the image, which the video
+   UDFs need.
 
-   The `[[tool.pixeltable.database]]` entry named `local` in `pyproject.toml` adds ffmpeg to the image, which the
-   video UDFs need.
+   Or deploy them to your own Modal workspace:
+
+   ```bash
+   modal token new  # once
+   python deploy_modal_servers.py
+   source .modal_env.sh
+   ```
+
+   `deploy_modal_servers.py` deploys the Modal App `pxt-udf-modal-poc`, and `.modal_env.sh` sets the
+   `PXT_UDF_SERVERS` and `PXT_UDF_SERVERS_HEADERS` that send the UDF calls to it.
 
 ## Run
 
-Create the tables and start the service:
+`run_demo.py` runs this section in a database of its own, `.pxt_home`, saves an annotated frame of each video to
+`output_media/`, prints the Modal calls per UDF, and stops the service and the daemon:
+
+```bash
+python run_demo.py
+```
+
+By hand, create the tables and start the service:
 
 ```bash
 pxt schema update app.py demo
-pxt service update app.py demo
+pxt service update app.py demo -f
 pxt service list  # shows the service's URL
 URL=http://127.0.0.1:<port>
 ```
@@ -79,8 +83,8 @@ curl -F video_id=1 -F video=@../tests/data/videos/bangkok_half_res.mp4 $URL/vide
 curl -F video_id=2 -F "video=@../tests/data/videos/filename with spaces and '_half_res.mp4" $URL/videos
 ```
 
-The first insert starts the containers of the UDF servers; it took 2 minutes, mostly for the GPU container. A server
-stops a container after it has been idle for up to 60 seconds.
+The first insert starts the containers of the UDF servers and caches Hugging Face weights in the shared `pxt-hf-cache`
+Modal volume. A server stops a container after it has been idle for up to 60 seconds.
 
 Query the tables:
 
@@ -99,7 +103,7 @@ grep 'Modal call of' $PIXELTABLE_HOME/logs/*.log
 To change a UDF's resources, or to add a UDF, edit `[tool.pixeltable.udf]` in `pyproject.toml` and run:
 
 ```bash
-pxt db update                   # deploys the UDF servers again
+pxt db update                   # or: python deploy_modal_servers.py, then source .modal_env.sh
 pxt service update app.py demo  # restarts the service, which reads the new setting
 ```
 
@@ -113,7 +117,7 @@ KEY=value` sets it for the organization, and the next `pxt db update` deploys th
 ## Smoke test
 
 `smoke.py` runs some of the demo's UDFs on their servers, through computed columns and a query, and checks the
-results. It creates its table in the database of `$PIXELTABLE_HOME`, whose UDF servers `pxt db update` deployed:
+results. It creates its table in the database of `$PIXELTABLE_HOME`, whose UDF servers you deployed above:
 
 ```bash
 python smoke.py
@@ -126,6 +130,8 @@ pxt service stop demo
 pxt db delete   # deletes the UDF servers; the local database and its tables stay
 pxt daemon stop
 ```
+
+With your own Modal workspace, `modal app stop pxt-udf-modal-poc` replaces `pxt db delete`.
 
 `pxt daemon stop` leaves the embedded Postgres server of `$PIXELTABLE_HOME` running. This command stops it:
 
