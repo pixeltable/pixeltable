@@ -61,6 +61,9 @@ class ColumnPropertyRef(Expr):
         return self.prop in (self.Property.ERRORTYPE, self.Property.ERRORMSG, self.Property.CELLMD)
 
     def sql_expr(self, sql_elements: SqlElementCache) -> sql.ColumnElement | None:
+        if not isinstance(self.components[0], ColumnRef):
+            # in an insert from a query, the operand is the value that the insert stores in the column
+            return None
         col = self.col_ref.col
         if not col.is_stored:
             return None
@@ -93,16 +96,17 @@ class ColumnPropertyRef(Expr):
         return {'errortype': type(exc).__name__, 'errormsg': str(exc)}
 
     def eval(self, data_row: DataRow, row_builder: RowBuilder) -> None:
+        operand_idx = self.components[0].slot_idx
         if self.prop == self.Property.FILEURL:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_urls[self.col_ref.slot_idx]
+            assert data_row.has_val[operand_idx]
+            data_row[self.slot_idx] = data_row.file_urls[operand_idx]
             return
         elif self.prop == self.Property.LOCALPATH:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_paths[self.col_ref.slot_idx]
+            assert data_row.has_val[operand_idx]
+            data_row[self.slot_idx] = data_row.file_paths[operand_idx]
             return
         elif self.is_cellmd_prop():
-            exc = data_row.get_exc(self.col_ref.slot_idx)
+            exc = data_row.get_exc(operand_idx)
             if exc is None:
                 data_row[self.slot_idx] = None
             elif self.prop == self.Property.ERRORTYPE:

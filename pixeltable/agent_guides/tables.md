@@ -90,7 +90,6 @@ docs.delete(where=docs.id == 3)
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.
-- Known issue (PXT-1749): an insert from a query leaves the computed columns of the new rows null.
 - `if_exists='ignore'` skips each row whose primary key is already in the table and computes nothing for it.
 - `status.row_count_stats.skipped_rows` counts the skipped rows.
 - With `if_exists='ignore'`, a batch that repeats a new key inserts only the first of those rows.
@@ -100,6 +99,8 @@ docs.delete(where=docs.id == 3)
 - If the expression of a computed column raises, the whole insert fails and stores nothing.
 - With `on_error='ignore'` the row is stored, the failed cell is null, and `col.errortype` and `col.errormsg` record
   the error.
+- An insert fails and stores nothing when a value doesn't fit its column, such as a null for a non-nullable column,
+  even with `on_error='ignore'`; this applies to the values that an insert from a query selects as well.
 - `update()` and `batch_update()` recompute the computed columns that depend on the updated columns, in the table and
   in its views.
 - `batch_update()` matches rows by primary key.
@@ -196,7 +197,9 @@ cannot be added this way (see Primary keys above). On a table with rows, the new
 
 To make an unsupported change to the model itself, or to keep a changed input column non-nullable, give the model a
 new table name: `pxt schema update` creates a new table or view. Copy the rows of the old table into the new one with
-`insert()`, as in `new_t.insert(old_t.select(...))`.
+`insert()`, as in `new_t.insert(old_t.select(...))`. The insert fails if a value doesn't fit its new column, such as
+a null in a column that is now non-nullable, even with `on_error='ignore'`: convert or filter such values in the
+query.
 
 If `pxt schema update` refuses one change, it applies none of the changes of that `pxt.model_base()`; in an app file
 with several bases, the bases before it stay updated. Each table changes in its own transaction: an error while

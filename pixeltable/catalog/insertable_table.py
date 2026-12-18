@@ -177,7 +177,8 @@ class InsertableTable(LocalTable):
             data_source.add_table_info(self)
             data_source.prepare_for_insert_into_table()
             # in on_error='abort' mode the exec raises the internal ExprEvalError on the first failing cell;
-            # convert it to a user-facing Error (on_error='ignore' records per-cell errors and never raises)
+            # convert it to a user-facing Error (on_error='ignore' records per-cell errors; in either mode, a value that
+            # doesn't fit its column raises a user-facing Error)
             try:
                 status = self._tbl_version.get().insert(
                     source=data_source.rows() if query is None else None,

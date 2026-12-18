@@ -122,6 +122,19 @@ def halve(x: float) -> float:
     return x / 2
 
 
+IntFieldJson = pxt.Json[{'a': int}]
+
+
+@pxt.udf
+def nonconforming_json(s: str) -> IntFieldJson:
+    return {'a': s}
+
+
+@pxt.udf
+def with_nul(s: str) -> str:
+    return f'{s}\x00{s}'
+
+
 @pxt.udf
 def embed_or_raise(text: str) -> pxt.Array[(4,), np.float32]:
     if text == 'bad':
@@ -1222,21 +1235,75 @@ class TestTable:
             'nested': {'items': [i, f'{i}', None, i % 2 == 1], 'inner': {'k': i * 2}},
         }
 
-    def test_insert_query(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
+    def test_insert_query(
+        self,
+        test_tbl: pxt.Table,
+        db_root: DatabaseRoot,
+        is_data_versioned: bool,
+        sample_file_server: SampleFileServer,
+        local_embed: pxt.Function,
+    ) -> None:
         p = db_root.make_catalog_path
         t = test_tbl
         query1 = t.where(t.c2 >= 50).order_by(t.c2, asc=False).select(t.c2, t.c3, t.c7, t.c2 + 26, t.c1.contains('19'))
-        t1 = pxt.create_table(p('test1'), source=query1)
+        t1 = pxt.create_table(p('test1'), source=query1, _is_data_versioned=is_data_versioned)
         assert list(t1.columns()) == list(query1.schema.keys())
         assert_resultset_eq(t1.order_by(t1.c2, asc=False).collect(), query1.collect())
 
+        t1.add_computed_column(computed=square(t1.c2))
         t1.insert(query1)
-        assert len(t1.collect()) == 2 * len(query1.collect())
+        result = t1.collect()
+        assert len(result) == 2 * len(query1.collect())
+        assert result['computed'] == [n * n for n in result['c2']]
+        assert t1.insert(t1.select(*(t1[name] for name in query1.schema))).num_rows == len(result)
 
         # Insert from table directly
-        t2 = pxt.create_table(p('test2'), source=t)
+        t2 = pxt.create_table(p('test2'), source=t, _is_data_versioned=is_data_versioned)
+        t2.add_computed_column(computed=square(t2.c2))
         t2.insert(t)
-        assert len(t2.collect()) == 2 * len(t.collect())
+        result = t2.collect()
+        assert len(result) == 2 * len(t.collect())
+        assert result['computed'] == [n * n for n in result['c2']]
+
+        # index values of the inserted rows are computed
+        t3 = pxt.create_table(p('test3'), {'c1': pxt.String, 'c2': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t3.add_embedding_index('c1', idx_name='c1_idx', string_embed=local_embed)
+        t3.insert(t.where(t.c2 < 10).select(t.c1, t.c2))
+        sim = t3.c1.similarity(string='test string 7')
+        assert t3.order_by(sim, asc=False).select(t3.c2).limit(1).collect()['c2'] == [7]
+
+        # computed columns bind to the target's columns, whatever the shape of the query
+        agg_query = t.group_by(t.c2 % 3).select(m=t.c2 % 3, total=pxtf.sum(t.c2))
+        t4 = pxt.create_table(p('test4'), source=agg_query, _is_data_versioned=is_data_versioned)
+        t4.add_computed_column(computed=square(t4.total))
+        t4.insert(agg_query)
+        result = t4.collect()
+        assert len(result) == 6
+        assert result['computed'] == [n * n for n in result['total']]
+
+        image_source = pxt.create_table(p('image_urls'), {'url': pxt.String})
+        image_source.insert(url=sample_file_server.url(get_image_files()[0], db_root))
+        image_query = image_source.select(img=image_source.url.astype(pxt.Image))
+        copied = pxt.create_table(p('images'), source=image_query, _is_data_versioned=is_data_versioned)
+        validate_update_status(copied.insert(image_query), expected_rows=1)
+        with PIL.Image.open(get_image_files()[0]) as img:
+            assert copied.select(w=copied.img.width).collect()['w'] == [img.width, img.width]
+
+        # an image computed by the query has no file yet; the insert saves a new one
+        src_url = copied.select(url=copied.img.fileurl).limit(1).collect()['url'][0]
+        resized_query = copied.select(img=copied.img.resize((32, 16)))
+        resized = pxt.create_table(p('resized'), source=resized_query, _is_data_versioned=is_data_versioned)
+        res = resized.select(url=resized.img.fileurl, w=resized.img.width, h=resized.img.height).collect()
+        assert len(res) == 2
+        assert all(url is not None and url != src_url for url in res['url'])
+        assert (res['w'], res['h']) == ([32, 32], [16, 16])
+
+        # a remote media URL is stored as is, not replaced by the downloaded file
+        audio_source = pxt.create_table(p('audio_urls'), {'audio': pxt.Audio})
+        url = sample_file_server.url(get_audio_files()[0], db_root)
+        audio_source.insert(audio=url)
+        audio_copy = pxt.create_table(p('audio_copy'), source=audio_source, _is_data_versioned=is_data_versioned)
+        assert audio_copy.select(url=audio_copy.audio.fileurl).collect()['url'] == [url]
 
     def test_join_query_as_source(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
@@ -1251,10 +1318,14 @@ class TestTable:
         expected = [{'n': 0, 's': 'str_0'}, {'n': 10, 's': 'str_1'}, {'n': 20, 's': 'str_2'}]
         assert list(t3.select(t3.n, t3.s).order_by(t3.n).collect()) == expected
 
+        t3.add_computed_column(n1=t3.n + 1)
+        t3.add_computed_column(s_upper=t3.s.upper())
         status = t3.insert(src_query, return_rows=True)
         assert status.rows is not None
+        expected = [{'n': n, 's': f'str_{i}', 'n1': n + 1, 's_upper': f'STR_{i}'} for i, n in enumerate((0, 10, 20))]
         assert sorted(status.rows, key=lambda row: row['n']) == expected
-        assert list(t3.select(t3.n, t3.s).order_by(t3.n).collect()) == [row for row in expected for _ in range(2)]
+        result = t3.select(t3.n, t3.s, t3.n1, t3.s_upper).order_by(t3.n).collect()
+        assert list(result) == [row for row in expected for _ in range(2)]
 
     def test_component_view_query_as_source(self, db_root: DatabaseRoot) -> None:
         """A component view's rowid columns do not perfectly line up with those of the target table."""
@@ -2537,6 +2608,131 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match=r"has incompatible type `Inner2` for column 'meta'"):
             t.insert([Row2(meta=Inner2(a=1, z=2))])
 
+    def test_insert_query_validates_values(self, db_root: DatabaseRoot, sample_file_server: SampleFileServer) -> None:
+        p = db_root.make_catalog_path
+        src = pxt.create_table(p('src'), {'s': pxt.String})
+        src.insert(s='x')
+        dst = pxt.create_table(p('dst'), {'j': IntFieldJson | None, 's': pxt.String | None})
+
+        # a UDF result that violates its declared type is rejected, as in a row insert
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column j: expected int'):
+            dst.insert(src.select(j=nonconforming_json(src.s)))
+        # so is the value of a computed column with that UDF
+        src.add_computed_column(j=nonconforming_json(src.s))
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column j: expected int'):
+            dst.insert(src.select(src.j))
+        assert dst.count() == 0
+
+        # a null byte in a string is replaced, as in a row insert
+        dst.insert(src.select(s=with_nul(src.s)))
+        assert dst.select(dst.s).collect()['s'] == ['x x']
+
+        # an image selected into a non-media column is passed on as an image, not as its file URL
+        images = pxt.create_table(p('images'), {'img': pxt.Image})
+        images.insert(img=sample_file_server.url(get_image_files()[0], db_root))
+        json_dst = pxt.create_table(p('json_dst'), {'j': pxt.Json})
+        json_dst.insert(images.select(j=images.img))
+        assert isinstance(json_dst.select(json_dst.j).collect()['j'][0], PIL.Image.Image)
+
+    def test_insert_query_validates_media(
+        self, db_root: DatabaseRoot, sample_file_server: SampleFileServer, tmp_path: Path
+    ) -> None:
+        p = db_root.make_catalog_path
+        bad_image_file = next(f for f in get_image_files(include_bad_image=True) if 'bad_image' in f)
+        bad_image = sample_file_server.url(bad_image_file, db_root)
+        good_image = sample_file_server.url(get_image_files()[0], db_root)
+        with PIL.Image.open(get_image_files()[0]) as img:
+            good_width = img.width
+        dst = pxt.create_table(p('dst'), {'img': pxt.Image | None})
+
+        # a string cast to an image is validated
+        paths = pxt.create_table(p('paths'), {'path': pxt.String})
+        paths.insert([{'path': good_image}, {'path': bad_image}])
+        query = paths.select(img=paths.path.astype(pxt.Image))
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
+            dst.insert(query)
+        assert dst.count() == 0
+        status = dst.insert(query, on_error='ignore')
+        assert status.num_excs == 1
+        assert dst.where(dst.img.errortype != None).count() == 1
+
+        # so is a string selected into an image column
+        dst.delete()
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
+            dst.insert(paths.select(img=paths.path))
+        assert dst.count() == 0
+        status = dst.insert(paths.select(img=paths.path), on_error='ignore')
+        assert status.num_excs == 1
+        assert dst.where(dst.img.errortype != None).count() == 1
+
+        # a column validated on read stores an invalid image, and the computed columns that read it get the error
+        lazy = pxt.create_table(p('lazy'), {'img': pxt.Image}, media_validation='on_read')
+        lazy.add_computed_column(w=lazy.img.width)
+        status = lazy.insert(query, on_error='ignore')
+        assert status.num_excs == 1
+        assert lazy.count() == 2
+        assert lazy.where(lazy.w.errortype == None).select(lazy.w).collect()['w'] == [good_width]
+
+        # an image of a column validated on read is validated
+        dst.delete()
+        on_read = pxt.create_table(p('on_read'), {'img': pxt.Image}, media_validation='on_read')
+        on_read.insert([{'img': good_image}, {'img': bad_image}])
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
+            dst.insert(on_read.select(on_read.img))
+        assert dst.count() == 0
+        status = dst.insert(on_read.select(on_read.img), on_error='ignore')
+        assert status.num_excs == 1
+        assert dst.where(dst.img.errortype != None).count() == 1
+
+        # image bytes are saved as a file, so computed columns get an image, and invalid bytes are rejected
+        blobs = pxt.create_table(p('blobs'), {'b': pxt.Binary})
+        blobs.insert([{'b': Path(get_image_files()[0]).read_bytes()}, {'b': Path(bad_image_file).read_bytes()}])
+        img_dst = pxt.create_table(p('img_dst'), {'img': pxt.Image})
+        img_dst.add_computed_column(w=img_dst.img.width)
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
+            img_dst.insert(blobs.select(img=blobs.b))
+        assert img_dst.count() == 0
+        status = img_dst.insert(blobs.select(img=blobs.b), on_error='ignore')
+        assert status.num_excs == 2
+        assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [good_width]
+
+        # the image of a string URL is downloaded for the computed columns
+        img_dst.delete()
+        status = img_dst.insert(paths.select(img=paths.path), on_error='ignore')
+        assert status.num_excs == 2
+        assert img_dst.where(img_dst.img.errortype == None).select(img_dst.w).collect()['w'] == [good_width]
+
+        # so is the image of a URL of another type, and the computed columns get its file URL
+        js = pxt.create_table(p('js'), {'j': pxt.Json})
+        js.insert([{'j': good_image}, {'j': bad_image}])
+        img_dst.delete()
+        img_dst.add_computed_column(u=img_dst.img.fileurl)
+        status = img_dst.insert(js.select(img=js.j), on_error='ignore')
+        assert status.num_excs == 3
+        assert list(img_dst.where(img_dst.img.errortype == None).select(img_dst.w, img_dst.u).collect()) == [
+            {'w': good_width, 'u': good_image}
+        ]
+
+        # the files of skipped rows aren't downloaded, so an unreachable one doesn't fail the insert
+        keyed = pxt.create_table(p('keyed'), {'id': pxt.Int, 'img': pxt.Image}, primary_key='id')
+        keyed.insert(id=1, img=good_image)
+        urls = pxt.create_table(p('urls'), {'id': pxt.Int, 'u': pxt.String})
+        missing_image = sample_file_server.url('tests/data/missing.jpg', db_root)
+        urls.insert([{'id': 1, 'u': missing_image}, {'id': 2, 'u': good_image}])
+        status = keyed.insert(urls.select(urls.id, img=urls.u), if_exists='ignore')
+        assert (status.num_rows, status.row_count_stats.skipped_rows) == (1, 1)
+
+        if not db_root.is_cloud:
+            # a GIF stored as a video is loaded as an image for the computed columns of an image column
+            gif = tmp_path / 'anim.gif'
+            frames = [PIL.Image.new('RGB', (32, 24), color) for color in ('red', 'blue')]
+            frames[0].save(gif, save_all=True, append_images=frames[1:], duration=100)
+            videos = pxt.create_table(p('videos'), {'v': pxt.Video})
+            videos.insert(v=str(gif))
+            img_dst.delete()
+            img_dst.insert(videos.select(img=videos.v))
+            assert img_dst.select(img_dst.w).collect()['w'] == [32]
+
     def test_validate_image(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         rows = read_data_file('imagenette2-160', 'manifest_bad.csv', ['img'])
@@ -2838,6 +3034,7 @@ class TestTable:
         assert t.count() == len(rows)
         assert status.num_rows == len(rows)
         assert status.num_excs == 0
+        src = pxt.create_table(p('insert_source'), source=t)
 
         # alternate (**kwargs: Any) insert syntax
         status = t.insert(
@@ -2891,6 +3088,8 @@ class TestTable:
             t = pxt.create_table(tbl_name, {col_name: col_type}, _is_data_versioned=is_data_versioned)
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected|not a valid Pixeltable JSON object'):
                 t.insert({col_name: r[value_col_name]} for r in rows)
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=f'^Error in column {col_name}:'):
+                t.insert(src.select(**{col_name: src[value_col_name]}))
 
         # rows not list of dicts
         pxt.drop_table(tbl_name, if_not_exists='ignore')
@@ -3365,6 +3564,7 @@ class TestTable:
         status = t.insert(src.select(src.id, src.name), if_exists='ignore')
         assert (status.num_rows, status.row_count_stats.skipped_rows) == (1, 1)
         assert t.where(t.id == 2).select(t.name).collect()['name'] == ['b']
+        assert t.where(t.id == 9).select(t.checked).collect()['checked'] == ['i']
 
         # a deleted row no longer exists
         t.where(t.id == 3).delete()
@@ -3419,12 +3619,13 @@ class TestTable:
             assert counts == [(3, 0), (1, 1)]
             assert long_keys.count() == 4
 
-        # a null key from a query matches no stored key
+        # a NULL for the non-nullable key aborts the insert, as it does for row inserts
         null_keys = pxt.create_table(p('null_keys'), {'s': pxt.String | None, 'v': pxt.Int})
         null_keys.insert([{'s': None, 'v': 6}, {'s': 'b', 'v': 7}, {'s': 'c', 'v': 8}])
-        status = long_keys.insert(null_keys.select(null_keys.s, null_keys.v), if_exists='ignore')
-        assert status.row_count_stats.skipped_rows == 1
-        assert long_keys.where(long_keys.s == 'c').select(long_keys.v).collect()['v'] == [8]
+        count_before = long_keys.count()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None'):
+            long_keys.insert(null_keys.select(null_keys.s, null_keys.v), if_exists='ignore')
+        assert long_keys.count() == count_before
 
         # a table without a primary key
         no_pk = pxt.create_table(p('no_pk'), {'id': pxt.Int}, _is_data_versioned=is_data_versioned)
@@ -3851,6 +4052,14 @@ class TestTable:
         assert t.where(t.add1.errortype != None).count() == 10
         assert t.where(t.add_sum.errortype != None).count() == 10
 
+        t.delete()
+        source = test_tbl.select(c2=self.f1(test_tbl.c2).to_int())
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='division by zero'):
+            t.insert(source)
+        assert t.count() == 0
+        t.insert(source, on_error='ignore')
+        assert t.where((t.c2 == None) & (t.add_sum.errortype != None)).count() == 10
+
         # exception in an index value column, which is reported under the index name
         t = pxt.create_table(p('test_idx_exc'), {'s': pxt.String}, _is_data_versioned=is_data_versioned)
         t.add_embedding_index('s', idx_name='s_idx', string_embed=embed_or_raise)
@@ -4242,6 +4451,15 @@ class TestTable:
         _ = t.select(t.c3).collect()
         self._test_computed_img_cols(t, stores_img_col=True, db_root=db_root)
         _ = t.select(t.c3.errortype).collect()
+
+        copied = pxt.create_table(p('copied'), source=t.select(img=t.c3))
+        src_urls = t.select(url=t.c3.fileurl).collect()['url']
+        assert sorted(copied.select(url=copied.img.fileurl).collect()['url']) == sorted(src_urls)
+        if db_root.id == 'local':
+            # localpath is a path on the server with a hosted catalog
+            src_bytes = sorted(Path(path).read_bytes() for path in t.select(path=t.c3.localpath).collect()['path'])
+            dst_paths = copied.select(path=copied.img.localpath).collect()['path']
+            assert sorted(Path(path).read_bytes() for path in dst_paths) == src_bytes
 
         # computed img col with exceptions
         t = pxt.create_table(p('test3'), schema)

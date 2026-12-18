@@ -14,6 +14,7 @@ from .expr_set import ExprSet
 from .function_call import FunctionCall
 from .in_predicate import InPredicate
 from .inline_expr import InlineArray, InlineDict, InlineList
+from .input_value import InputValue
 from .is_null import IsNull
 from .json_mapper import JsonMapper, JsonMapperDispatch
 from .json_path import JsonPath
