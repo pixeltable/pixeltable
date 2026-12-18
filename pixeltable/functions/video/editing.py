@@ -942,13 +942,30 @@ def mix_audio(
         f':dropout_transition={dropout_transition}'
         f':normalize={1 if normalize else 0}'
     )
+    # The original audio comes from a second input of the same file, so the video's demuxer never feeds the audio graph.
+    # ffmpeg 7.1 to 7.1.2 and 8.0 to 8.0.3 pause a graph with apad while its output is ahead of the video; if that
+    # graph's input queue fills up with packets from the video's demuxer, the video never catches up: a deadlock
+    # (ffmpeg issue 20611).
     filter_complex = (
-        f'[0:a]volume={original_volume}[a0];'
-        f'[1:a]{delay_filter}volume={audio_volume}[a1];'
+        f'[1:a]volume={original_volume}[a0];'
+        f'[2:a]{delay_filter}volume={audio_volume}[a1];'
         f'[a0][a1]{amix}[aout]'
         f'{align_chain}'
     )
-    cmd = ['-i', str(video), '-i', str(audio), '-filter_complex', filter_complex, '-map', '0:v:0', '-map', align_label]
+    cmd = [
+        '-i',
+        str(video),
+        '-i',
+        str(video),
+        '-i',
+        str(audio),
+        '-filter_complex',
+        filter_complex,
+        '-map',
+        '0:v:0',
+        '-map',
+        align_label,
+    ]
     return av_utils.run_ffmpeg_cmdline(
         cmd, output_path, encode_video=True, video_encoder=video_encoder, video_encoder_args=video_encoder_args
     )
