@@ -1846,8 +1846,8 @@ class TableVersion:
             result = self._replace_rows(replace_plans, None, changed_bases)
             changed_tbls = [self.handle, *changed_bases] if len(replace_plans) > 0 else changed_bases
         else:
-            # This view changes its rows in place, so it first deletes the rows that the load plans reload or that left
-            # the view
+            # Operational view changes its rows in place, so it first deletes the rows that the load plans reload or
+            # that left the view.
             result = UpdateStatus()
             if needs_iterator_reload:
                 # the changed base rows can produce different components
@@ -1856,8 +1856,8 @@ class TableVersion:
                 result += self._delete_rows_leaving_view(changed_bases)
             if update_plan is not None:
                 result += self._update_rows_in_place(*update_plan, return_rows=False)
-            for p in load_plans:
-                result += self._insert_rows(p)
+            for load_plan in load_plans:
+                result += self._insert_rows(load_plan)
             # the views of an operational view match the write target's rows, see view-propagation.md
             changed_tbls = changed_bases
         if insert_plan is not None:
@@ -1874,8 +1874,8 @@ class TableVersion:
         if self.is_data_versioned and has_plans:
             self._record_version(result)
         if print_stats:
-            for p in [*load_plans, *([] if insert_plan is None else [insert_plan])]:
-                p.ctx.profile.print(num_rows=result.num_rows)
+            for load_plan in [*load_plans, *([] if insert_plan is None else [insert_plan])]:
+                load_plan.ctx.profile.print(num_rows=result.num_rows)
         return result
 
     def _create_propagation_plans(
