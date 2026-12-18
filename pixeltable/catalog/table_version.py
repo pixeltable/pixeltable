@@ -22,6 +22,7 @@ from pixeltable.exprs.inline_expr import InlineDict
 from pixeltable.func.iterator import GeneratingFunctionCall
 from pixeltable.metadata import schema
 from pixeltable.runtime import get_runtime
+from pixeltable.utils import sql as sql_utils
 from pixeltable.utils.object_stores import ObjectOps
 
 from .column import Column
@@ -1975,7 +1976,7 @@ class TableVersion:
         assert sql_node is not None
         sql_node.set_stream_results(True)
         rowid_cols = self.store_tbl.rowid_columns()
-        batch_size = exec.MAX_KEY_LOOKUP_BIND_PARAMS // len(rowid_cols)
+        batch_size = sql_utils.max_keys_per_lookup(len(rowid_cols))
         result = UpdateStatus()
         pks: list[tuple] = []
 
