@@ -29,21 +29,35 @@ hosted service.
 ## What can I do with Pixeltable
 
 **Backends for generative AI apps**\
-[chat with your videos and documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
+[Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
 [agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows), AI image and
-video generation, structured data from PDFs and scans, each served over HTTP from one Python file
+video generation, complex orchestration pipelines involving media files and documents, structured data from PDFs and scans, each served over HTTP from a single source file.
 
 **Dataset curation and evals for ML**\
-model and prompt evals with LLM judges, golden sets from production traces,
+Model and prompt evals with LLM judges, golden sets from production traces,
 synthetic fine-tuning data,
-[versioned training sets for PyTorch](https://docs.pixeltable.com/use-cases/media-processing)
+[versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch).
 
 ## What is Pixeltable
 
+<details name="lang" open>
+<summary><b>Python</b></summary>
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-dark.svg">
-  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in S3 (the video column). Complex orchestration logic via computed columns and views: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-python-dark.svg">
+  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-python-light.svg">
 </picture>
+
+</details>
+<details name="lang">
+<summary><b>TypeScript</b></summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-typescript-dark.svg">
+  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (summarize: pxt.fn('udfs.summarize') calls a project UDF by its path)." src="docs/readme-images/what-is-pixeltable-typescript-light.svg">
+</picture>
+
+</details>
 
 
 ## What's included
@@ -68,14 +82,14 @@ It also comes with built-in [document chunking](https://docs.pixeltable.com/sdk/
 **AI-optimal developer experience**
 
 - the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
-Codex and Cursor to write Pixeltable apps
+Antigravity, Codex and Cursor to write Pixeltable apps
 - Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
 - low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
 - all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
 
 </dd></dl>
 
-**Native [Python SDK]**\
+**Native Python SDK**\
 Similar to SQLAlchemy and Pydantic, Pixeltable's
 [class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
 [Queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) are constructed programmatically, similar
@@ -95,8 +109,10 @@ complex orchestration logic:
 Pixeltable syntax is very compact, and we can implement each of the sample applications in a single source file
 that ties together the data schema, custom logic, and services.
 
+### Example 1: indexing a video database
+
 <details>
-<summary><b>Example 1: indexing a video database</b></summary>
+<summary><b>Steps</b></summary>
 
 We're creating a serving system for an application that allows users to upload videos and
 search them with text queries, which match both the transcript and the video frames. The steps:
@@ -106,7 +122,7 @@ search them with text queries, which match both the transcript and the video fra
 - Add a service with endpoints for video file upload and search
 - Use the CLI to create physical tables in the db and start the service
 
-### Step 1: Transcribe videos
+#### Step 1: Transcribe videos
 
 We create a table `Videos` with computed columns for audio extraction and Whisper transcription:
 - When inserting a row into the `Videos` table, you only pass in the video (as a local file path or URI).
@@ -116,25 +132,23 @@ We create a table `Videos` with computed columns for audio extraction and Whispe
 import pixeltable as pxt
 
 # Pixeltable comes with a large library of built-in model inference and media-related functions
-from pixeltable.functions import whisper
-from pixeltable.functions.uuid import uuid7
-from pixeltable.functions.video import extract_audio
+import pixeltable.functions as pxtf
 
 TableModel = pxt.model_base()
 
 class Videos(TableModel, name='videos'):
     # an auto-generated id as primary key
-    id = pxt.Column(value=uuid7(), primary_key=True)
+    id = pxt.Column(value=pxtf.uuid.uuid7(), primary_key=True)
     
     # input column
     video: pxt.Video
     
     # output columns
-    audio = extract_audio(video, format='mp3')
-    transcript = whisper.transcribe(audio, model='base.en')
+    audio = pxtf.video.extract_audio(video, format='mp3')
+    transcript = pxtf.whisper.transcribe(audio, model='base.en')
 ```
 
-### Step 2: Index sentences and frames
+#### Step 2: Index sentences and frames
 
 We do sentence splitting of the transcript and frame extraction on the original video via materialized views (tables
 that are automatically kept in sync with their base table):
@@ -145,36 +159,39 @@ that are automatically kept in sync with their base table):
 - This includes updating the embedding indexes created in the views, so there is no need for a separate vector db.
 
 ```python
-from pixeltable.functions.huggingface import clip
+# CLIP embeds text and images in one vector space, so a text query finds frames too
+clip_embed = pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')
 
 # string_splitter and frame_iterator are used to create views;
 # users can also create custom iterators for complex structure transformations ("chunking")
-from pixeltable.functions.string import string_splitter
-from pixeltable.functions.video import frame_iterator
-
-# CLIP embeds text and images in one vector space, so a text query finds frames too
-clip_embed = clip.using(model_id='openai/clip-vit-base-patch32')
-
 class Sentences(
     TableModel,
     name='sentences',
     base=Videos,
-    # string_splitter() adds a column named Sentences.text
-    iterator=string_splitter(Videos.transcript.text, separators='sentence'),
+    # string_splitter() adds this column:
+    #   text: pxt.String
+    iterator=pxtf.string.string_splitter(Videos.transcript.text, separators='sentence'),
 ):
     
     # we're adding an embedding index on the 'text' column
     __indexes__ = [pxt.EmbeddingIndex(text, embedding=clip_embed)]
     
 
-# frame_iterator() adds columns Frames.frame and Frames.frame_attrs
-class Frames(TableModel, name='frames', base=Videos, iterator=frame_iterator(Videos.video, fps=1)):
+class Frames(
+    TableModel,
+    name='frames',
+    base=Videos,
+    # frame_iterator() adds these columns:
+    #   frame: pxt.Image
+    #   frame_attrs: pxt.Json
+    iterator=pxtf.video.frame_iterator(Videos.video, fps=1),
+):
     
     # we're adding an embedding index on the 'frame' column
     __indexes__ = [pxt.EmbeddingIndex(frame, embedding=clip_embed)]
 ```
 
-### Step 3: Serve uploads and search
+#### Step 3: Serve uploads and search
 
 We create a service with handlers for video uploads and text search:
 - `FastAPIRouter` is a FastAPI `APIRouter` that automatically creates routes from your tables and queries. We use that
@@ -198,16 +215,21 @@ app.include_router(api)
 # GET /search?query=... returns the 5 closest sentences and the 5 closest frames
 @app.get('/search')
 def search_text(query: str) -> dict[str, list[dict]]:
+    # we use the similarity() pseudo-function on the column Sentences.text
     s_sim = Sentences.text.similarity(string=query)
-    # this query returns Sentences.id, which is the 'id' column of the Videos table (the base of Sentences)
+    
+    # this query:
+    # - finds the 5 most similar rows with .order_by(s_sim, asc=False).limit(5)
+    # - returns Sentences.id, which is the 'id' column of the Videos table (the base of Sentences)
     sentences = Sentences.order_by(s_sim, asc=False).limit(5).select(Sentences.id, sim=s_sim).collect()
+    
     f_sim = Frames.frame.similarity(string=query)
     frames = Frames.order_by(f_sim, asc=False).limit(5).select(Frames.id, sim=f_sim).collect()
     # CLIP scores text against text higher than text against images: a merged list would rank all sentences first
     return {'sentences': list(sentences), 'frames': list(frames)}
 ```
 
-### Step 4: Create the table structures and start the service
+#### Step 4: Create the table structures and start the service
 
 We use the Pixeltable CLI to create the tables and start the local service, from the single source file we just
 authored (which you can find [here](https://github.com/pixeltable/pixeltable/blob/main/docs/readme-examples/video_app.py)):
@@ -240,8 +262,10 @@ Complete source file: [video_app.py](https://github.com/pixeltable/pixeltable/bl
 
 </details>
 
+### Example 2: indexing a PDF library
+
 <details>
-<summary><b>Example 2: indexing a PDF library</b></summary>
+<summary><b>Steps</b></summary>
 
 We're creating a serving system for an application that allows users to upload PDFs and search them with text
 queries, which match both the sentences and the page images. The steps:
@@ -250,7 +274,7 @@ queries, which match both the sentences and the page images. The steps:
 - Add a service with endpoints for document upload and search
 - Use the CLI to create physical tables in the db and start the service
 
-### Step 1: Split PDFs into sentences and pages
+#### Step 1: Split PDFs into sentences and pages
 
 We create a table `Documents` and two materialized views on top of it, for sentence splitting and page rendering;
 materialized views are tables that are automatically kept in sync with their base table:
@@ -263,30 +287,30 @@ materialized views are tables that are automatically kept in sync with their bas
 
 ```python
 import pixeltable as pxt
-from pixeltable.functions.document import document_splitter
-from pixeltable.functions.huggingface import clip
-from pixeltable.functions.uuid import uuid7
+import pixeltable.functions as pxtf
 
 TableModel = pxt.model_base()
 
 class Documents(TableModel, name='documents'):
     # an auto-generated id as primary key
-    id = pxt.Column(value=uuid7(), primary_key=True)
+    id = pxt.Column(value=pxtf.uuid.uuid7(), primary_key=True)
 
     # input column
     doc: pxt.Document
 
 
 # CLIP embeds text and images in one vector space, so a text query finds pages too
-clip_embed = clip.using(model_id='openai/clip-vit-base-patch32')
+clip_embed = pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')
 
 class Chunks(
     TableModel,
     name='chunks',
     base=Documents,
-    # document_splitter() adds the columns Chunks.text and Chunks.page;
+    # document_splitter() adds these columns:
+    #   text: pxt.String
+    #   page: pxt.Int | None
     # we want to split on sentences because CLIP reads only the first 77 tokens of a text
-    iterator=document_splitter(Documents.doc, separators='page,sentence', metadata='page'),
+    iterator=pxtf.document.document_splitter(Documents.doc, separators='page,sentence', metadata='page'),
 ):
 
     # we're adding an embedding index on the 'text' column
@@ -297,15 +321,17 @@ class Pages(
     TableModel,
     name='pages',
     base=Documents,
-    # with elements=['image'], document_splitter() adds the columns Pages.image and Pages.page
-    iterator=document_splitter(Documents.doc, separators='page', elements=['image'], metadata='page'),
+    # with elements=['image'], document_splitter() adds these columns:
+    #   image: pxt.Image
+    #   page: pxt.Int | None
+    iterator=pxtf.document.document_splitter(Documents.doc, separators='page', elements=['image'], metadata='page'),
 ):
 
     # we're adding an embedding index on the 'image' column
     __indexes__ = [pxt.EmbeddingIndex(image, embedding=clip_embed)]
 ```
 
-### Step 2: Serve uploads and search
+#### Step 2: Serve uploads and search
 
 We create a service with handlers for PDF uploads and text search:
 - `FastAPIRouter` creates the route `/documents` to upload a PDF.
@@ -330,15 +356,19 @@ app.include_router(api)
 @app.get('/search')
 def search_text(query: str) -> dict[str, list[dict]]:
     c_sim = Chunks.text.similarity(string=query)
-    # this query returns Chunks.id, which is the 'id' column of the Documents table (the base of Chunks)
+    
+    # this query:
+    # - finds the 5 most similar rows with .order_by(c_sim, asc=False).limit(5)
+    # - returns Chunks.id, which is the 'id' column of the Documents table (the base of Chunks)
     sentences = Chunks.order_by(c_sim, asc=False).limit(5).select(Chunks.id, Chunks.page, sim=c_sim).collect()
+    
     p_sim = Pages.image.similarity(string=query)
     pages = Pages.order_by(p_sim, asc=False).limit(5).select(Pages.id, Pages.page, sim=p_sim).collect()
     # CLIP scores text against text higher than text against images: a merged list would rank all sentences first
     return {'sentences': list(sentences), 'pages': list(pages)}
 ```
 
-### Step 3: Create the table structures and start the service
+#### Step 3: Create the table structures and start the service
 
 We use the Pixeltable CLI to create the tables and start the local service, from the single source file with the code
 above (which you can find [here](https://github.com/pixeltable/pixeltable/blob/main/docs/readme-examples/pdf_app.py)):
@@ -371,8 +401,10 @@ Complete source file: [pdf_app.py](https://github.com/pixeltable/pixeltable/blob
 
 </details>
 
+### Example 3: indexing an image collection
+
 <details>
-<summary><b>Example 3: indexing an image collection</b></summary>
+<summary><b>Steps</b></summary>
 
 We're creating a serving system for an application that allows users to upload images and search them with text
 queries, including queries for small details. The steps:
@@ -381,7 +413,7 @@ queries, including queries for small details. The steps:
 - Add a service with endpoints for image upload and search
 - Use the CLI to create physical tables in the db and start the service
 
-### Step 1: Caption and index images
+#### Step 1: Caption and index images
 
 We create a table `Images` with a computed column for BLIP captioning and an embedding index on the images:
 - When inserting a row into the `Images` table, you only pass in the image.
@@ -390,30 +422,28 @@ We create a table `Images` with a computed column for BLIP captioning and an emb
 
 ```python
 import pixeltable as pxt
-from pixeltable.functions.huggingface import clip, image_captioning
-from pixeltable.functions.uuid import uuid7
-
+import pixeltable.functions as pxtf
 
 # CLIP embeds text and images in one vector space, so a text query finds images
-clip_embed = clip.using(model_id='openai/clip-vit-base-patch32')
+clip_embed = pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')
 
 TableModel = pxt.model_base()
 
 class Images(TableModel, name='images'):
     # an auto-generated id as primary key
-    id = pxt.Column(value=uuid7(), primary_key=True)
+    id = pxt.Column(value=pxtf.uuid.uuid7(), primary_key=True)
 
     # input column
     image: pxt.Image
 
     # output column
-    caption = image_captioning(image, model_id='Salesforce/blip-image-captioning-base')
+    caption = pxtf.huggingface.image_captioning(image, model_id='Salesforce/blip-image-captioning-base')
 
     # we're adding an embedding index on the 'image' column
     __indexes__ = [pxt.EmbeddingIndex(image, embedding=clip_embed)]
 ```
 
-### Step 2: Index tiles
+#### Step 2: Index tiles
 
 We split each image into tiles via a materialized view and index the tiles; a materialized view is a table that's
 automatically kept in sync with its base table:
@@ -422,21 +452,22 @@ automatically kept in sync with its base table:
 - Pixeltable doesn't store the tiles: it crops a tile from its image when a query needs one.
 
 ```python
-from pixeltable.functions.image import tile_iterator
-
 class Tiles(
     TableModel,
     name='tiles',
     base=Images,
-    # tile_iterator() adds the columns Tiles.tile, Tiles.tile_coord, and Tiles.tile_box
-    iterator=tile_iterator(Images.image, tile_size=(512, 512), overlap=(64, 64)),
+    # tile_iterator() adds these columns:
+    #   tile: pxt.Image
+    #   tile_coord: pxt.Json
+    #   tile_box: pxt.Json
+    iterator=pxtf.image.tile_iterator(Images.image, tile_size=(512, 512), overlap=(64, 64)),
 ):
 
     # we're adding an embedding index on the 'tile' column
     __indexes__ = [pxt.EmbeddingIndex(tile, embedding=clip_embed)]
 ```
 
-### Step 3: Serve uploads and search
+#### Step 3: Serve uploads and search
 
 We create a service with handlers for image uploads and text search:
 - `FastAPIRouter` creates the route `/images` to upload an image.
@@ -459,6 +490,10 @@ app.include_router(api)
 @app.get('/search')
 def search_text(query: str) -> list[dict]:
     i_sim = Images.image.similarity(string=query)
+    
+    # this query:
+    # - finds the 5 most similar rows with .order_by(i_sim, asc=False).limit(5)
+    # - returns Images.id and Images.caption
     images = Images.order_by(i_sim, asc=False).limit(5).select(Images.id, Images.caption, sim=i_sim).collect()
     t_sim = Tiles.tile.similarity(string=query)
     # Tiles.caption is the 'caption' column of the 'Images' base table
@@ -469,7 +504,7 @@ def search_text(query: str) -> list[dict]:
     return sorted(list(images) + list(tiles), key=lambda row: row['sim'], reverse=True)
 ```
 
-### Step 4: Create the table structures and start the service
+#### Step 4: Create the table structures and start the service
 
 We use the Pixeltable CLI to create the tables and start the local service, from the single source file with the code
 above (which you can find [here](https://github.com/pixeltable/pixeltable/blob/main/docs/readme-examples/image_app.py)):
@@ -537,8 +572,10 @@ Pixeltable lets you build multimodal datasets and curate them for training and e
 - **Incrementally add new samples** to a dataset: computed columns are automatically updated.
 
 
+### Example 1: using a custom model to identify image samples and create a Pytorch dataset
+
 <details>
-<summary><b>Example 1: using a custom model to identify image samples and create a Pytorch dataset</b></summary>
+<summary><b>Steps</b></summary>
 
 We're scoring a collection of labeled photos with our own PyTorch model and training a classifier on the best ones.
 The steps:
@@ -547,7 +584,7 @@ The steps:
 - In a script, load the photos and their labels
 - In a second script, select the best photos and train a classifier on them
 
-### Step 1: Score photos with your own model
+#### Step 1: Score photos with your own model
 
 We create a table `Photos` for labeled photos, with a computed column that scores each photo with our own model:
 - `rate_quality()` is a user-defined function (UDF) that runs your model on batches of 32 images.
@@ -577,7 +614,7 @@ class Photos(TableModel, name='photos'):
     quality = rate_quality(image.convert('RGB').resize((224, 224)))
 ```
 
-### Step 2: Create the table
+#### Step 2: Create the table
 
 We use the Pixeltable CLI to create the table from `photos.py`.
 
@@ -589,7 +626,7 @@ pxt init                              # makes this folder a project
 pxt schema update photos.py photos    # creates the table
 ```
 
-### Step 3: Load the photos
+#### Step 3: Load the photos
 
 In a script, we load the photos and their labels from a CSV file:
 - `TableModel.bind_all('photos')` connects each class in `photos.py` to its table in the `photos` directory. It creates
@@ -610,7 +647,7 @@ TableModel.bind_all('photos')
 Photos.insert('photos.csv', source_format='csv')
 ```
 
-### Step 4: Train a classifier on the best photos
+#### Step 4: Train a classifier on the best photos
 
 In a second script, we select the best photos and fine-tune a pretrained ResNet-18 on their labels:
 - `good_images` is a query that retrieves the label and image of each photo that scored above 0.8. It converts the
@@ -676,7 +713,7 @@ out of hand.
 
 A Pixeltable table comprises all structured/tabular data, all unstructured/media data, and, crucially, all of the
 metadata needed to make sense of a data set. It can be shared with anyone on your team by turning it into a hosted
-table in Pixeltable Cloud (available in the free tier; [sign up here](https://docs.pixeltable.com/cloud)).
+table in Pixeltable Cloud (available in the free tier; [sign up here](https://www.pixeltable.com/signup)).
 
 The alternative, a gzipped archive of a CSV plus a bunch of media/text files plus a script to reassemble everything
 into a working system, is messy and error-prone.

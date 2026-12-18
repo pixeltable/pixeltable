@@ -1,27 +1,25 @@
 import pixeltable as pxt
+import pixeltable.functions as pxtf
 from fastapi import FastAPI
-from pixeltable.functions.huggingface import clip, image_captioning
-from pixeltable.functions.image import tile_iterator
-from pixeltable.functions.uuid import uuid7
 from pixeltable.serving import FastAPIRouter
 
 # Step 1: Caption and index images
 
 # CLIP embeds text and images in one vector space, so a text query finds images
-clip_embed = clip.using(model_id='openai/clip-vit-base-patch32')
+clip_embed = pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')
 
 TableModel = pxt.model_base()
 
 
 class Images(TableModel, name='images'):
     # an auto-generated id as primary key
-    id = pxt.Column(value=uuid7(), primary_key=True)
+    id = pxt.Column(value=pxtf.uuid.uuid7(), primary_key=True)
 
     # input column
     image: pxt.Image
 
     # output column
-    caption = image_captioning(image, model_id='Salesforce/blip-image-captioning-base')
+    caption = pxtf.huggingface.image_captioning(image, model_id='Salesforce/blip-image-captioning-base')
 
     # we're adding an embedding index on the 'image' column
     __indexes__ = [pxt.EmbeddingIndex(image, embedding=clip_embed)]
@@ -34,8 +32,11 @@ class Tiles(
     TableModel,
     name='tiles',
     base=Images,
-    # tile_iterator() adds the columns Tiles.tile, Tiles.tile_coord, and Tiles.tile_box
-    iterator=tile_iterator(Images.image, tile_size=(512, 512), overlap=(64, 64)),
+    # tile_iterator() adds these columns:
+    #   tile: pxt.Image
+    #   tile_coord: pxt.Json
+    #   tile_box: pxt.Json
+    iterator=pxtf.image.tile_iterator(Images.image, tile_size=(512, 512), overlap=(64, 64)),
 ):
     # we're adding an embedding index on the 'tile' column
     __indexes__ = [pxt.EmbeddingIndex(tile, embedding=clip_embed)]
