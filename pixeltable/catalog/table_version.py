@@ -1804,16 +1804,16 @@ class TableVersion:
         See docs/design/view-propagation.md.
 
         Args:
-            base_versions: one entry per base, nearest first, ending at the table of the write: the base's current
-                version, so that the plans read only its rows created at that version (on an operational table: the
-                rows written in the current transaction), or None, so that they read the base's visible rows; the
-                table of the write always has its version, a data-versioned view only if it replaced rows
+            base_versions: one entry per base, nearest first, ending at the write target. An entry is the base's
+                current version if the plans read only the base's rows that the write
+                changed, or None if they read all its current rows. The write target always has its version; a
+                data-versioned view in between has it only if it replaced rows.
             base_membership_change: True if the write may have added rows to this view's base; this view needs to load
                 them, whether or not it has a predicate of its own
             print_stats: if True, print the profile of each plan that loads new rows into a view
         """
         changed_bases = [b for b, v in zip(self.path.get_bases(), base_versions) if v is not None]
-        assert len(changed_bases) > 0  # the table of the write always has its version in base_versions
+        assert len(changed_bases) > 0  # the write target always has its version in base_versions
         updated_qids = {c.qid for c in propagate.updated_cols}
         # an update can move a row in or out of a filtered view, but only if it changed a column in the filter
         predicate_change = (
