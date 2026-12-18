@@ -93,10 +93,8 @@ Pixeltable includes integrations of the most popular Python packages for media-r
 ([PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video),
 [pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection)).
 
-It also comes with built-in [document chunking](https://docs.pixeltable.com/sdk/latest/document#iterator-document_splitter),
-[video](https://docs.pixeltable.com/sdk/latest/video#iterator-video_splitter) and
-[audio](https://docs.pixeltable.com/sdk/latest/audio#iterator-audio_splitter) segmentation,
-[video frame extraction](https://docs.pixeltable.com/sdk/latest/video#iterator-frame_iterator).
+It also comes with [built-in functions](https://docs.pixeltable.com/sdk/latest/functions) to chunk documents, audio,
+and video, and to extract frames and audio from video.
 
 **AI-optimal developer experience**
 
