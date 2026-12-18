@@ -94,11 +94,11 @@ and video, and to extract frames and audio from video.
 
 **AI-optimal developer experience**
 
-- the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
+- The [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
 Antigravity, Codex, and Cursor to write Pixeltable apps
 - Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
-- low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
-- all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
+- Low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
+- All [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
 
 **Native Python SDK**\
 Similar to SQLAlchemy and Pydantic, Pixeltable's
@@ -553,8 +553,7 @@ and query, and calls from TypeScript. For larger applications, browse
 
 ## Why use Pixeltable to build backends for AI apps
 
-**A minimal stack to own**
-
+**A minimal stack to own**\
 Just like Postgres hides the complexity of transactional index updates and a write-ahead log from its users,
 Pixeltable ties together all the data infrastructure needed to run application backends (and that you don't want to
 deal with anyway): transactional
@@ -564,8 +563,7 @@ The alternative is to have your coding agent generate a large amount of glue cod
 infrastructure pieces. Generating that code is easy, but making sure it actually works and maintaining it is not.
 
 
-**Minimal request latency through optimal parallelism**
-
+**Minimal request latency through optimal parallelism**\
 The Pixeltable runtime understands your request's computational graph and all its dependencies, and is able to
 orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
 
@@ -711,8 +709,7 @@ Complete source files:
 
 ## Why use Pixeltable to curate ML datasets
 
-**Automatic data lineage and observability**
-
+**Automatic data lineage and observability**\
 Computed columns in Pixeltable record the recipe for how a piece of derived data (eg, the score of a model's output
 or a particular image transformation) is created, and also where it lives.
 
@@ -720,8 +717,7 @@ The alternative, a bunch of scripts and pile of data files with suggestive names
 out of hand.
 
 
-**Easy data sharing within a team**
-
+**Easy data sharing within a team**\
 A Pixeltable table comprises all structured/tabular data, all unstructured/media data, and, crucially, all of the
 metadata needed to make sense of a data set. It can be shared with anyone on your team by turning it into a hosted
 table in Pixeltable Cloud (available in the free tier; [sign up here](https://www.pixeltable.com/signup)).
@@ -730,8 +726,7 @@ The alternative, a gzipped archive of a CSV plus a bunch of media/text files plu
 into a working system, is messy and error-prone.
 
 
-**Automatic data and schema versioning**
-
+**Automatic data and schema versioning**\
 Pixeltable automatically keeps track of all data changes - adding more derived data and also adding more data samples -
 and lets you inspect the version history and also revert your most recent changes.
 
