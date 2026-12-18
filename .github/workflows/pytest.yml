@@ -11,6 +11,8 @@ name: tests
 #   - Linting, type-checking, docstring validation, etc.
 #   - A minimal installation of Pixeltable (--no-dev) with Python 3.11 and 3.15 on ubuntu-26.04.
 #   - A minimal installation with all required dependencies pinned to their minimums (--resolution lowest-direct).
+#   - The TypeScript SDK in packages/typescript-sdk, on Node 22.19 and 24, against a minimal installation with the
+#     serve extra, as `npx pxt install` installs it, with Python 3.11.
 #
 # On PR updates, additionally:
 #   - A minimal installation with Python 3.11 on macos-26 and windows-2025 runners.
@@ -295,6 +297,37 @@ jobs:
         run: |
           pytest -v --strict-markers packages/opentelemetry-instrumentation-pixeltable/tests
           pytest -v --strict-markers -m otel tests
+      - name: Install Node.js
+        if: ${{ matrix.test-category == 'typescript' }}
+        run: ./scripts/retry.sh 3 30 conda install -y -c conda-forge nodejs=${{ matrix.node-version }}
+      - name: Test the TypeScript SDK
+        # The SDK speaks the daemon's /rpc protocol with Python's own dict forms, so a change on the Python side can
+        # break it: a PROTOCOL_VERSION bump, a change to an Expr.as_dict() form or to table metadata, or a function
+        # signature that the generated wrappers cannot type. The build generates the wrappers, and the proxy tests
+        # (test/proxy.test.ts) import the built package.
+        if: ${{ matrix.test-category == 'typescript' }}
+        working-directory: packages/typescript-sdk
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run typecheck
+          npm test
+      - name: Smoke-test the packed TypeScript SDK
+        if: ${{ matrix.test-category == 'typescript' }}
+        working-directory: packages/typescript-sdk
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/smoke"
+          cp test/smoke/smoke.mjs "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          echo '{"name": "smoke", "private": true, "type": "module"}' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-*.tgz
+          node smoke.mjs
+          # Bun and Deno on one leg only, from their official npm packages
+          if [[ '${{ matrix.node-version }}' == 24 ]]; then
+            npx --yes bun@1.4.5 smoke.mjs
+            npx --yes deno@2.9.6 run --allow-all smoke.mjs
+          fi
       - name: Run the notebook tests
         if: ${{ matrix.test-category == 'ipynb' }}
         run: |

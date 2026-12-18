@@ -3,6 +3,16 @@
 declare const process: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly argv: readonly string[];
+  readonly platform: string;
+  readonly arch: string;
+  readonly pid: number;
+  readonly execPath: string;
+  readonly versions: Readonly<Record<string, string | undefined>>;
+  readonly stderr: { write(text: string): boolean };
+  exit(code?: number): never;
+  kill(pid: number, signal?: string | number): boolean;
+  on(event: string, listener: () => void): unknown;
+  off(event: string, listener: () => void): unknown;
 };
 
 declare const console: {
@@ -76,9 +86,47 @@ declare function fetch(
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readFileSync(path: string): Uint8Array;
-  export function writeFileSync(path: string, data: string): void;
-  export function mkdirSync(path: string): void;
+  export function writeFileSync(path: string, data: string | Uint8Array): void;
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function mkdtempSync(prefix: string): string;
+  export function readdirSync(path: string): string[];
+  export function existsSync(path: string): boolean;
+  export function statSync(path: string): { isFile(): boolean; readonly mtimeMs: number; readonly mode: number };
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function chmodSync(path: string, mode: number): void;
+}
+
+declare module 'node:child_process' {
+  export interface ChildProcess {
+    kill(signal?: string): boolean;
+    on(event: 'error', listener: (error: Error) => void): this;
+    on(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
+  }
+  type Stdio = 'inherit' | 'ignore' | 'pipe' | readonly ('inherit' | 'ignore' | 'pipe' | number)[];
+  interface Options {
+    readonly stdio?: Stdio;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly cwd?: string;
+  }
+  export function spawn(command: string, args: readonly string[], options?: Options): ChildProcess;
+  export function spawnSync(
+    command: string,
+    args: readonly string[],
+    options?: Options & { readonly encoding?: 'utf8' },
+  ): {
+    readonly status: number | null;
+    readonly signal: string | null;
+    readonly error?: Error;
+    readonly stdout: string;
+    readonly stderr: string;
+  };
+}
+
+declare module 'node:crypto' {
+  export function createHash(algorithm: 'sha256'): {
+    update(data: string | Uint8Array): ReturnType<typeof createHash>;
+    digest(encoding: 'hex'): string;
+  };
 }
 
 declare module 'node:os' {
@@ -125,6 +173,8 @@ declare module 'node:module' {
 
 declare module 'node:test' {
   export function test(name: string, fn: () => void | Promise<void>): void;
+  export function before(fn: () => void | Promise<void>): void;
+  export function after(fn: () => void | Promise<void>): void;
 }
 
 declare module 'node:assert/strict' {

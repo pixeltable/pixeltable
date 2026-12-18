@@ -20,7 +20,7 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from sys import stdout
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, NamedTuple, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping, NamedTuple, TypeVar, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -131,6 +131,71 @@ def validate_db_name(db_name: str) -> None:
             excs.ErrorCode.INVALID_CONFIGURATION,
             f'Database name is too long ({len(db_name)} characters; the limit is {MAX_DB_NAME_LEN}): {db_name}',
         )
+
+
+# The optional packages that some parts of Pixeltable use, by the name they are imported as, with the name that pip
+# installs each by. schema._missing_package() reads it to name the package of an import that failed in a schema.
+OPTIONAL_PACKAGES: Mapping[str, str] = {
+    'accelerate': 'accelerate',
+    'anthropic': 'anthropic',
+    'azure.storage.blob': 'azure-storage-blob',
+    'datasets': 'datasets',
+    'diffusers': 'diffusers',
+    'fal_client': 'fal-client',
+    'fastapi': 'fastapi',
+    'fiftyone': 'fiftyone',
+    'fireworks': 'fireworks-ai',
+    'google.cloud.storage': 'google-cloud-storage',
+    'google.genai': 'google-genai',
+    'groq': 'groq',
+    'huggingface_hub': 'huggingface-hub',
+    'imagehash': 'imagehash',
+    'lance': 'pylance',
+    'lancedb': 'lancedb',
+    'librosa': 'librosa',
+    'llama_cpp': 'llama-cpp-python',
+    'markitdown': 'markitdown',
+    'mcp': 'mcp',
+    'mistralai': 'mistralai',
+    'mistune': 'mistune',
+    'ollama': 'ollama',
+    'openai': 'openai',
+    'openpyxl': 'openpyxl',
+    'opentelemetry.exporter.otlp.proto.grpc': 'opentelemetry-exporter-otlp-proto-grpc',
+    'opentelemetry.exporter.otlp.proto.http': 'opentelemetry-exporter-otlp-proto-http',
+    'opentelemetry.instrumentation.fastapi': 'opentelemetry-instrumentation-fastapi',
+    'opentelemetry.instrumentation.logging': 'opentelemetry-instrumentation-logging',
+    'opentelemetry.instrumentation.pixeltable': 'opentelemetry-instrumentation-pixeltable',
+    'opentelemetry.instrumentation.sqlalchemy': 'opentelemetry-instrumentation-sqlalchemy',
+    'opentelemetry.sdk': 'opentelemetry-sdk',
+    'pyarrow': 'pyarrow',
+    'pydantic': 'pydantic',
+    'pyiceberg': 'pyiceberg',
+    'replicate': 'replicate',
+    'runwayml': 'runwayml',
+    'scenedetect': 'scenedetect',
+    'sentencepiece': 'sentencepiece',
+    'sentence_transformers': 'sentence-transformers',
+    'snowflake.sqlalchemy': 'snowflake-sqlalchemy',
+    'soundfile': 'soundfile',
+    'spacy': 'spacy',
+    'tiktoken': 'tiktoken',
+    'timm': 'timm',
+    'together': 'together',
+    'torch': 'torch',
+    'torchaudio': 'torchaudio',
+    'torchcodec': 'torchcodec',
+    'torchvision': 'torchvision',
+    'transformers': 'transformers',
+    'twelvelabs': 'twelvelabs',
+    'uvicorn': 'uvicorn',
+    'vllm': 'vllm',
+    'vlmrun': 'vlmrun',
+    'voyageai': 'voyageai',
+    'whisper': 'openai-whisper',
+    'whisperx': 'whisperx',
+    'yolox': 'pixeltable-yolox',
+}
 
 
 class Env:
@@ -946,89 +1011,21 @@ class Env:
 
     def __register_packages(self) -> None:
         """Declare optional packages that are utilized by some parts of the code."""
-        self.__register_package('accelerate')
-        self.__register_package('anthropic')
-        self.__register_package('azure.storage.blob', library_name='azure-storage-blob')
-        self.__register_package('datasets')
-        self.__register_package('diffusers')
-        self.__register_package('fal_client', library_name='fal-client')
-        self.__register_package('fastapi')
-        self.__register_package('fiftyone')
-        self.__register_package('fireworks', library_name='fireworks-ai')
-        self.__register_package('google.cloud.storage', library_name='google-cloud-storage')
-        self.__register_package('google.genai', library_name='google-genai')
-        self.__register_package('groq')
-        self.__register_package('huggingface_hub', library_name='huggingface-hub')
-        self.__register_package('imagehash')
-        self.__register_package('lance', library_name='pylance')
-        self.__register_package('lancedb')
-        self.__register_package('librosa')
-        self.__register_package('llama_cpp', library_name='llama-cpp-python')
-        self.__register_package('markitdown')
-        self.__register_package('mcp')
-        self.__register_package('mistralai')
-        self.__register_package('mistune')
-        self.__register_package('ollama')
-        self.__register_package('openai')
-        self.__register_package('openpyxl')
-        self.__register_package(
-            'opentelemetry.exporter.otlp.proto.grpc', library_name='opentelemetry-exporter-otlp-proto-grpc'
-        )
-        self.__register_package(
-            'opentelemetry.exporter.otlp.proto.http', library_name='opentelemetry-exporter-otlp-proto-http'
-        )
-        self.__register_package(
-            'opentelemetry.instrumentation.fastapi', library_name='opentelemetry-instrumentation-fastapi'
-        )
-        self.__register_package(
-            'opentelemetry.instrumentation.logging', library_name='opentelemetry-instrumentation-logging'
-        )
-        self.__register_package(
-            'opentelemetry.instrumentation.pixeltable', library_name='opentelemetry-instrumentation-pixeltable'
-        )
-        self.__register_package(
-            'opentelemetry.instrumentation.sqlalchemy', library_name='opentelemetry-instrumentation-sqlalchemy'
-        )
-        self.__register_package('opentelemetry.sdk', library_name='opentelemetry-sdk')
-        self.__register_package('pyarrow')
-        self.__register_package('pydantic')
-        self.__register_package('pyiceberg')
-        self.__register_package('replicate')
-        self.__register_package('runwayml')
-        self.__register_package('scenedetect')
-        self.__register_package('sentencepiece')
-        self.__register_package('sentence_transformers', library_name='sentence-transformers')
-        self.__register_package('snowflake.sqlalchemy', library_name='snowflake-sqlalchemy')
-        self.__register_package('soundfile')
-        self.__register_package('spacy')
-        self.__register_package('tiktoken')
-        self.__register_package('timm')
-        self.__register_package('together')
-        self.__register_package('torch')
-        self.__register_package('torchaudio')
-        self.__register_package('torchcodec')
-        self.__register_package('torchvision')
-        self.__register_package('transformers')
-        self.__register_package('twelvelabs')
-        self.__register_package('uvicorn')
-        self.__register_package('vllm')
-        self.__register_package('vlmrun')
-        self.__register_package('voyageai')
-        self.__register_package('whisper', library_name='openai-whisper')
-        self.__register_package('whisperx')
-        self.__register_package('yolox', library_name='pixeltable-yolox')
+        for package_name, library_name in OPTIONAL_PACKAGES.items():
+            self.__register_package(package_name, library_name)
 
-    def __register_package(self, package_name: str, library_name: str | None = None) -> None:
-        is_installed: bool
+    def __register_package(self, package_name: str, library_name: str) -> None:
+        self.__optional_packages[package_name] = PackageInfo(
+            is_installed=self.__is_package_installed(package_name), library_name=library_name
+        )
+
+    @staticmethod
+    def __is_package_installed(package_name: str) -> bool:
         try:
-            is_installed = importlib.util.find_spec(package_name) is not None
+            return importlib.util.find_spec(package_name) is not None
         except ModuleNotFoundError:
             # This can happen if the parent of `package_name` is not installed.
-            is_installed = False
-        self.__optional_packages[package_name] = PackageInfo(
-            is_installed=is_installed,
-            library_name=library_name or package_name,  # defaults to package_name unless specified otherwise
-        )
+            return False
 
     def require_binary(self, binary_name: str) -> None:
         if not shutil.which(binary_name):
@@ -1055,7 +1052,7 @@ class Env:
                 # We do this so that if a user gets an "optional library not found" error message, they can
                 # `pip install` the library and re-run the Pixeltable operation without having to restart
                 # their Python session.
-                package_info.is_installed = importlib.util.find_spec(package_name) is not None
+                package_info.is_installed = self.__is_package_installed(package_name)
                 if not package_info.is_installed:
                     # Still not found.
                     if not_installed_msg is None:
@@ -1063,7 +1060,9 @@ class Env:
                             f'This feature requires the `{package_name}` package. To install it, run: '
                             f'`pip install -U {package_info.library_name}`'
                         )
-                    raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
+                    error = excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
+                    error.missing_package = package_info.library_name
+                    raise error
 
             if min_version is None:
                 return

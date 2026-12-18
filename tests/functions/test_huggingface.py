@@ -154,10 +154,13 @@ class TestHuggingface:
         for idx, model_id in enumerate(model_ids):
             col_name = f'embed_text{idx}'
             t.add_computed_column(**{col_name: clip(t.text, model_id=model_id)})
-            assert t._get_schema()[col_name].is_array_type()
+            # the dimension comes from the model's config
+            col_type = t._get_schema()[col_name]
+            assert isinstance(col_type, ts.ArrayType) and col_type.shape == (512,)
             col_name = f'embed_img{idx}'
             t.add_computed_column(**{col_name: clip(t.img, model_id=model_id)})
-            assert t._get_schema()[col_name].is_array_type()
+            col_type = t._get_schema()[col_name]
+            assert isinstance(col_type, ts.ArrayType) and col_type.shape == (512,)
 
         def verify_row(row: dict[str, Any]) -> None:
             for idx, _ in enumerate(model_ids):
