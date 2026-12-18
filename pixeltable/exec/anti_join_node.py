@@ -8,14 +8,11 @@ import sqlalchemy as sql
 from pixeltable import catalog, exprs
 from pixeltable.index.btree import BtreeIndex
 from pixeltable.runtime import get_runtime
+from pixeltable.utils.sql import max_keys_per_lookup
 
 from .data_row_batch import DataRowBatch
 from .exec_node import ExecNode
 from .sql_node import SqlNode
-
-# bind parameters per key lookup statement; Postgres allows at most 65535, and the from clause binds some as well.
-# Postgres also expands a multi-column IN list into one OR branch per key, and too many exceed its stack depth limit.
-MAX_KEY_LOOKUP_BIND_PARAMS = 10_000
 
 
 class AntiJoinNode(ExecNode):
@@ -41,7 +38,7 @@ class AntiJoinNode(ExecNode):
         is_data_versioned = tbl.get().is_data_versioned
         self.pk_col_is_prefix = [is_data_versioned and col.col_type.is_string_type() for col in self.pk_cols]
         # a lookup binds one parameter per key column per key
-        self.keys_per_lookup = MAX_KEY_LOOKUP_BIND_PARAMS // len(self.pk_cols)
+        self.keys_per_lookup = max_keys_per_lookup(len(self.pk_cols))
         self.seen_keys = set()
 
     async def __aiter__(self) -> AsyncGenerator[DataRowBatch, None]:
