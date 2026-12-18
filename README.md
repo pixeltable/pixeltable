@@ -24,6 +24,8 @@
   <a href="https://docs.pixeltable.com/cloud">Cloud</a>
 </div>
 
+<br>
+
 Pixeltable is a database and orchestration system for AI applications.
 
 Declare your tables as Python classes, with model calls and media transformations as computed columns. Pixeltable
@@ -33,7 +35,7 @@ Pixeltable is open source, built by the co-creators of Apache Parquet and Apache
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
 hosted service.
 
-### [Quickstart →](https://docs.pixeltable.com/overview/quick-start)
+[Quickstart →](https://docs.pixeltable.com/overview/quick-start)
 
 ## What can I do with Pixeltable
 
