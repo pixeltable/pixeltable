@@ -556,7 +556,7 @@ Complete source file: [image_app.py](https://github.com/pixeltable/pixeltable/bl
 and query, and calls from TypeScript. For larger applications, browse
 [complete apps](https://github.com/pierrebrunelle/awesome-pixeltable-apps).
 
-## Why use Pixeltable to build AI application services
+## Why use Pixeltable for the backend
 
 **A minimal stack to own**
 
