@@ -1947,10 +1947,10 @@ class TableVersion:
 
         assert self.predicate is not None
         changed_rows_clause = bases_to_filter_by[0].get().store_tbl.current_xact_id_clause()
-        predicate_clause = self.predicate.sql_expr(exprs.SqlElementCache())
-        if predicate_clause is not None:
+        predicate_sql = self.predicate.sql_expr(exprs.SqlElementCache())
+        if predicate_sql is not None:
             # a base row is in the view only if the predicate is true; null doesn't qualify
-            return self._propagate_delete_in_place(sql.and_(changed_rows_clause, predicate_clause.is_not(True)))
+            return self._propagate_delete_in_place(sql.and_(changed_rows_clause, predicate_sql.is_not(True)))
 
         # The predicate requires Python evaluation: evaluate it for this view's rows of the changed base rows, and
         # delete the rows that fail it in batches. The query snapshot doesn't see these deletes.
@@ -1978,10 +1978,10 @@ class TableVersion:
         with plan:
             for row_batch in plan:
                 for row in row_batch:
-                    # same as FilterNode: a predicate that fails to evaluate doesn't qualify
+                    # delete the row if it no longer satisfies the predicate, or if the predicate failed to evaluate
                     if row.has_exc(predicate_slot_idx) or not row[predicate_slot_idx]:
                         pks.append(row.pk)
-                        if len(pks) == batch_size:
+                        if len(pks) >= batch_size:
                             delete_pks()
         if len(pks) > 0:
             delete_pks()
