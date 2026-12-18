@@ -29,7 +29,7 @@
 Pixeltable is a database and orchestration system for AI applications.
 
 Declare your tables as Python classes, with model calls and media transformations as computed columns. Pixeltable
-runs them as data arrives, stores the results and serves them over HTTP. Your UI calls those routes.
+runs them as data arrives, stores the results, and serves them over HTTP. Your UI calls those routes.
 
 Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
@@ -39,9 +39,9 @@ hosted service.
 
 ## What can I do with Pixeltable
 
-### Backends for AI apps
+**Build backends for AI apps**
 
-Each served over HTTP from a single source file.
+Database, orchestration, and HTTP serving from one source file. Your UI calls the routes.
 
 - [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
 - [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
@@ -49,7 +49,9 @@ Each served over HTTP from a single source file.
 - Complex orchestration pipelines involving media files and documents
 - Structured data from PDFs and scans
 
-### Dataset curation and evals for ML
+**Curate ML datasets**
+
+Database and orchestration, then share the table and export for training and evals.
 
 - Model and prompt evals with LLM judges
 - Golden sets from production traces
@@ -63,7 +65,7 @@ Each served over HTTP from a single source file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-python-dark.svg">
-  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-python-light.svg">
+  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity, and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents, and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate, or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-python-light.svg">
 </picture>
 
 </details>
@@ -72,7 +74,7 @@ Each served over HTTP from a single source file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-typescript-dark.svg">
-  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (summarize: pxt.fn('udfs.summarize') calls a project UDF by its path)." src="docs/readme-images/what-is-pixeltable-typescript-light.svg">
+  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity, and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents, and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate, or iterator (summarize: pxt.fn('udfs.summarize') calls a project UDF by its path)." src="docs/readme-images/what-is-pixeltable-typescript-light.svg">
 </picture>
 
 </details>
@@ -100,7 +102,7 @@ It also comes with built-in [document chunking](https://docs.pixeltable.com/sdk/
 **AI-optimal developer experience**
 
 - the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
-Antigravity, Codex and Cursor to write Pixeltable apps
+Antigravity, Codex, and Cursor to write Pixeltable apps
 - Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
 - low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
 - all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
@@ -117,7 +119,7 @@ to SQLAlchemy.
 Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
-## AI application examples
+## Building backends for AI apps
 
 Pixeltable lets you create serving backends for online applications that deal with media data and/or have
 complex orchestration logic:
@@ -144,7 +146,7 @@ search them with text queries, which match both the transcript and the video fra
 
 We create a table `Videos` with computed columns for audio extraction and Whisper transcription:
 - When inserting a row into the `Videos` table, you only pass in the video (as a local file path or URI).
-- Pixeltable then extracts its audio, runs Whisper on the audio and stores both results in the row.
+- Pixeltable then extracts its audio, runs Whisper on the audio, and stores both results in the row.
 
 ```python
 import pixeltable as pxt
@@ -172,7 +174,7 @@ We do sentence splitting of the transcript and frame extraction on the original 
 that are automatically kept in sync with their base table):
 - `Sentences` has one row per sentence of each transcript
 - `Frames` has one row per second of video
-- When inserting, updating or deleting rows in the `Videos` table, Pixeltable automatically keeps the `Sentences`
+- When inserting, updating, or deleting rows in the `Videos` table, Pixeltable automatically keeps the `Sentences`
   and `Frames` views in sync.
 - This includes updating the embedding indexes created in the views, so there is no need for a separate vector db.
 
@@ -261,7 +263,7 @@ run locally, so there's no API key to set. From the folder with `video_app.py`, 
 pip install -U 'pixeltable[serve]' openai-whisper transformers spacy
 python -m spacy download en_core_web_sm     # string_splitter() splits sentences with this model
 pxt init                                    # makes this folder a project
-pxt schema update video_app.py video_app    # creates the table, the two views and their indexes
+pxt schema update video_app.py video_app    # creates the table, the two views, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `talk.mp4` with your video:
@@ -300,7 +302,7 @@ materialized views are tables that are automatically kept in sync with their bas
 - `Chunks` has one row per sentence, with its page number
 - `Pages` has one row per page, rendered as an image
 - Pixeltable keeps both views and their embedding indexes in sync with the `Documents` table.
-- `pxt.Document` columns also accept HTML, Markdown, Office and text files. This example accepts only PDFs, because
+- `pxt.Document` columns also accept HTML, Markdown, Office, and text files. This example accepts only PDFs, because
   `document_splitter()` renders page images only for PDFs: any other format fails the insert.
 
 ```python
@@ -400,7 +402,7 @@ run:
 pip install -U 'pixeltable[serve]' torch transformers spacy
 python -m spacy download en_core_web_sm     # document_splitter() splits sentences with this model
 pxt init                                    # makes this folder a project
-pxt schema update pdf_app.py pdf_app        # creates the table, the two views and their indexes
+pxt schema update pdf_app.py pdf_app        # creates the table, the two views, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `report.pdf` with your PDF:
@@ -426,7 +428,7 @@ Complete source file: [pdf_app.py](https://github.com/pixeltable/pixeltable/blob
 
 We're creating a serving system for an application that allows users to upload images and search them with text
 queries, including queries for small details. The steps:
-- Create a table to store user images, caption them and index them
+- Create a table to store user images, caption them, and index them
 - Add a view on top of that table that splits each image into tiles and indexes them
 - Add a service with endpoints for image upload and search
 - Use the CLI to create physical tables in the db and start the service
@@ -535,7 +537,7 @@ You need Python 3.11 or later. BLIP and CLIP run locally, so there's no API key 
 ```bash
 pip install -U 'pixeltable[serve]' torch transformers
 pxt init                                    # makes this folder a project
-pxt schema update image_app.py image_app    # creates the table, the view and their indexes
+pxt schema update image_app.py image_app    # creates the table, the view, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `photo.jpg` with your image:
@@ -558,7 +560,7 @@ Complete source file: [image_app.py](https://github.com/pixeltable/pixeltable/bl
 and query, and calls from TypeScript. For larger applications, browse
 [complete apps](https://github.com/pierrebrunelle/awesome-pixeltable-apps).
 
-## Why use Pixeltable for the backend
+## Why use Pixeltable to build backends for AI apps
 
 **A minimal stack to own**
 
@@ -578,15 +580,15 @@ orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
 
 
 
-## ML examples
+## Curating ML datasets
 
 Pixeltable lets you build multimodal datasets and curate them for training and evals:
-- **Ingest** samples from CSV, Parquet, pandas or Hugging Face datasets, with media referenced by URL or path
+- **Ingest** samples from CSV, Parquet, pandas, or Hugging Face datasets, with media referenced by URL or path
 - **Preprocess** in computed columns: resize and crop images, extract video frames and audio, chunk documents
 - **Pre-label** with models: classifiers, object detectors, segmentation and captioning models, LLMs and VLMs
 - **Curate**: filter on model scores and metadata, find near-duplicates with embedding search, draw stratified samples
 - **Evaluate** models: store predictions next to the ground truth, compute per-sample and aggregate metrics such as mAP
-- **Freeze** a training set as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet or FiftyOne
+- **Freeze** a training set as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet, or FiftyOne
 - **Incrementally add new samples** to a dataset: computed columns are automatically updated.
 
 
@@ -607,7 +609,7 @@ The steps:
 We create a table `Photos` for labeled photos, with a computed column that scores each photo with our own model:
 - `rate_quality()` is a user-defined function (UDF) that runs your model on batches of 32 images.
 - When inserting a row into the `Photos` table, you pass in the image and its label.
-- Pixeltable then converts the image to RGB, resizes it to 224x224 pixels, scores it with `rate_quality()` and stores
+- Pixeltable then converts the image to RGB, resizes it to 224x224 pixels, scores it with `rate_quality()`, and stores
   the score in the row.
 
 ```python
@@ -716,7 +718,7 @@ Complete source files:
 
 </details>
 
-## Why use Pixeltable for ML
+## Why use Pixeltable to curate ML datasets
 
 **Automatic data lineage and observability**
 
@@ -762,7 +764,7 @@ storing and indexing table data and creating serving endpoints.
 An example would be a UDF that makes a deposit to a user's bank account. This is best handled by a workflow system
 such as Temporal.
 
-If you use Pinecone, Postgres, LangGraph or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
+If you use Pinecone, Postgres, LangGraph, or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
 the same work looks in Pixeltable.
 
 
@@ -772,8 +774,8 @@ the same work looks in Pixeltable.
 <summary>Do I have to replace my Postgres database?</summary>
 
 No. Pixeltable runs next to your existing database, and the two aren't connected: you move data between them as
-between any two databases. `pxt.io` imports SQL query results, CSV, Parquet and other formats, and `export_sql()`,
-`export_parquet()` and `to_pytorch_dataset()` copy a table or query out.
+between any two databases. `pxt.io` imports SQL query results, CSV, Parquet, and other formats, and `export_sql()`,
+`export_parquet()`, and `to_pytorch_dataset()` copy a table or query out.
 
 </details>
 
@@ -781,7 +783,7 @@ between any two databases. `pxt.io` imports SQL query results, CSV, Parquet and 
 <summary>Where is my data stored?</summary>
 
 Locally, the first `pxt` command starts a background process with Pixeltable's own PostgreSQL. Media files go to local
-disk or to [your own S3, GCS or Azure bucket](https://docs.pixeltable.com/integrations/cloud-storage). Media columns
+disk or to [your own S3, GCS, or Azure bucket](https://docs.pixeltable.com/integrations/cloud-storage). Media columns
 also accept URLs, such as `s3://` URLs: Pixeltable keeps the reference and downloads the file into a local cache when
 it needs it.
 [How it works](https://docs.pixeltable.com/overview/how-it-works#the-catalog)
