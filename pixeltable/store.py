@@ -904,21 +904,20 @@ class StoreBase:
             if re.search(rf'\b{re.escape(store_idx_name)}\b', msg):
                 raise self._index_row_size_error(idx_info) from e
 
-    def _versions_clause(self, versions: list[int | None], match_on_vmin: bool) -> sql.ColumnElement[bool]:
-        """Return filter for base versions"""
-        assert self.tbl_version.get().is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
-        v = versions[0]
-        if v is None:
-            # we're looking at live rows
-            clause = sql.and_(
-                self.v_min_col <= self.tbl_version.get().version, self.v_max_col == schema.Table.MAX_VERSION
-            )
+    def _changed_rows_clause(self, changed_tbl_ids: set[UUID], match_on_vmin: bool) -> sql.ColumnElement[bool]:
+        """Return a filter for the rows of this table and its bases: the rows created (match_on_vmin) or retired at the
+        current version of a table in changed_tbl_ids, and the live rows of every other table up to the last of them.
+        """
+        tv = self.tbl_version.get()
+        assert tv.is_data_versioned
+        if tv.id in changed_tbl_ids:
+            clause = self.v_min_col == tv.version if match_on_vmin else self.v_max_col == tv.version
         else:
-            # we're looking at a specific version
-            clause = self.v_min_col == v if match_on_vmin else self.v_max_col == v
-        if len(versions) == 1:
+            clause = sql.and_(self.v_min_col <= tv.version, self.v_max_col == schema.Table.MAX_VERSION)
+        remaining_ids = changed_tbl_ids - {tv.id}
+        if len(remaining_ids) == 0:
             return clause
-        return sql.and_(clause, self.base._versions_clause(versions[1:], match_on_vmin))
+        return sql.and_(clause, self.base._changed_rows_clause(remaining_ids, match_on_vmin))
 
     def delete_rows(self, where_clause: sql.ColumnElement[bool] | None) -> int:
         """Delete rows in an operational table. Use soft_delete_rows for data-versioned tables."""
@@ -936,7 +935,7 @@ class StoreBase:
     def soft_delete_rows(
         self,
         current_version: int,
-        base_versions: list[int | None],
+        changed_bases: list[catalog.TableVersionHandle],
         match_on_vmin: bool,
         where_clause: sql.ColumnElement[bool] | None,
     ) -> int:
@@ -945,10 +944,8 @@ class StoreBase:
 
         Also: populate the undo columns
         Args:
-            base_versions: if non-None, join only to base rows that were created at that version,
-                otherwise join to rows that are live in the base's current version (which is distinct from the
-                current_version parameter)
-            match_on_vmin: if True, match exact versions on v_min; if False, match on v_max
+            changed_bases: the bases whose rows the write changed; only rows derived from the rows that the write
+                created (match_on_vmin) or retired in them are affected
             where_clause: if not None, also apply where_clause
         Returns:
             number of deleted rows
@@ -960,8 +957,10 @@ class StoreBase:
         where_clause = sql.true() if where_clause is None else where_clause
         version_clause = sql.and_(self.v_min_col < current_version, self.v_max_col == schema.Table.MAX_VERSION)
         rowid_join_clause = self._rowid_join_predicate()
-        base_versions_clause = (
-            sql.true() if len(base_versions) == 0 else self.base._versions_clause(base_versions, match_on_vmin)
+        changed_bases_clause = (
+            sql.true()
+            if len(changed_bases) == 0
+            else self.base._changed_rows_clause({b.id for b in changed_bases}, match_on_vmin)
         )
         set_clause: dict[sql.Column, int | sql.Column] = {self.v_max_col: current_version}
         for index_info in self.tbl_version.get().idxs_by_name.values():
@@ -978,7 +977,7 @@ class StoreBase:
             .where(where_clause)
             .where(version_clause)
             .where(rowid_join_clause)
-            .where(base_versions_clause)
+            .where(changed_bases_clause)
         )
         log_explain(_logger, stmt, conn)
         status = conn.execute(stmt)
