@@ -114,8 +114,9 @@ Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, als
 
 Pixeltable lets you build backends for online applications that deal with media data and/or have
 complex orchestration logic:
-- Create table structures, custom logic, and HTTP services programmatically, in Python source files.
-- Use the CLI to create tables in your database and start and stop services, from the source files.
+
+- **Create table structures, custom logic, and HTTP services** programmatically, in Python source files
+- **Use the CLI** to create tables in your database and start and stop services, from the source files
 
 Pixeltable syntax is very compact, and we can implement each of the sample applications in a single source file
 that ties together the data schema, custom logic, and services.
