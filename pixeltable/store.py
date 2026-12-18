@@ -900,16 +900,21 @@ class StoreBase:
         """Match rows created (match_on_vmin) or retired at the current version of each listed table.
         Join through the live rows of any intervening bases.
         """
-        tv = self.tbl_version.get()
-        assert tv.is_data_versioned
-        if tv.id in tbl_ids_to_filter_by:
-            clause = self.v_min_col == tv.version if match_on_vmin else self.v_max_col == tv.version
-        else:
-            clause = sql.and_(self.v_min_col <= tv.version, self.v_max_col == schema.Table.MAX_VERSION)
-        remaining_ids = tbl_ids_to_filter_by - {tv.id}
-        if len(remaining_ids) == 0:
-            return clause
-        return sql.and_(clause, self.base._changed_rows_clause(remaining_ids, match_on_vmin))
+        assert len(tbl_ids_to_filter_by) > 0
+        clauses: list[sql.ColumnElement[bool]] = []
+        remaining_ids = set(tbl_ids_to_filter_by)
+        store: StoreBase | None = self
+        while len(remaining_ids) > 0:
+            assert store is not None
+            tv = store.tbl_version.get()
+            assert tv.is_data_versioned
+            if tv.id in remaining_ids:
+                clauses.append(store.v_min_col == tv.version if match_on_vmin else store.v_max_col == tv.version)
+                remaining_ids.remove(tv.id)
+            else:
+                clauses.append(sql.and_(store.v_min_col <= tv.version, store.v_max_col == schema.Table.MAX_VERSION))
+            store = store.base
+        return sql.and_(*clauses)
 
     def delete_rows(self, where_clause: sql.ColumnElement[bool] | None) -> int:
         """Delete rows in an operational table. Use soft_delete_rows for data-versioned tables."""
