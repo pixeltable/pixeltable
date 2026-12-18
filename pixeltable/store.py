@@ -282,28 +282,20 @@ class StoreBase:
         return sql.text('(pg_current_xact_id()::text::bigint)')
 
     def current_xact_id_clause(self) -> sql.ColumnElement[bool]:
-        """Return a predicate that matches the rows inserted or updated in the current transaction.
-
-        View propagation uses it to find the rows that the write wrote. It also matches rows that earlier statements
-        of the same transaction wrote, so an operation must not write and propagate the same table more than once in
-        a transaction.
-        """
+        """Return an xact_id predicate that matches the rows inserted or updated in the current transaction."""
         assert self.xact_id_col is not None
         return self.xact_id_col == self._current_xact_id_sql()
 
     @classmethod
     def add_xact_id_col(cls, tbl_id: UUID, is_view: bool) -> None:
-        """Add the xact_id column and its index to the store table, if they don't exist.
-
-        Existing rows get NULL. Adding the column without a default and setting the default separately keeps both
-        statements catalog-only, without a table rewrite.
-        """
+        """Add the xact_id column and its index to the store table, if they don't exist."""
         conn = get_runtime().conn
         assert conn is not None
         get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
         store_name = cls.storage_name(tbl_id, is_view)
         col_name = cls.XACT_ID_COL_NAME
         conn.execute(sql.text(f'ALTER TABLE {store_name} ADD COLUMN IF NOT EXISTS {col_name} BIGINT NULL'))
+        # set default in a separate statement, in order to avoid filling the new column
         conn.execute(
             sql.text(f'ALTER TABLE {store_name} ALTER COLUMN {col_name} SET DEFAULT {cls._current_xact_id_sql().text}')
         )
