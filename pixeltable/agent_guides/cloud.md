@@ -66,13 +66,14 @@ file_cache_gb = 5
 
 ## Deploying
 
-To deploy, run `pxt db update`, then `pxt schema update`, then `pxt service update`.
+To deploy, run `pxt db update`, then `pxt schema update`, then `pxt service update`. A database that runs the default
+image needs only the last two.
 
 - `pxt db update` uploads the project files and applies the entry's settings and capacity.
 - `pxt db update` rebuilds the image when `uv.lock`, `requirements.txt`, `pyproject.toml`, the Python version, the
   system packages or the Pixeltable version has changed.
 - `pxt db update` creates no tables and starts no services.
-- The first `pxt db update` for a URI creates the database.
+- The first `pxt db update` for a URI that names no database creates the database.
 - The upload contains `uv.lock`, `requirements.txt`, `pyproject.toml`, and the project files not excluded by
   `.gitignore`.
 - The entry's `include` and `exclude` keys adjust the selection by `.gitignore`.
@@ -89,19 +90,39 @@ To deploy, run `pxt db update`, then `pxt schema update`, then `pxt service upda
 - `pxt service retry` retries a failed service with the same code.
 - When a hosted service fails to start, `pxt service update` exits 1 with `next:` lines for `pxt service logs` and
   `pxt service retry`.
-- After fixing the service's code, run `pxt db update`, then `pxt service update`.
+- After fixing the service's code, run `pxt service update` on the default image, and otherwise `pxt db update`, then
+  `pxt service update`.
 - A change to the entry's settings alone, such as `vars` or a provider section, is applied without uploading the
   project.
 - On `PAYMENT_REQUIRED`, `PLAN_LIMIT` or `STORE_FULL`, the command prints Pixeltable Cloud's reason verbatim; a retry
   fails until the organization's plan, payment or storage changes.
-- `pxt schema update app.py pxt://acme:main/my_app` exits 1 and changes nothing while a project file with a UDF called
-  by the models differs from its uploaded copy; the `next:` line gives the `pxt db update` command.
-- `pxt service update app.py pxt://acme:main/my_app` refuses to start a service before the first `pxt db update`, and
-  while the project differs from the version applied by the last `pxt db update`.
+- After the first `pxt db update`, `pxt schema update app.py pxt://acme:main/my_app` exits 1 and changes nothing while
+  a project file with a UDF called by the models differs from its uploaded copy; the `next:` line gives the
+  `pxt db update` command.
+- After the first `pxt db update`, `pxt service update app.py pxt://acme:main/my_app` refuses to start a service while
+  the project differs from the version applied by the last `pxt db update`.
 - `pxt service update` waits until each started service answers requests.
 - `pxt service restart pxt://acme:main/my_app/ingest` restarts a hosted service on its current code;
-  `pxt service update` moves it to the code of the last `pxt db update`.
+  `pxt service update` moves it to the project's current code on the default image, and otherwise to the code of the
+  last `pxt db update`.
 - `pxt service run` refuses a `pxt://` target: it serves from the local process only.
+
+### Before the first `pxt db update`
+
+- `pxt org create`, `pxt new` and the dashboard create databases that run the default image until their first
+  `pxt db update`.
+- The default image has Pixeltable, the SDKs of the model providers, CPU-only PyTorch with `transformers` and
+  `sentence-transformers`, and `ffmpeg`.
+- On the default image, `pxt schema update` and `pxt service update` upload the project files themselves, so a deploy
+  needs no `pxt db update`.
+- The upload carries no settings and keeps the database's capacity.
+- Each upload restarts the database.
+- On the default image, both commands exit 1 when the project declares what the image lacks: a package in
+  `requirements.txt` or in the `[project].dependencies` of `pyproject.toml`, a setting in the project configuration,
+  `uv_options`, a `system_dependencies` package, or another `python_version`. The `next:` line gives the
+  `pxt db update` command.
+- Packages are compared by name, and the image's version runs, whatever version the project asks for.
+- `pxt db update` builds an image from the project, and from then on the database does not run the default image.
 
 ## Secrets
 

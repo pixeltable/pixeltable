@@ -152,11 +152,29 @@ A hosted database runs three things that come from your project, and they move i
   rebuild, and the database restarts with them.
 
 So editing a UDF costs an upload, adding a dependency to `pyproject.toml` costs a build, and a settings change costs
-only a restart. All three are `pxt db update`. It works out which happened.
+only a restart. After the first `pxt db update`, all three are `pxt db update`, and it works out which happened. Before
+it, `pxt schema update` and `pxt service update` upload an edited UDF themselves ([Before the first `pxt db update`](#before-the-first-pxt-db-update)).
 
 The image gets its packages from `uv.lock` or `requirements.txt`. Without either, `pxt db update` warns, and the image has Pixeltable only. That is enough for the generated `app.py`. List anything else `app.py` imports in one of those files.
 
 `[[pixeltable.database]]` in `pixeltable.toml` declares which files are selected, what the image includes, the CPU, memory, disk, and worker counts, and each service's resources. See the [cloud configuration reference](/platform/cli#cloud-configuration-reference).
+
+### Before the first `pxt db update`
+
+`pxt org create`, `pxt new` and the dashboard create databases that run the default image until their first `pxt db update`. The default image has Pixeltable, the SDKs of the model providers that Pixeltable integrates with (OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Fireworks, Replicate, Voyage, fal and Ollama), CPU-only PyTorch with `transformers` and `sentence-transformers`, and `ffmpeg`. On such a database, `pxt schema update` and `pxt service update` upload the project files themselves:
+
+```bash
+pxt schema update app.py pxt://org:main
+pxt service update app.py pxt://org:main
+```
+
+They send the files alone, the database keeps its size, and each upload restarts the database. Both commands stop and ask for `pxt db update`, which builds an image from the project, in these cases:
+
+- `requirements.txt` or the `[project].dependencies` of `pyproject.toml` declares a package that the default image does not have. Packages are compared by name: a version that the project asks for and the image does not have still uploads, and the image's version runs.
+- The project configuration has settings, such as a provider's `base_url` or the `vars` of the database entry. The default image gets no settings.
+- The database entry sets `uv_options`, a `system_dependencies` package that the default image does not have, or another `python_version`.
+
+After the first `pxt db update`, the table below applies.
 
 ## What to run after a change
 
