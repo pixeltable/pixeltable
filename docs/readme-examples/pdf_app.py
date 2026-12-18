@@ -1,8 +1,6 @@
 import pixeltable as pxt
+import pixeltable.functions as pxtf
 from fastapi import FastAPI
-from pixeltable.functions.document import document_splitter
-from pixeltable.functions.huggingface import clip
-from pixeltable.functions.uuid import uuid7
 from pixeltable.serving import FastAPIRouter
 
 TableModel = pxt.model_base()
@@ -13,23 +11,25 @@ TableModel = pxt.model_base()
 
 class Documents(TableModel, name='documents'):
     # an auto-generated id as primary key
-    id = pxt.Column(value=uuid7(), primary_key=True)
+    id = pxt.Column(value=pxtf.uuid.uuid7(), primary_key=True)
 
     # input column
     doc: pxt.Document
 
 
 # CLIP embeds text and images in one vector space, so a text query finds pages too
-clip_embed = clip.using(model_id='openai/clip-vit-base-patch32')
+clip_embed = pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')
 
 
 class Chunks(
     TableModel,
     name='chunks',
     base=Documents,
-    # document_splitter() adds the columns Chunks.text and Chunks.page;
+    # document_splitter() adds these columns:
+    #   text: pxt.String
+    #   page: pxt.Int | None
     # we want to split on sentences because CLIP reads only the first 77 tokens of a text
-    iterator=document_splitter(Documents.doc, separators='page,sentence', metadata='page'),
+    iterator=pxtf.document.document_splitter(Documents.doc, separators='page,sentence', metadata='page'),
 ):
     # we're adding an embedding index on the 'text' column
     __indexes__ = [pxt.EmbeddingIndex(text, embedding=clip_embed)]
@@ -39,8 +39,10 @@ class Pages(
     TableModel,
     name='pages',
     base=Documents,
-    # with elements=['image'], document_splitter() adds the columns Pages.image and Pages.page
-    iterator=document_splitter(Documents.doc, separators='page', elements=['image'], metadata='page'),
+    # with elements=['image'], document_splitter() adds these columns:
+    #   image: pxt.Image
+    #   page: pxt.Int | None
+    iterator=pxtf.document.document_splitter(Documents.doc, separators='page', elements=['image'], metadata='page'),
 ):
     # we're adding an embedding index on the 'image' column
     __indexes__ = [pxt.EmbeddingIndex(image, embedding=clip_embed)]
