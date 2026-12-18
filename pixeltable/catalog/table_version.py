@@ -2256,15 +2256,6 @@ class TableVersion:
         return self._tbl_md.is_data_versioned
 
     @property
-    def tracks_xact_ids(self) -> bool:
-        """True if the store table has an xact_id column: an operational table with mutable views.
-
-        AddBaseXactIdColOp adds the column in a finalization transaction after the first mutable view's metadata
-        commits, and _delete_table() drops it with the last mutable view's metadata.
-        """
-        return not self.is_data_versioned and len(self.mutable_views) > 0
-
-    @property
     def has_default_idxs(self) -> bool:
         """Whether eligible columns of this table get a default B-tree index.
 
