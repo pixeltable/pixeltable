@@ -755,11 +755,11 @@ Postgres service.
 Pixeltable runs models over large datasets, but TPC-DS-style queries that scan and aggregate billions of rows belong
 in a data warehouse.
 
-**You need to control the exact path of every byte through your system**\
+**You need to control the exact path of every byte through your system.**\
 Pixeltable gives you complete control over your application/domain logic, but comes with its own set of components for
 storing and indexing table data and creating serving endpoints.
 
-**You need custom UDFs with exactly-once semantics**\
+**You need custom UDFs with exactly-once semantics.**\
 An example would be a UDF that makes a deposit to a user's bank account. This is best handled by a workflow system
 such as Temporal.
 
