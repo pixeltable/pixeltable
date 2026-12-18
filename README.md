@@ -1,23 +1,28 @@
 <p align="center">
-  <img alt="Pixeltable" src="docs/_hero/logo-p-light.svg#gh-light-mode-only" width="80">
-  <img alt="Pixeltable" src="docs/_hero/logo-p-dark.svg#gh-dark-mode-only" width="80">
+  <img alt="Pixeltable" src="docs/_hero/logo-p-light.svg#gh-light-mode-only" height="170">
+  <img alt="Pixeltable" src="docs/_hero/logo-p-dark.svg#gh-dark-mode-only" height="170">
 </p>
 
-# Pixeltable
+<h1 align="center">Pixeltable</h1>
 
-[**Quickstart**](https://docs.pixeltable.com/overview/quick-start) |
-[**Documentation**](https://docs.pixeltable.com/) |
-[**CLI**](https://docs.pixeltable.com/platform/cli) |
-[**Cloud**](https://docs.pixeltable.com/cloud) |
-[**Discord**](https://discord.gg/QPyqFYx2UN) |
-[**For agents**](https://www.pixeltable.com/get-started.md)
+<p align="center">
+  <a href="https://opensource.org/licenses/Apache-2.0"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-0530AD.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml?query=branch%3Amain"><img alt="tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml/badge.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml?query=branch%3Amain"><img alt="pip-install-tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml/badge.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml?query=branch%3Amain"><img alt="stress-tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml/badge.svg"></a>
+  <a href="https://pypi.org/project/pixeltable/"><img alt="PyPI Package" src="https://img.shields.io/pypi/v/pixeltable?color=4D148C"></a>
+  <a href="https://pypi.org/project/pixeltable/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/pixeltable"></a>
+</p>
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-0530AD.svg)](https://opensource.org/licenses/Apache-2.0)
-[![tests status](https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml?query=branch%3Amain)
-[![pip-install-tests status](https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml?query=branch%3Amain)
-[![stress-tests status](https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml?query=branch%3Amain)
-[![PyPI Package](https://img.shields.io/pypi/v/pixeltable?color=4D148C)](https://pypi.org/project/pixeltable/)
-[![Python](https://img.shields.io/pypi/pyversions/pixeltable)](https://pypi.org/project/pixeltable/)
+<div align="center">
+  <a href="https://docs.pixeltable.com/">Documentation</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://discord.gg/QPyqFYx2UN">Discord</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://docs.pixeltable.com/platform/cli">CLI</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://docs.pixeltable.com/cloud">Cloud</a>
+</div>
 
 Pixeltable is a database and orchestration system for AI applications.
 
@@ -28,17 +33,20 @@ Pixeltable is open source, built by the co-creators of Apache Parquet and Apache
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
 hosted service.
 
+### [Quickstart →](https://docs.pixeltable.com/overview/quick-start)
+
 ## What can I do with Pixeltable
 
-**Backends for generative AI apps**\
-[Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
-[agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows), AI image and
-video generation, complex orchestration pipelines involving media files and documents, structured data from PDFs and scans, each served over HTTP from a single source file.
-
-**Dataset curation and evals for ML**\
-Model and prompt evals with LLM judges, golden sets from production traces,
-synthetic fine-tuning data,
-[versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch).
+| | |
+| --- | --- |
+| **Apps** | [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend): chunk PDFs and scans, embed the chunks, and search them over HTTP. |
+| | [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows): store each tool call and its result on the message row. |
+| | Generate images and video, and serve the results over HTTP from the same application file. |
+| | Extract structured data from PDFs and scans. |
+| | Run orchestration pipelines over media files and documents. |
+| **ML** | Run model and prompt evals with LLM judges. |
+| | Keep golden sets from production traces, and generate synthetic fine-tuning data. |
+| | Export [versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch). |
 
 ## What is Pixeltable
 
