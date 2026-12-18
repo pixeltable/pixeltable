@@ -37,16 +37,22 @@ hosted service.
 
 ## What can I do with Pixeltable
 
-| | |
-| --- | --- |
-| **Apps** | [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend): chunk PDFs and scans, embed the chunks, and search them over HTTP. |
-| | [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows): store each tool call and its result on the message row. |
-| | Generate images and video, and serve the results over HTTP from the same application file. |
-| | Extract structured data from PDFs and scans. |
-| | Run orchestration pipelines over media files and documents. |
-| **ML** | Run model and prompt evals with LLM judges. |
-| | Keep golden sets from production traces, and generate synthetic fine-tuning data. |
-| | Export [versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch). |
+### Backends for AI apps
+
+Each served over HTTP from a single source file.
+
+- [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
+- [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
+- AI image and video generation
+- Complex orchestration pipelines involving media files and documents
+- Structured data from PDFs and scans
+
+### Dataset curation and evals for ML
+
+- Model and prompt evals with LLM judges
+- Golden sets from production traces
+- Synthetic fine-tuning data
+- [Versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch)
 
 ## What is Pixeltable
 
@@ -109,7 +115,7 @@ to SQLAlchemy.
 Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
-## Gen AI application examples
+## AI application examples
 
 Pixeltable lets you create serving backends for online applications that deal with media data and/or have
 complex orchestration logic:
@@ -550,7 +556,7 @@ Complete source file: [image_app.py](https://github.com/pixeltable/pixeltable/bl
 and query, and calls from TypeScript. For larger applications, browse
 [complete apps](https://github.com/pierrebrunelle/awesome-pixeltable-apps).
 
-## Why use Pixeltable to build Gen AI application services
+## Why use Pixeltable to build AI application services
 
 **A minimal stack to own**
 
