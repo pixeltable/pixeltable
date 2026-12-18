@@ -181,7 +181,6 @@ class TableVersion:
     """
 
     # number of rows per delete statement, when the rows to delete are identified in Python
-    _DELETE_BATCH_SIZE = 10_000
 
     key: TableVersionKey
 
@@ -1967,6 +1966,7 @@ class TableVersion:
         assert sql_node is not None
         sql_node.set_stream_results(True)
         rowid_cols = self.store_tbl.rowid_columns()
+        batch_size = exec.MAX_KEY_LOOKUP_BIND_PARAMS // len(rowid_cols)
         result = UpdateStatus()
         pks: list[tuple] = []
 
@@ -1981,8 +1981,8 @@ class TableVersion:
                     # same as FilterNode: a predicate that fails to evaluate doesn't qualify
                     if row.has_exc(predicate_slot_idx) or not row[predicate_slot_idx]:
                         pks.append(row.pk)
-                if len(pks) >= self._DELETE_BATCH_SIZE:
-                    delete_pks()
+                        if len(pks) == batch_size:
+                            delete_pks()
         if len(pks) > 0:
             delete_pks()
         return result
