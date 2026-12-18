@@ -1,8 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/apreshill/pixeltable/readme-product/docs/_hero/logo-p-dark.svg">
-    <img alt="Pixeltable" src="https://raw.githubusercontent.com/apreshill/pixeltable/readme-product/docs/_hero/logo-p-light.svg" width="80">
-  </picture>
+  <img alt="Pixeltable" src="docs/_hero/logo-p-light.svg#gh-light-mode-only" width="80">
+  <img alt="Pixeltable" src="docs/_hero/logo-p-dark.svg#gh-dark-mode-only" width="80">
 </p>
 
 # Pixeltable
