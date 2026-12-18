@@ -88,6 +88,34 @@ WRITE_OPS: TableOps = (
     ('drop_table', 0.25),
 )
 
+# Table operations that can be performed by OperationalTableOps, in the same way as READ_OPS and WRITE_OPS.
+OPERATIONAL_READ_OPS: TableOps = (
+    # a point read by primary key, on a few hot keys shared by all workers
+    ('query_hot_row', 30),
+    # reads that scan the whole table
+    ('query', 5),
+    ('count_rows', 5),
+)
+
+OPERATIONAL_WRITE_OPS: TableOps = (
+    # point writes by primary key, on a few hot keys shared by all workers
+    ('update_hot_row', 15),
+    ('reinsert_hot_row', 5),
+    ('insert_hot_rows', 10),
+    ('upsert_hot_rows', 10),
+    # inserts of new keys, which make the tables grow
+    ('insert_rows', 30),
+    # writes that scan the whole table
+    ('update_rows', 10),
+    ('delete_rows', 10),
+    # schema changes; add_computed_column fills every row, which takes minutes on a large table
+    ('add_data_column', 3),
+    ('add_computed_column', 0.01),
+    ('drop_column', 2),
+    ('alter_column_nullable', 0.5),
+    ('drop_table', 0.005),
+)
+
 # Basic schema for all tables created by the random ops workloads. Additional columns may be added or removed as the
 # script progresses, but the basic columns (bc_*) will always be present.
 # For each non-nullable column, the script randomly decides whether to make it nullable.
@@ -155,6 +183,18 @@ class RandomTableOpsConfig(RandomOpsConfig):
             return 'num_versioned_base_tables and num_operational_base_tables must be non-negative'
         if self.num_versioned_base_tables + self.num_operational_base_tables == 0:
             return 'at least one of num_versioned_base_tables and num_operational_base_tables must be positive'
+        return super().validate()
+
+
+@dataclasses.dataclass
+class OperationalTableOpsConfig(RandomOpsConfig):
+    num_tables: int = 4  # number of tables to maintain (they will be occasionally dropped and recreated)
+    large_insert_freq: float = 0.02  # probability that insert_rows inserts a batch of large_insert_rows rows
+    large_insert_rows: int = 50_000
+
+    def validate(self) -> str | None:
+        if self.num_tables < 1:
+            return 'num_tables must be positive'
         return super().validate()
 
 
@@ -644,6 +684,99 @@ class RandomTableOps(RandomOps):
         return success(f'Dropped view {descr}.')
 
 
+class OperationalTableOps(RandomOps):
+    """
+    Runs random operations on operational tables with the primary key `id`.
+
+    The tables use a fixed pool of names, 'op_tbl_0' ... 'op_tbl_{n-1}'. An operation picks one at random, and if it
+    doesn't exist, creates it empty and then inserts INITIAL_ROWS (keys 0 ... 49), skipping the keys that other workers
+    have inserted since the table was created. The tables start small and grow through insert_rows, which
+    now and then inserts a large batch of rows, so that a long run reaches millions of rows per table. Since a table
+    has to survive long enough to grow, drop_table is rare.
+
+    The operations mix:
+    - point reads and writes by key on a few hot keys, which race with each other on the same rows;
+    - reads and writes that filter on a non-key column and scan the whole table, which run longer as the table grows;
+    - schema changes, of which add_computed_column fills every row and blocks the table for longer as it grows.
+    """
+
+    # TODO: measure and report the latency of each operation at several percentiles
+    # TODO: add short reads and writes that don't touch the hot rows, such as lookups by key instead of full scans
+
+    CONFIG_CLS = OperationalTableOpsConfig
+    KEY_COL = 'id'
+
+    config: OperationalTableOpsConfig
+
+    @classmethod
+    def table_ops(cls, config: RandomOpsConfig, read_only: bool) -> TableOps:
+        return OPERATIONAL_READ_OPS if read_only else OPERATIONAL_READ_OPS + OPERATIONAL_WRITE_OPS
+
+    def make_schema(self) -> dict[str, Any]:
+        # a primary key column must be non-nullable
+        return {**super().make_schema(), self.KEY_COL: pxt.Int}
+
+    def get_random_base_tbl(self) -> pxt.Table:
+        name = f'op_tbl_{random.randrange(self.config.num_tables)}'
+        t = pxt.get_table(name, if_not_exists='ignore')
+        if t is None:
+            t = pxt.create_table(
+                name, self.make_schema(), primary_key=self.KEY_COL, if_exists='ignore', _is_data_versioned=False
+            )
+            t.insert([{**row, self.KEY_COL: row['bc_int']} for row in INITIAL_ROWS], if_exists='ignore')
+        return t
+
+    def make_row(self, i: int) -> dict[str, Any]:
+        return {**super().make_row(i), self.KEY_COL: i}
+
+    def random_hot_keys(self) -> list[int]:
+        """Returns a random non-empty subset of the hot keys."""
+        return random.sample(range(self.config.num_hot_keys), random.randint(1, self.config.num_hot_keys))
+
+    def query_hot_row(self) -> OpResult:
+        t = self.get_random_tbl()
+        key = random.randrange(self.config.num_hot_keys)
+        rows = t.where(t.id == key).collect()
+        return success(f'Collected {len(rows)} rows from {self.tbl_descr(t)} where id == {key}.')
+
+    def insert_hot_rows(self) -> OpResult:
+        t = self.get_random_base_tbl()
+        keys = self.random_hot_keys()
+        status = t.insert([self.make_row(key) for key in keys], if_exists='ignore')
+        return success(
+            f'Inserted {status.row_count_stats.inserted_rows} rows into {self.tbl_descr(t)} '
+            f'for ids {keys}, skipping the existing ones.'
+        )
+
+    def upsert_hot_rows(self) -> OpResult:
+        t = self.get_random_base_tbl()
+        keys = self.random_hot_keys()
+        # batch_update() can't update media columns
+        rows = [{k: v for k, v in self.make_row(key).items() if k != 'bc_image'} for key in keys]
+        try:
+            status = t.batch_update(rows, if_not_exists='insert')
+        except pxt.RequestError as e:
+            if e.error_code != pxt.ErrorCode.CONSTRAINT_VIOLATION:
+                raise
+            # TODO(PXT-1930): remove once batch_update() handles a key that another worker inserts concurrently
+            return success(f'Could not upsert ids {keys} in {self.tbl_descr(t)}: another worker inserted one first.')
+        stats = status.row_count_stats
+        return success(
+            f'Updated {stats.updated_rows} and inserted {stats.inserted_rows} rows in {self.tbl_descr(t)} '
+            f'for ids {keys}.'
+        )
+
+    def insert_batch_size(self) -> int:
+        if random.uniform(0, 1) < self.config.large_insert_freq:
+            return self.config.large_insert_rows
+        return super().insert_batch_size()
+
+    def count_rows(self) -> OpResult:
+        t = self.get_random_tbl()
+        num_rows = t.count()
+        return success(f'{self.tbl_descr(t)} has {num_rows} rows.')
+
+
 def _print_op_stats_row(name: str, n_ops: int, n_errs: int) -> None:
     err_pct = (100.0 * n_errs / n_ops) if n_ops > 0 else 0.0
     print(f'{name:<22} {n_ops:>8} {n_errs:>8} {err_pct:>5.0f}%')
@@ -701,15 +834,22 @@ def make_parser() -> ArgumentParser:
     )
     parser.add_argument('--include-only', nargs='+', type=str, help='List of operations to include')
     parser.add_argument('--exclude', nargs='+', type=str, help='List of operations to exclude')
+    parser.add_argument(
+        '--operational',
+        action='store_true',
+        help='Run the workload on operational tables with a primary key, which grow to millions of rows in a long run, '
+        'instead of the workload on a mix of table types',
+    )
     parser.add_argument('-D', action='append', type=str, help='Override config parameter, e.g., -D random_img_freq=1.0')
     return parser
 
 
-def main(ops_cls: type[RandomOps]) -> None:
-    """Runs the workload of ops_cls on worker processes, as specified by the commandline."""
+def main() -> None:
+    """Runs the workload selected by the commandline on worker processes."""
     # TODO: Also provide a way to adjust the relative weights via commandline.
     parser = make_parser()
     args = parser.parse_args()
+    ops_cls: type[RandomOps] = OperationalTableOps if args.operational else RandomTableOps
 
     if args.workers < 1:
         print('`workers` must be at least 1')
@@ -793,4 +933,4 @@ def main(ops_cls: type[RandomOps]) -> None:
 
 
 if __name__ == '__main__':
-    main(RandomTableOps)
+    main()
