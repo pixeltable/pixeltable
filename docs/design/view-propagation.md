@@ -44,9 +44,9 @@ a new row with `v_min` set to the new version. So after a write at version `V`, 
 the rows with `v_min = V`, and the retired rows are the rows with `v_max = V`.
 
 The view load and update plans filter on these columns through the `created_at_current_version` and
-`deleted_at_current_version` arguments. The `changed_bases` argument of the `_propagate_*()` methods lists the bases
-whose changed rows to match; the plans read all visible rows of the other bases. It always includes the write target;
-an intermediate view is included only if it replaced rows.
+`deleted_at_current_version` arguments. For each base in `bases_to_filter_by`, the plan matches only rows created
+or retired by this write, depending on the operation. It joins against the live rows of all other bases. The list
+starts with the write target. When an intermediate view replaces rows, it adds itself to the list for its child views.
 
 Inserted rows get rowids from the table's `next_row_id` onwards, so every inserted rowid is at least
 `first_inserted_rowid`. This tells inserted rows apart from updated rows of the same version, which
@@ -106,12 +106,12 @@ current transaction only if the range holds rows that it wrote, or if the range 
 
 ### 3.2 Only the write target's rows are matched
 
-Every change to a view row results from a change to a row of the write target, the table the user wrote to. So every
-plan of every view in the tree filters on the write target's `xact_id`, and joins it through the intermediate views on
-the rowid. Intermediate views don't filter on their own `xact_id`: a view row that depends on a changed base column can
-lie under an intermediate row that didn't change.
+`bases_to_filter_by` contains only the write target. Each plan filters on the target's `xact_id` and joins through
+intermediate views on the rowid.
 
-So `changed_bases` holds only the write target: the intermediate views don't add themselves to it.
+For example, suppose `V` is a view of `T` and `W` is a view of `V`. An update to `T.x` can change a computed column
+in `W` without rewriting the corresponding row in `V`. Filtering on `V.xact_id` would skip that row and leave the
+computed column in `W` stale.
 
 ### 3.3 Delete
 

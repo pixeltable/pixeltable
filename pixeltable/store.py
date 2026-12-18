@@ -904,17 +904,17 @@ class StoreBase:
             if re.search(rf'\b{re.escape(store_idx_name)}\b', msg):
                 raise self._index_row_size_error(idx_info) from e
 
-    def _changed_rows_clause(self, changed_tbl_ids: set[UUID], match_on_vmin: bool) -> sql.ColumnElement[bool]:
-        """Return a filter for the rows of this table and its bases: the rows created (match_on_vmin) or retired at the
-        current version of a table in changed_tbl_ids, and the live rows of every other table up to the last of them.
+    def _changed_rows_clause(self, tbl_ids_to_filter_by: set[UUID], match_on_vmin: bool) -> sql.ColumnElement[bool]:
+        """Match rows created (match_on_vmin) or retired at the current version of each listed table.
+        Join through the live rows of any intervening bases.
         """
         tv = self.tbl_version.get()
         assert tv.is_data_versioned
-        if tv.id in changed_tbl_ids:
+        if tv.id in tbl_ids_to_filter_by:
             clause = self.v_min_col == tv.version if match_on_vmin else self.v_max_col == tv.version
         else:
             clause = sql.and_(self.v_min_col <= tv.version, self.v_max_col == schema.Table.MAX_VERSION)
-        remaining_ids = changed_tbl_ids - {tv.id}
+        remaining_ids = tbl_ids_to_filter_by - {tv.id}
         if len(remaining_ids) == 0:
             return clause
         return sql.and_(clause, self.base._changed_rows_clause(remaining_ids, match_on_vmin))
@@ -935,7 +935,7 @@ class StoreBase:
     def soft_delete_rows(
         self,
         current_version: int,
-        changed_bases: list[catalog.TableVersionHandle],
+        bases_to_filter_by: list[catalog.TableVersionHandle],
         match_on_vmin: bool,
         where_clause: sql.ColumnElement[bool] | None,
     ) -> int:
@@ -944,8 +944,8 @@ class StoreBase:
 
         Also: populate the undo columns
         Args:
-            changed_bases: the bases whose rows the write changed; only rows derived from the rows that the write
-                created (match_on_vmin) or retired in them are affected
+            bases_to_filter_by: If nonempty, only delete rows derived from rows created (match_on_vmin) or
+                retired at the current version of each listed base.
             where_clause: if not None, also apply where_clause
         Returns:
             number of deleted rows
@@ -957,10 +957,10 @@ class StoreBase:
         where_clause = sql.true() if where_clause is None else where_clause
         version_clause = sql.and_(self.v_min_col < current_version, self.v_max_col == schema.Table.MAX_VERSION)
         rowid_join_clause = self._rowid_join_predicate()
-        changed_bases_clause = (
+        base_rows_clause = (
             sql.true()
-            if len(changed_bases) == 0
-            else self.base._changed_rows_clause({b.id for b in changed_bases}, match_on_vmin)
+            if len(bases_to_filter_by) == 0
+            else self.base._changed_rows_clause({b.id for b in bases_to_filter_by}, match_on_vmin)
         )
         set_clause: dict[sql.Column, int | sql.Column] = {self.v_max_col: current_version}
         for index_info in self.tbl_version.get().idxs_by_name.values():
@@ -977,7 +977,7 @@ class StoreBase:
             .where(where_clause)
             .where(version_clause)
             .where(rowid_join_clause)
-            .where(changed_bases_clause)
+            .where(base_rows_clause)
         )
         log_explain(_logger, stmt, conn)
         status = conn.execute(stmt)
