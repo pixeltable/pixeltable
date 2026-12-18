@@ -589,7 +589,7 @@ Pixeltable lets you build multimodal datasets and curate them for training and e
 - **Incrementally add new samples** to a dataset: computed columns are automatically updated.
 
 
-### Example 1: using a custom model to identify image samples and create a Pytorch dataset
+### Example 1: using a custom model to identify image samples and create a PyTorch dataset
 
 <details>
 <summary><b>Steps</b></summary>
