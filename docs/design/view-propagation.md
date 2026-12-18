@@ -44,9 +44,9 @@ a new row with `v_min` set to the new version. So after a write at version `V`, 
 the rows with `v_min = V`, and the retired rows are the rows with `v_max = V`.
 
 The view load and update plans filter on these columns through the `created_at_current_version` and
-`deleted_at_current_version` arguments. The `base_versions` argument of the `_propagate_*()` methods lists, for each
-base, the version whose rows to match, or None to read all visible rows. The write target always has its version
-there; an intermediate view has one only if it replaced rows.
+`deleted_at_current_version` arguments. The `changed_bases` argument of the `_propagate_*()` methods lists the bases
+whose changed rows to match; the plans read all visible rows of the other bases. It always includes the write target;
+an intermediate view is included only if it replaced rows.
 
 Inserted rows get rowids from the table's `next_row_id` onwards, so every inserted rowid is at least
 `first_inserted_rowid`. This tells inserted rows apart from updated rows of the same version, which
@@ -111,7 +111,7 @@ plan of every view in the tree filters on the write target's `xact_id`, and join
 the rowid. Intermediate views don't filter on their own `xact_id`: a view row that depends on a changed base column can
 lie under an intermediate row that didn't change.
 
-In `base_versions`, only the write target's entry is not None. The intermediate views pass None to their views.
+So `changed_bases` holds only the write target: the intermediate views don't add themselves to it.
 
 ### 3.3 Delete
 
