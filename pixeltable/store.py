@@ -627,7 +627,7 @@ class StoreBase:
                             rowid = (next(rowids),) if rowids is not None else row.pk[:-1]
                             pk = (*rowid, v_min)
                         elif tbl_version.is_view:
-                            # a view row takes its rowid from its base row
+                            # an operational view inherits rowid from the base row
                             pk = row.pk
                         else:
                             pk = (uuid7(),)
@@ -818,11 +818,9 @@ class StoreBase:
         # This is a legitimate use case that is supported by data-versioned tables.
         # With an xact_id column, stmt always runs: view propagation finds the updated rows by their xact_id, even if
         # no store column of this table changes (e.g. when recomputing an unstored column with stored view dependents)
-        stmt = (
-            self._create_update_stmt([store_col_names[i] for i in set_col_idxs])
-            if len(set_col_idxs) > 0 or self.xact_id_col is not None
-            else None
-        )
+        stmt: sql.Update | None = None
+        if len(set_col_idxs) > 0 or self.xact_id_col is not None:
+            stmt = self._create_update_stmt([store_col_names[i] for i in set_col_idxs])
 
         table_rows: list[list[Any]] = []
         bind_params: list[dict[str, Any]] = []
