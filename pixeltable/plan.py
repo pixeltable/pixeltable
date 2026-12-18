@@ -1059,9 +1059,8 @@ class Planner:
         TODO: unify with create_view_load_plan()
 
         Args:
-            created_at_current_version: bases restricted to the rows created at their current version (on an
-                operational table: the rows written in the current transaction); the plan reads every other base at
-                its visible rows
+            created_at_current_version: the bases that the current write changed; of these, the plan reads only the
+                rows that the write inserted or updated; of the other bases, it reads all current rows
 
         Returns:
             root node of the plan, and the columns it computes
@@ -1106,8 +1105,9 @@ class Planner:
 
         Args:
             view: the view to populate
-            created_at_current_version: bases restricted to the rows created at their current version; the plan
-                reads every other base at its visible rows
+            created_at_current_version: the bases that the current write changed; of these, the plan reads only the
+                rows that the write inserted or updated (data-versioned: `v_min` is the base's current version;
+                operational: `xact_id` is the current transaction's id); of the other bases, it reads all current rows
             exclude_existing_rows: if True, skip base rows for which the view already has a row that was deleted at
                 the view's current version; for an operational view, any row
             min_rowid: if not None, read only rows whose base table rowid is at least min_rowid
