@@ -943,7 +943,8 @@ class StoreBase:
         Also: populate the undo columns
         Args:
             bases_to_filter_by: If nonempty, only delete rows derived from rows created (match_on_vmin) or
-                retired at the current version of each listed base.
+                retired at the current version of each listed base. If empty (this table is the write target),
+                where_clause alone selects the rows.
             where_clause: if not None, also apply where_clause
         Returns:
             number of deleted rows
