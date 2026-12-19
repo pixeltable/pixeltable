@@ -498,6 +498,8 @@
         <outline text="module|pixeltable.functions.openllm">
           <outline text="udf|pixeltable.functions.openllm.chat_completions" />
           <outline text="udf|pixeltable.functions.openllm.responses" />
+          <outline text="udf|pixeltable.functions.openllm.embeddings" />
+          <outline text="func|pixeltable.functions.openllm.invoke_tools" />
         </outline>
         <outline text="module|pixeltable.functions.openrouter">
           <outline text="udf|pixeltable.functions.openrouter.chat_completions" />
