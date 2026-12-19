@@ -5,8 +5,8 @@ Calling model providers in computed columns: keys, request options, replies, emb
 ## Modules and keys
 
 The provider modules under `pixeltable.functions` are `anthropic`, `bedrock`, `bfl`, `deepseek`, `fabric`, `fal`,
-`fireworks`, `gemini`, `groq`, `huggingface`, `jina`, `llama_cpp`, `mistralai`, `nebius`, `ollama`, `openai`,
-`openllm`, `openrouter`, `parallel`, `replicate`, `runwayml`, `together`, `twelvelabs`, `vllm`, `vlmrun`,
+`fireworks`, `gemini`, `groq`, `hopscotch`, `huggingface`, `jina`, `llama_cpp`, `mistralai`, `nebius`, `ollama`,
+`openai`, `openllm`, `openrouter`, `parallel`, `replicate`, `runwayml`, `together`, `twelvelabs`, `vllm`, `vlmrun`,
 `vlmrun_gateway`, `voyageai`, `whisper`, `whisperx` and `yolox`. A module's functions need the provider's SDK
 package; importing the module does not.
 
@@ -30,7 +30,8 @@ package; importing the module does not.
 - Without `PARALLEL_API_KEY`, `parallel` calls Parallel's free MCP endpoint, which needs the `mcp` package.
 - `OPENAI_BASE_URL`, or `base_url` in the `[openai]` section, points the `openai` functions at another
   OpenAI-compatible server, such as a LiteLLM proxy.
-- `DEEPSEEK_BASE_URL`, or `base_url` in the `[deepseek]` section, does the same for `deepseek`.
+- `DEEPSEEK_BASE_URL`, or `base_url` in the `[deepseek]` section, does the same for `deepseek`, and
+  `HOPSCOTCH_BASE_URL`, or `base_url` in the `[hopscotch]` section, for `hopscotch`.
 - `openllm` calls the local OpenLLM daemon at `http://127.0.0.1:8787/v1` and needs no key; `OPENLLM_BASE_URL`, or
   `base_url` in the `[openllm]` section, points it at another server.
 - A missing key fails the call, not the column definition: `` `openai` client not initialized: parameter `api_key`
@@ -114,7 +115,7 @@ These paths select the text of a reply:
 | `openai.chat_completions()` | `.choices[0].message.content`, a `String \| None` |
 | `openai.responses()` | `.output_text`, a `String \| None` |
 | `anthropic.messages()` | `.content.filter(lambda b: b.type == 'text')[0].text`, a `String \| None` |
-| `chat_completions()` of `deepseek`, `fabric`, `fireworks`, `groq`, `mistralai`, `nebius`, `openllm`, `openrouter`, `together`, `vlmrun` and `vlmrun_gateway`; `llama_cpp.create_chat_completion()` | `.choices[0].message.content` |
+| `chat_completions()` of `deepseek`, `fabric`, `fireworks`, `groq`, `hopscotch`, `mistralai`, `nebius`, `openllm`, `openrouter`, `together`, `vlmrun` and `vlmrun_gateway`; `llama_cpp.create_chat_completion()` | `.choices[0].message.content` |
 | `gemini.generate_content()` | `.candidates[0].content.parts[0].text` |
 | `bedrock.converse()` | `.output.message.content[0].text` |
 | `ollama.chat()`, `ollama.generate()` | `.message.content`, `.response` |

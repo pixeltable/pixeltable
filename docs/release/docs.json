@@ -117,6 +117,7 @@
                       "sdk/latest/fireworks",
                       "sdk/latest/gemini",
                       "sdk/latest/groq",
+                      "sdk/latest/hopscotch",
                       "sdk/latest/huggingface",
                       "sdk/latest/jina",
                       "sdk/latest/llama_cpp",

@@ -1079,6 +1079,11 @@ KNOWN_CONFIG_OPTIONS: dict[str, dict[str, Any]] = {
         'rate_limits': 'Per-model rate limits for Gemini API requests',
     },
     'hf': {'token': 'Hugging Face access token'},
+    'hopscotch': {
+        'api_key': 'Hopscotch API key',
+        'base_url': 'Hopscotch API base URL (default: https://api.hopscotchlabs.ai/v1)',
+        'rate_limit': 'Rate limit for Hopscotch API requests',
+    },
     'imagen': {'rate_limits': 'Per-model rate limits for Imagen API requests'},
     'groq': {'api_key': 'Groq API key', 'rate_limit': 'Rate limit for Groq API requests'},
     'jina': {'api_key': 'Jina AI API key', 'rate_limit': 'Rate limit for Jina AI API requests'},

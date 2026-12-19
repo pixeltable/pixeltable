@@ -458,6 +458,9 @@
           <outline text="udf|pixeltable.functions.groq.chat_completions" />
           <outline text="func|pixeltable.functions.groq.invoke_tools" />
         </outline>
+        <outline text="module|pixeltable.functions.hopscotch">
+          <outline text="udf|pixeltable.functions.hopscotch.chat_completions" />
+        </outline>
         <outline text="module|pixeltable.functions.huggingface">
         </outline>
         <outline text="module|pixeltable.functions.jina">
