@@ -922,9 +922,10 @@ class StoreBase:
         conn = get_runtime().conn
         assert conn is not None
         get_runtime().catalog.assert_rows_write_locked(self.tbl_version.get())
-        where_clause = sql.true() if where_clause is None else where_clause
-        # where_clause can reference the bases of a view, which requires joining them
-        stmt = sql.delete(self.sa_tbl).where(self._rowid_join_predicate(), where_clause)
+        stmt = sql.delete(self.sa_tbl)
+        if where_clause is not None:
+            # where_clause can reference the bases of a view, which requires joining them
+            stmt = stmt.where(self._rowid_join_predicate(), where_clause)
         log_explain(_logger, stmt, conn)
         return conn.execute(stmt).rowcount
 
