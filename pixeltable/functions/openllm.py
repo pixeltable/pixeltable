@@ -247,7 +247,7 @@ async def responses(
 
 @pxt.udf(batch_size=32, resource_pool='request-rate:openllm')
 async def embeddings(
-    input: Batch[str], *, model: str, dimensions: int | None = None
+    input: Batch[str], *, model: str, model_kwargs: dict[str, Any] | None = None
 ) -> Batch[pxt.Array[(None,), pxt.Float]]:
     """Embed text using an OpenLLM model that supports the OpenAI-compatible `embeddings` endpoint.
 
@@ -260,8 +260,8 @@ async def embeddings(
     Args:
         input: The text to embed.
         model: An embedding model configured in OpenLLM, not a chat model or chat fallback alias.
-        dimensions: The output size to request from models that support this parameter. Provide it
-            when using this function with a Pixeltable embedding index, which needs a fixed size.
+        model_kwargs: Additional options for the embeddings endpoint. For a Pixeltable embedding index,
+            set `dimensions` to a fixed size supported by the model. Pixeltable requests float encoding.
 
     Returns:
         The embedding vector for `input`.
@@ -270,18 +270,18 @@ async def embeddings(
         Index a text column using a configured embedding model that accepts 512 dimensions.
         This also works with text produced by a computed column, such as image captions.
 
-        >>> embed = embeddings.using(model='your-embedding-model', dimensions=512)
+        >>> embed = embeddings.using(
+        ...     model='your-embedding-model', model_kwargs={'dimensions': 512}
+        ... )
         >>> tbl.add_embedding_index('caption', embedding=embed)
         >>> score = tbl.caption.similarity(string='an invoice with a balance due')
         >>> tbl.select(tbl.caption).order_by(score, asc=False).limit(5).show()
     """
     Env.get().require_package('openai')
     client = _openllm_client()
-    kwargs: dict[str, Any] = {}
-    if dimensions is not None:
-        kwargs['dimensions'] = dimensions
+    kwargs = {**(model_kwargs or {}), 'encoding_format': 'float'}
     _omit_placeholder_auth(client, kwargs)
-    result = await client.embeddings.create(input=input, model=model, encoding_format='float', **kwargs)
+    result = await client.embeddings.create(input=input, model=model, **kwargs)
     rows = sorted(result.data, key=lambda row: row.index)
     if [row.index for row in rows] != list(range(len(input))):
         raise excs.ExternalServiceError(
@@ -291,7 +291,8 @@ async def embeddings(
 
 
 @embeddings.conditional_return_type
-def _(dimensions: int | None = None) -> ts.ArrayType:
+def _(model_kwargs: dict[str, Any] | None = None) -> ts.ArrayType:
+    dimensions = model_kwargs.get('dimensions') if model_kwargs is not None else None
     return ts.ArrayType((dimensions,), dtype=ts.FloatType())
 
 
