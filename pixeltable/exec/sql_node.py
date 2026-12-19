@@ -339,14 +339,14 @@ class SqlNode(ExecNode):
             stmt: stmt to add From clause to
             materialized_exprs: list of exprs that reference tables in the join chain; if empty, include only the root
             created_at_current_version: set of table ids for which we only want to see rows created at the current
-              version
+              version; on an operational table, the rows inserted or updated in the current transaction
             deleted_at_current_version: set of table ids for which we only want to see rows deleted (expired) at the
-              current version
+              current version; data-versioned tables only
             exclude_deleted_at_current_version: a table that is not part of tbl's join chain and contributes no
               columns; rows of tbl's table that have a corresponding row (identified by rowid) in it deleted at its
-              current version are excluded
-            min_rowid: if not None, only rows whose base table rowid is at least min_rowid
-            max_rowid: if not None, only rows whose base table rowid is less than max_rowid
+              current version are excluded; on an operational table, rows that have a corresponding row in it at all
+            min_rowid: if not None, only rows whose base table rowid is at least min_rowid; data-versioned tables only
+            max_rowid: if not None, only rows whose base table rowid is less than max_rowid; data-versioned tables only
         Returns:
             augmented stmt
         """
@@ -361,9 +361,7 @@ class SqlNode(ExecNode):
         assert len(candidates) > 0
         is_data_versioned = candidates[0].get().is_data_versioned
         if not is_data_versioned:
-            assert len(created_at_current_version) == 0
             assert len(deleted_at_current_version) == 0
-            assert exclude_deleted_at_current_version is None
             assert min_rowid is None and max_rowid is None
         joined_tbls: list[catalog.TableVersionHandle] = [candidates[0]]
         for t in candidates[1:]:
@@ -371,7 +369,7 @@ class SqlNode(ExecNode):
             assert t.get().is_data_versioned == is_data_versioned
             # a data-versioned table has to be joined even if nothing references its columns, in order to apply the
             # version predicate (= select only visible rows)
-            if is_data_versioned or t.id in refd_tbl_ids:
+            if is_data_versioned or t.id in refd_tbl_ids or t.id in created_at_current_version:
                 joined_tbls.append(t)
 
         first = True
@@ -393,7 +391,10 @@ class SqlNode(ExecNode):
             if t.id in deleted_at_current_version:
                 stmt = stmt.where(tv.store_tbl.v_max_col == tv.version)
             elif t.id in created_at_current_version:
-                stmt = stmt.where(tv.store_tbl.v_min_col == tv.version)
+                if is_data_versioned:
+                    stmt = stmt.where(tv.store_tbl.v_min_col == tv.version)
+                else:
+                    stmt = stmt.where(tv.store_tbl.current_xact_id_clause())
             elif is_data_versioned:
                 stmt = stmt.where(tv.store_tbl.sa_tbl.c.v_min <= tv.version)
 
@@ -418,11 +419,10 @@ class SqlNode(ExecNode):
             excluded_rowid_cols = excluded_tv.store_tbl.rowid_columns()
             path_rowid_cols = tbl.tbl_version.get().store_tbl.rowid_columns()
             assert len(excluded_rowid_cols) >= len(path_rowid_cols)
-            on_clause = sql.and_(
-                *[c1 == c2 for c1, c2 in zip(excluded_rowid_cols, path_rowid_cols)],
-                excluded_tv.store_tbl.v_max_col == excluded_tv.version,
-            )
-            stmt = stmt.join(excluded_tv.store_tbl.sa_tbl, onclause=on_clause, isouter=True).where(
+            on_clauses = [c1 == c2 for c1, c2 in zip(excluded_rowid_cols, path_rowid_cols)]
+            if is_data_versioned:
+                on_clauses.append(excluded_tv.store_tbl.v_max_col == excluded_tv.version)
+            stmt = stmt.join(excluded_tv.store_tbl.sa_tbl, onclause=sql.and_(*on_clauses), isouter=True).where(
                 excluded_rowid_cols[0].is_(None)
             )
 
