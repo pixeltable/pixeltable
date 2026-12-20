@@ -192,7 +192,7 @@ def run_user_workflow_test() -> None:
             update_value = 'Updated Answer: Wide Image'
             update_filter = images_tbl.image_width > 520
             print(f"   Updating 'answer' to '{update_value}' where image_width > 520...")
-            status = images_tbl.update({'answer': update_value}, where=update_filter, cascade=False)
+            status = images_tbl.update({'answer': update_value}, where=update_filter)
             updated_rows_count = status.num_rows
             print(f'   Update operation completed. Rows updated: {updated_rows_count}')
         except Exception as e:

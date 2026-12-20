@@ -1,7 +1,7 @@
 import enum
 import logging
 import pathlib
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import psycopg
 import pytest
@@ -299,6 +299,46 @@ class TestCatalog:
         assert base.count() == 1
         # Verify that the insert was propagated to vb.
         assert pxt.get_table('vb').count() == 1
+
+    @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
+    @pytest.mark.parametrize('is_view', [False, True])
+    def test_create_ignore_existing_shortcut(self, is_view: bool, uses_db: None, fault_injection: None) -> None:
+        """
+        create_table() and create_view() with if_exists='ignore' do not lock the parent dir (which would be necessary to
+        create the table or view) if the table or view already exists.
+        """
+        base = pxt.create_table('base', {'a': pxt.Int | None})
+        # the concurrent create_view() locks its base, which create_view('existing', base) can't skip
+        other_base = pxt.create_table('other_base', {'a': pxt.Int | None})
+
+        def create(if_exists: Literal['error', 'ignore']) -> None:
+            if is_view:
+                pxt.create_view('existing', base, if_exists=if_exists)
+            else:
+                pxt.create_table('existing', {'a': pxt.Int | None}, if_exists=if_exists)
+
+        create(if_exists='error')
+        block_in_create = BlockFault()
+
+        (
+            MultiThreadedScenario()
+            .then_inject_fault(
+                thread_id=0, loc=FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED, fault=block_in_create
+            )
+            .then_run_until(
+                thread_id=0,
+                name='create view',
+                event=block_in_create.reached,
+                fn=lambda: pxt.create_view('v', other_base),
+            )
+            .then_run(thread_id=1, name='create existing', fn=lambda: create(if_exists='ignore'))
+            .then_unblock(thread_id=1, fault=block_in_create)
+            .execute()
+        )
+
+        assert sorted(pxt.list_tables()) == ['base', 'existing', 'other_base', 'v']
+        for name in ('base', 'existing', 'other_base', 'v'):
+            _ = pxt.get_table(name)
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
     def test_drop_view_concurrent_insert(self, uses_db: None, fault_injection: None) -> None:

@@ -1587,13 +1587,7 @@ class TestRecompute:
 
         # -n --json reports the same plan for a caller that parses it
         plan = cli('recompute', p('cli_rc/t'), 'doubled', '-n', '--json').json
-        assert plan == {
-            'path': p('cli_rc/t'),
-            'columns': ['doubled'],
-            'errors_only': False,
-            'cascade': True,
-            'table_rows': 3,
-        }
+        assert plan == {'path': p('cli_rc/t'), 'columns': ['doubled'], 'errors_only': False, 'table_rows': 3}
         assert t.get_metadata()['version'] == v_before
 
         out = cli('recompute', p('cli_rc/t'), 'doubled', '-f', '--json').json
@@ -1608,16 +1602,10 @@ class TestRecompute:
         assert 'recomputed' in text
         assert '2 errors in t.doubled' in text
 
-    def test_cascade_and_errors_only(
-        self, cli: PxtRunner, db_root: DatabaseRoot, session_project: pathlib.Path
-    ) -> None:
+    def test_errors_only(self, cli: PxtRunner, db_root: DatabaseRoot, session_project: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         pxt.create_dir(p('cli_rc2'), if_exists='ignore')
         t = self._table(p('cli_rc2/t'), session_project)
-
-        # --no-cascade leaves the dependent column out of the operation
-        out = cli('recompute', p('cli_rc2/t'), 'doubled', '--no-cascade', '-f', '--json').json
-        assert out['columns'] == ['t.doubled']
 
         # --errors-only recomputes only the row whose value is an error
         out = cli('recompute', p('cli_rc2/t'), 'doubled', '--errors-only', '-f', '--json').json
@@ -1837,6 +1825,8 @@ class TestCli:
         r = cli('--help')
         assert r.returncode == 0
         assert all(name in r.stdout for name in ('health', 'ls', 'shell'))
+        assert 'localproxy' not in r.stdout
+        assert cli('localproxy', '--help').returncode == 0
 
         # no args: prints usage and exits 0 (matches the prior pxt behavior)
         r = cli(check=False)

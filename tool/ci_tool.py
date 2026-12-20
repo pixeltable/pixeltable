@@ -31,6 +31,9 @@ LARGE_PLATFORM = 'ubuntu-large'  # A paid runner, for the resource_intensive tes
 # The GitHub event names that pytest.yml is triggered on
 TRIGGERS = ('pull_request', 'merge_group', 'schedule', 'workflow_dispatch')
 
+# (matrix entry name, stress-tests.sh flags)
+RANDOM_OPS_VARIANTS = (('random-ops', ''), ('random-ops-operational', '--operational'))
+
 DEFAULT_XDIST_WORKERS = 'logical'  # one worker per vCPU; -n auto would be 2 on windows-2025 (physical cores)
 LARGE_RUNNER_XDIST_WORKERS = '2'
 
@@ -45,6 +48,7 @@ class MatrixConfig(NamedTuple):
     xdist_workers: str = DEFAULT_XDIST_WORKERS
     pre_test_cmd: str = ''  # Extra bash command to be run just before tests
     random_ops_seconds: int = 1800
+    stress_tests_flags: str = ''
 
     @property
     def display_name(self) -> str:
@@ -62,6 +66,7 @@ class MatrixConfig(NamedTuple):
             'xdist-workers': self.xdist_workers,
             'pre-test-cmd': self.pre_test_cmd,
             'random-ops-seconds': str(self.random_ops_seconds),
+            'stress-tests-flags': self.stress_tests_flags,
         }
 
 
@@ -90,10 +95,17 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
         configs.extend(
             MatrixConfig('minimal', 'py', platform, '3.11', uv_options='--no-dev') for platform in BASIC_PLATFORMS
         )
-        configs.append(
+        configs.extend(
             MatrixConfig(
-                'random-ops', 'random-ops', MAIN_PLATFORM, '3.11', uv_options='--no-dev', random_ops_seconds=600
+                name,
+                'random-ops',
+                MAIN_PLATFORM,
+                '3.11',
+                uv_options='--no-dev',
+                random_ops_seconds=600,
+                stress_tests_flags=flags,
             )
+            for name, flags in RANDOM_OPS_VARIANTS
         )
 
     else:
@@ -101,7 +113,10 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
 
         configs.extend(MatrixConfig('standard', 'py', platform, '3.11') for platform in BASIC_PLATFORMS)
 
-        configs.append(MatrixConfig('random-ops', 'random-ops', MAIN_PLATFORM, '3.11', uv_options='--no-dev'))
+        configs.extend(
+            MatrixConfig(name, 'random-ops', MAIN_PLATFORM, '3.11', uv_options='--no-dev', stress_tests_flags=flags)
+            for name, flags in RANDOM_OPS_VARIANTS
+        )
         configs.append(
             MatrixConfig('otel', 'otel', MAIN_PLATFORM, '3.11', uv_options='--no-dev --extra otel --extra serve')
         )
@@ -149,10 +164,13 @@ def build_configs(trigger: str, force_all: bool, has_aws_credentials: bool) -> l
         configs.extend(MatrixConfig('standard', 'py', MAIN_PLATFORM, py) for py in ('3.12', '3.13', '3.14'))
 
         # Minimal tests on alternative platforms (we don't run the standard suite on these, since dev dependencies
-        # can be hit-or-miss)
-        configs.extend(
-            MatrixConfig('minimal', 'py', platform, '3.11', uv_options='--no-dev') for platform in ALTERNATIVE_PLATFORMS
-        )
+        # can be hit-or-miss). Not in the merge queue, where a runner that loses contact with GitHub during setup, as
+        # macos-26-intel's do, ejects entries that are not at fault.
+        if trigger != 'merge_group':
+            configs.extend(
+                MatrixConfig('minimal', 'py', platform, '3.11', uv_options='--no-dev')
+                for platform in ALTERNATIVE_PLATFORMS
+            )
 
         # Minimal tests with S3 media destination. We use a unique bucket name that incorporates today's date, so that
         # different test runs don't interfere with each other and any stale data is easy to clean up.

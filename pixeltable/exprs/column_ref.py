@@ -177,8 +177,8 @@ class ColumnRef(Expr):
         assert tbl is not None
         return tbl
 
-    def recompute(self, *, cascade: bool = True, errors_only: bool = False) -> catalog.UpdateStatus:
-        return self._context_tbl().recompute_columns(self, errors_only=errors_only, cascade=cascade)
+    def recompute(self, *, errors_only: bool = False) -> catalog.UpdateStatus:
+        return self._context_tbl().recompute_columns(self, errors_only=errors_only)
 
     def similarity(
         self,

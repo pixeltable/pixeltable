@@ -233,12 +233,13 @@ async def generate_content(
                     img = PIL.Image.open(io.BytesIO(blob['data']))
                     img.load()
                     blob['data'] = img
+        usage = result.get('usage_metadata')
+        if usage is not None and usage.get('thoughts_token_count') is not None:
+            # Gemini counts thinking tokens apart from the candidate tokens, but they are output tokens too
+            n_out = (usage.get('candidates_token_count') or 0) + usage['thoughts_token_count']
+            usage = {**usage, 'candidates_token_count': n_out}
         telemetry_schemas.record_token_usage(
-            f'{__name__}.generate_content',
-            model,
-            result.get('usage_metadata'),
-            'prompt_token_count',
-            'candidates_token_count',
+            f'{__name__}.generate_content', model, usage, 'prompt_token_count', 'candidates_token_count'
         )
         return result
 
@@ -262,7 +263,12 @@ async def _gemini_file_uploads(files: list[str]) -> AsyncIterator[list['genai.ty
                         excs.ErrorCode.INVALID_DATA_FORMAT, f'Could not identify mime type of file: {file}'
                     )
                 tasks.append(client.aio.files.upload(file=file, config={'mime_type': mime_type}))
-            uploaded = await asyncio.gather(*tasks)
+            # Wait for every upload, so that the ones that completed are deleted even if another one failed
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            uploaded = [r for r in results if not isinstance(r, BaseException)]
+            for r in results:
+                if isinstance(r, BaseException):
+                    raise r
             await _poll_until_active(client.aio, uploaded, labels=files)
 
         yield uploaded

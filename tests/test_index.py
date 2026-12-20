@@ -630,24 +630,24 @@ class TestIndex:
 
         # Update the first row with a new image
         repl_row = rows[6]
-        img_t.update(repl_row, where=img_t.pkey == 0, cascade=True)
+        img_t.update(repl_row, where=img_t.pkey == 0)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row, removing the image
         repl_row['img'] = None
-        img_t.update(repl_row, where=img_t.pkey == 0, cascade=True)
+        img_t.update(repl_row, where=img_t.pkey == 0)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row with a new image
         repl_row = rows[7]
         repl_row['pkey'] = 0
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
-            img_t.batch_update([repl_row], cascade=True)
+            img_t.batch_update([repl_row])
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
         # Update the row again, looking for an error
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
-            img_t.batch_update([repl_row], cascade=True)
+            img_t.batch_update([repl_row])
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
     @pytest.mark.db_roots('local', 'proxy', reason='Extremely slow on cloud')

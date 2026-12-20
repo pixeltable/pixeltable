@@ -512,9 +512,7 @@ class Table(SchemaObject):
         """
 
     @abc.abstractmethod
-    def alter_computed_column(
-        self, *, recompute: bool = True, cascade: bool = True, **kwargs: 'exprs.Expr'
-    ) -> UpdateStatus:
+    def alter_computed_column(self, *, recompute: bool = True, **kwargs: 'exprs.Expr') -> UpdateStatus:
         """Change the value expression of a computed column.
 
         The new expression must have the same column type as the current one. It can reference any column of this
@@ -522,11 +520,10 @@ class Table(SchemaObject):
 
         Args:
             kwargs: Exactly one keyword argument of the form `col_name=expression`.
-            recompute: If `True`, the stored values of the column are recomputed. If `False`, they remain those
-                produced by the previous expression, and are stale until the column is recomputed with
+            recompute: If `True`, the stored values of the column are recomputed, together with the computed columns
+                that transitively depend on it, including those in views. If `False`, they remain those produced by
+                the previous expression, and are stale until the column is recomputed with
                 [`recompute_columns()`][pixeltable.Table.recompute_columns].
-            cascade: If `True`, computed columns and views that transitively depend on this column are recomputed
-                as well; if `False`, they retain their current values. Only applies if `recompute` is `True`.
 
         Returns:
             An [`UpdateStatus`][pixeltable.UpdateStatus] describing the recompute; rows that raise during
@@ -1144,18 +1141,16 @@ class Table(SchemaObject):
 
     @abc.abstractmethod
     def update(
-        self,
-        value_spec: dict[str, Any],
-        where: 'exprs.Expr' | None = None,
-        cascade: bool = True,
-        return_rows: bool = False,
+        self, value_spec: dict[str, Any], where: 'exprs.Expr' | None = None, *, return_rows: bool = False
     ) -> UpdateStatus:
         """Update rows in this table.
+
+        The update also recomputes all computed columns that transitively depend on the updated columns, including
+        those in views.
 
         Args:
             value_spec: a dictionary mapping column names to literal values or Pixeltable expressions.
             where: a predicate to filter rows to update.
-            cascade: if True, also update all computed columns that transitively depend on the updated columns.
             return_rows: If `True`, populate `UpdateStatus.rows` with one dict per updated row, mapping column
                 names to their new stored values.  If `False` (default), `UpdateStatus.rows` is `None`.
 
@@ -1185,16 +1180,17 @@ class Table(SchemaObject):
         self,
         rows: Iterable[dict[str, Any]],
         *,
-        cascade: bool = True,
         if_not_exists: Literal['error', 'ignore', 'insert'] = 'error',
         return_rows: bool = False,
     ) -> UpdateStatus:
         """Update rows in this table.
 
+        The update also recomputes all computed columns that transitively depend on the updated columns, including
+        those in views.
+
         Args:
             rows: an Iterable of dictionaries containing values for the updated columns plus values for the primary key
                   columns.
-            cascade: if True, also update all computed columns that transitively depend on the updated columns.
             if_not_exists: Specifies the behavior if a row to update does not exist:
 
                 - `'error'`: Raise an error.
@@ -1230,31 +1226,24 @@ class Table(SchemaObject):
 
     @abc.abstractmethod
     def recompute_columns(
-        self,
-        *columns: str | ColumnRef,
-        where: 'exprs.Expr' | None = None,
-        errors_only: bool = False,
-        cascade: bool = True,
+        self, *columns: str | ColumnRef, where: 'exprs.Expr' | None = None, errors_only: bool = False
     ) -> UpdateStatus:
         """Recompute the values in one or more computed columns of this table.
+
+        The recomputation also recomputes all computed columns that transitively depend on the recomputed columns,
+        including those in views.
 
         Args:
             columns: The names or references of the computed columns to recompute.
             where: A predicate to filter rows to recompute.
             errors_only: If True, only run the recomputation for rows that have errors in the column (ie, the column's
                 `errortype` property indicates that an error occurred). Only allowed for recomputing a single column.
-            cascade: if True, also update all computed columns that transitively depend on the recomputed columns.
 
         Examples:
             Recompute computed columns `c1` and `c2` for all rows in this table, and everything that transitively
             depends on them:
 
             >>> tbl.recompute_columns('c1', 'c2')
-
-            Recompute computed column `c1` for all rows in this table, but don't recompute other columns that depend on
-            it:
-
-            >>> tbl.recompute_columns(tbl.c1, tbl.c2, cascade=False)
 
             Recompute column `c1` and its dependents, but only for rows with `c2` == 0:
 
