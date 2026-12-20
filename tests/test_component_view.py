@@ -9,6 +9,7 @@ import pytest
 import pixeltable as pxt
 import pixeltable.functions as pxtf
 from pixeltable.catalog import RowCountStats
+from pixeltable.functions.json import list_iterator
 from pixeltable.functions.video import frame_iterator, legacy_frame_iterator
 
 from .test_iterator import simple_iterator
@@ -931,6 +932,25 @@ class TestComponentView:
         res = v.select(v.item_type, n=v.j.len()).order_by(v.idx).collect()
         assert res['item_type'] == ['ndarray', 'ndarray']
         assert res['n'] == [2, 2]
+
+    def test_group_by_base_table(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        orders = pxt.create_table(p('orders'), {'id': pxt.Int, 'items': pxt.Json[list[str]]})
+        orders.insert([{'id': 1, 'items': ['a', 'b']}, {'id': 2, 'items': ['c']}])
+        items = pxt.create_view(p('items'), orders, iterator=list_iterator(item=orders.items))
+        res = items.group_by(orders).select(n=pxtf.count(items.pos)).collect()
+        assert sorted(res['n']) == [1, 2]
+        # PXT-1778: select() refuses the base's columns
+        for col in (orders.id, items.id):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=r'non-aggregate expression in aggregate query: id\. After group_by\(\) over a table, select\(\) '
+                r'takes only aggregates\.',
+                guide='views',
+            ):
+                items.group_by(orders).select(col, n=pxtf.count(items.pos)).collect()
+        res = items.group_by(items.id).select(items.id, n=pxtf.count(items.pos)).order_by(items.id).collect()
+        assert res['n'] == [2, 1]
 
     def test_case_insensitive_iterator_outputs(self, db_root: DatabaseRoot) -> None:
         """Iterator output names become view columns and fold."""

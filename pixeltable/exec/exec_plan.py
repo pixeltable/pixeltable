@@ -102,7 +102,7 @@ class ExecPlan:
             except (TypeError, ValueError) as e:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_ARGUMENT,
-                    f'bind_params: argument {name!r} is not a valid {expected_type}: {e}',
+                    f'Query parameter {name!r} takes a value of type {expected_type}: {e}. Pass a value of that type.',
                 ) from e
 
         for node in self._param_nodes:

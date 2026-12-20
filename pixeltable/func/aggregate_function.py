@@ -179,6 +179,16 @@ class AggregateFunction(Function):
         res += '\n\n' + inspect.getdoc(self.agg_classes[0].update)
         return res
 
+    def _order_by_hint(self) -> str:
+        if self.self_path == 'pixeltable.functions.json.make_list':
+            return (
+                ' To sort the list, call `sort()` on the result: `pxtf.json.make_list(t.x).sort()` sorts by value, '
+                "and `pxtf.json.make_list({'ts': t.ts, 'x': t.x}).sort(lambda e: e.ts)` sorts by `ts`."
+            )
+        if not self.is_builtin:
+            return ' To use it as a window function, declare it with `@pxt.uda(allows_window=True)`.'
+        return ''
+
     def __call__(self, *args: Any, **kwargs: Any) -> 'exprs.FunctionCall':
         from pixeltable import exprs
 
@@ -194,7 +204,7 @@ class AggregateFunction(Function):
             if not self.allows_window:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{self.display_name}(): order_by invalid with an aggregate function that does not allow windows',
+                    f'{self.display_name}() is not a window function and does not allow `order_by`.{self._order_by_hint()}',
                 )
             order_by_clause = kwargs.pop(self.ORDER_BY_PARAM)
         elif self.requires_order_by:
@@ -219,7 +229,8 @@ class AggregateFunction(Function):
             if not self.allows_window:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{self.display_name}(): group_by invalid with an aggregate function that does not allow windows',
+                    f'{self.display_name}() is not a window function and does not allow `group_by`. For one value per group, '
+                    'call `group_by()` on the query instead, as in `t.group_by(t.region).select(t.region, ...)`.',
                 )
             group_by_clause = kwargs.pop(self.GROUP_BY_PARAM)
 
@@ -300,10 +311,16 @@ def uda(*args, **kwargs):  # type: ignore[no-untyped-def]
         type_substitutions = kwargs.pop('type_substitutions', None)
         if len(kwargs) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_CONFIGURATION, f'Invalid @uda decorator kwargs: {", ".join(kwargs.keys())}'
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'Invalid @uda decorator kwargs: {", ".join(kwargs.keys())}. The keyword arguments of `@pxt.uda` are '
+                '`requires_order_by`, `allows_std_agg`, `allows_window` and `type_substitutions`.',
             )
         if len(args) > 0:
-            raise excs.RequestError(excs.ErrorCode.INVALID_CONFIGURATION, 'Unexpected @uda decorator arguments.')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                'Unexpected @uda decorator arguments. `@pxt.uda` takes keyword arguments only, as in '
+                '`@pxt.uda(allows_window=True)`.',
+            )
 
         def decorator(cls: type[Aggregator]) -> AggregateFunction:
             return make_aggregator(

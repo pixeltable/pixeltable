@@ -269,6 +269,48 @@ class QueryBase(ABC):
     def _has_joins(self) -> bool:
         return len(self._from_clause.join_clauses) > 0
 
+    def _not_an_expr_error(self, clause: str, val: Any) -> excs.RequestError:
+        if clause == 'select()' and not isinstance(val, (catalog.Table, TableModelMeta, QueryBase)):
+            return excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression in select(): {ts.unsupported_value_hint(val)}'
+            )
+
+        what: str
+        if isinstance(val, catalog.Table):
+            what = f'the {val._display_str()}'
+        elif isinstance(val, TableModelMeta):
+            what = f'the model class `{val.__name__}`'
+        elif isinstance(val, QueryBase):
+            what = 'a query'
+        elif isinstance(val, str):
+            what = 'a column name'
+        elif val is None:
+            what = '`None`'
+        else:
+            what = f'a value of type `{type(val).__name__}`'
+        msg = f'{clause} takes columns and expressions, such as `t.region`, not {what}.'
+        guide: excs.GuideTopic | None = None
+        if clause == 'select()' and isinstance(val, QueryBase):
+            msg += ' To run a query for each row, declare a `@pxt.query` function and call it in `select()`.'
+            guide = 'queries'
+        elif clause == 'select()':
+            msg += ' To select all columns, call `select()` without arguments.'
+        elif clause == 'group_by()' and isinstance(val, TableModelMeta):
+            msg += (
+                " To aggregate a view per row of its base table, group by the base's key column, as in "
+                '`items.group_by(items.id)`.'
+            )
+        return excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, msg, guide=guide)
+
+    def _unbound_expr_error(self, expr: exprs.Expr) -> excs.RequestError:
+        tbl_names = ', '.join(tbl.tbl_name() for tbl in self._from_clause.tbls)
+        return excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"That expression cannot be evaluated in the context of this query's tables ({tbl_names}): {expr!s}. "
+            'To use the columns of another table, add it with `join()`; for the columns of a view, query the view, '
+            'which also has the columns of its base table.',
+        )
+
     @property
     def schema(self) -> dict[str, ColumnType]:
         """Column names and types in this Query."""
@@ -450,7 +492,11 @@ class QueryBase(ABC):
             )
         for name, _ in named_items.items():
             if not isinstance(name, str) or not is_valid_identifier(name):
-                raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'Invalid name: {name}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    f'Invalid name: {name}. A result column name starts with a letter and contains only ASCII letters, '
+                    'digits and underscores.',
+                )
         base_list = [(expr, None) for expr in items] + [(expr, fold_identifier(k)) for (k, expr) in named_items.items()]
         if len(base_list) == 0:
             return self
@@ -460,7 +506,7 @@ class QueryBase(ABC):
         for raw_expr, name in base_list:
             expr = exprs.Expr.from_object(raw_expr)
             if expr is None:
-                raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression: {raw_expr}')
+                raise self._not_an_expr_error('select()', raw_expr)
             expr.check_method_refs()
             if expr.col_type.is_invalid_type() and not (isinstance(expr, exprs.Literal) and expr.val is None):
                 raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Invalid type: {raw_expr!s}')
@@ -476,11 +522,7 @@ class QueryBase(ABC):
                     # If retarget() fails, then the succeeding is_bound_by() will raise an error.
                     pass
             if not expr.is_bound_by(self._from_clause.tbls):
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f"That expression cannot be evaluated in the context of this query's tables "
-                    f'({", ".join(tbl.tbl_name() for tbl in self._from_clause.tbls)}): {expr!s}',
-                )
+                raise self._unbound_expr_error(expr)
             select_list.append((expr, name))
 
         # check user provided names do not conflict among themselves or with auto-generated ones
@@ -549,9 +591,14 @@ class QueryBase(ABC):
             )
         pred.check_method_refs()
         if not pred.col_type.is_bool_type():
+            hint = (
+                'Compare the value, as in `where(t.data.done == True)`.'
+                if pred.col_type.is_json_type()
+                else 'Compare the value, as in `where(t.n > 0)` or `where(t.name != None)`.'
+            )
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'where() expression needs to return `Bool`, but instead returns `{pred.col_type}`',
+                f'where() expression needs to return `Bool`, but instead returns `{pred.col_type}`. {hint}',
             )
         return type(self)(
             from_clause=self._from_clause,
@@ -632,7 +679,9 @@ class QueryBase(ABC):
                         continue
                     if lhs_col_ref is not None:
                         raise excs.RequestError(
-                            excs.ErrorCode.UNSUPPORTED_OPERATION, f'`on`: ambiguous column reference: {col_name!r}'
+                            excs.ErrorCode.UNSUPPORTED_OPERATION,
+                            f'`on`: ambiguous column reference: {col_name!r} is a column of several joined tables. '
+                            f'Pass a condition on both columns, as in `on=t1.{col_name} == t3.{col_name}`.',
                         )
                     lhs_col_ref = exprs.ColumnRef(col_md)
                 if lhs_col_ref is None:
@@ -822,7 +871,7 @@ class QueryBase(ABC):
                     )
                 break
             if not isinstance(item, exprs.Expr):
-                raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression in group_by(): {item}')
+                raise self._not_an_expr_error('group_by()', item)
             item.check_method_refs()
         if grouping_tbl_key is None:
             # no Table item was found, so every item passed the Expr check above
@@ -1085,8 +1134,8 @@ class QueryBase(ABC):
                     excs.ErrorCode.INVALID_ARGUMENT, '`stratify_by` must be a list of scalar expressions'
                 )
             for expr in stratify_by:
-                if expr is None or not isinstance(expr, exprs.Expr):
-                    raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression: {expr}')
+                if not isinstance(expr, exprs.Expr):
+                    raise self._not_an_expr_error('`stratify_by`', expr)
                 expr.check_method_refs()
                 if not expr.col_type.is_scalar_type():
                     raise excs.RequestError(
@@ -1094,11 +1143,7 @@ class QueryBase(ABC):
                         f'Invalid type: expression must be a scalar type (not `{expr.col_type}`)',
                     )
                 if not expr.is_bound_by(self._from_clause.tbls):
-                    raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION,
-                        f"That expression cannot be evaluated in the context of this query's tables "
-                        f'({",".join(tbl.tbl_name() for tbl in self._from_clause.tbls)}): {expr!s}',
-                    )
+                    raise self._unbound_expr_error(expr)
                 stratify_exprs.append(expr)
 
         sample_clause = SampleClause(None, n, n_per_stratum, fraction, seed, stratify_exprs)

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sql
 
-from pixeltable import catalog, exceptions as excs, type_system as ts
+from pixeltable import catalog, exceptions as excs, func, type_system as ts
 
 from .column_ref import ColumnRef
 from .data_row import DataRow
@@ -186,11 +186,25 @@ class JsonPath(Expr):
                     new_type = ts.JsonType(ts.JsonType.TypeSchema([], variadic_type=supertype), nullable=True)
                     return cls.__resolve_type(new_type, path_elements[1:], per_element)
 
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
+        msg = (
             f'Invalid JsonPath: cannot resolve {cls.__errstr(el)}, '
-            f'because it does not match the expected type schema:\n{col_type}',
+            f'because it does not match the expected type schema:\n{col_type}'
         )
+        if isinstance(el, (int, slice)) and isinstance(schema.type_spec, dict) and len(schema.type_spec) > 0:
+            first_key = next(iter(schema.type_spec))
+            msg += (
+                f'\n{cls.__errstr(el)} selects list elements, but this value is an object: select a key, as in '
+                f"`['{first_key}']`."
+            )
+        elif (
+            isinstance(el, int)
+            and isinstance(schema.type_spec, list)
+            and schema.variadic_type is None
+            and len(schema.type_spec) > 0
+        ):
+            n = len(schema.type_spec)
+            msg += f'\nThis list has {n} elements: use an index from {-n} to {n - 1}.'
+        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg)
 
     def release(self) -> None:
         if self.cell_files is not None:
@@ -312,7 +326,38 @@ class JsonPath(Expr):
     def __getitem__(self, index: object) -> 'JsonPath':
         if isinstance(index, (str, int, slice)):
             return self._append(index)
-        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Invalid json list index: {index!s}')
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"Invalid json list index: {index!s}. A Json path takes a key, an int or a slice, as in `x['key']`, "
+            '`x[0]` or `x[1:3]`; an index from a column is not supported.',
+        )
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        key = self.path_elements[-1] if len(self.path_elements) > 0 else None
+        if not isinstance(key, str):
+            return super().__call__(*args, **kwargs)
+        msg = f'{self!s}() calls the key {key!r} of a Json value, which is not callable'
+        value_path = self.path_elements[:-1]
+        method_types = [
+            t
+            for t in (ts.StringType(), ts.IntType(), ts.FloatType(), ts.TimestampType(), ts.DateType())
+            if func.FunctionRegistry.get().lookup_type_method(t.type_enum, key) is not None
+        ]
+        # a key on a typed list applies to each element (value_path ends with '*'), so a cast of the list does not help
+        if len(method_types) == 0 or (len(value_path) > 0 and value_path[-1] == '*'):
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{msg}. `pxt functions --on Json` lists the methods of Json values.',
+                guide='json',
+            )
+        value = JsonPath(self.anchor, value_path, root_type=self.root_type)
+        type_name = method_types[0].type_name()
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            f'{msg}. To call the {type_name} method `{key}()`, cast the value first, as in '
+            f'`{value!s}.astype(pxt.{type_name} | None).{key}()`.',
+            guide='json',
+        )
 
     def default_column_name(self) -> str | None:
         anchor_name = self.anchor.default_column_name() if self.anchor is not None else ''

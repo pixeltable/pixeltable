@@ -46,6 +46,9 @@ if TYPE_CHECKING:
 __all__ = ['Query', 'ResultCursor', 'ResultSet']
 
 
+_SAMPLE_ROWS_HINT = '`sample(n=...)` sets the number of rows. Run the sampled query with `collect()`.'
+
+
 class ResultSet:
     """
     A dataset obtained by executing a [`Query`][pixeltable.Query]. Returned by
@@ -173,11 +176,17 @@ class ResultSet:
     def _row_to_dict(self, row_idx: int) -> dict[str, Any]:
         return dict(self._rows[row_idx].items())
 
+    def _invalid_col_name_error(self, name: str) -> excs.RequestError:
+        col_names = ', '.join(f'`{col_name}`' for col_name in self._col_names)
+        return excs.RequestError(
+            excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}. The result has the columns {col_names}.'
+        )
+
     def __getitem__(self, index: Any) -> Any:
         if isinstance(index, str):
             col_name = fold_identifier(index)
             if col_name not in self._col_names:
-                raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {index}')
+                raise self._invalid_col_name_error(index)
             return [row[col_name] for row in self._rows]
         if isinstance(index, int):
             return self._row_to_dict(index)
@@ -190,7 +199,7 @@ class ResultSet:
             if isinstance(index[1], str):
                 col_name = fold_identifier(index[1])
                 if col_name not in self._col_names:
-                    raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {index[1]}')
+                    raise self._invalid_col_name_error(index[1])
             else:
                 col_name = self._col_names[index[1]]
             return self._rows[index[0]][col_name]
@@ -529,7 +538,9 @@ class Query(QueryBase):
 
     def show(self, n: int = 20) -> ResultSet:
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'show() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'show() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         assert n is not None
         return self.limit(n).collect()
 
@@ -581,11 +592,21 @@ class Query(QueryBase):
                 'first n rows in the order of order_by(), use `limit(n).collect()`.',
             )
         if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() not supported for joins')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with join(). Use `limit(n).collect()`; to choose the rows, call `order_by()` '
+                'before `limit()`.',
+            )
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'head() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         if self.group_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with group_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with group_by() or distinct(). Use `limit(n).collect()`; to choose the groups, '
+                'call `order_by()` before `limit()`.',
+            )
         return self.order_by(*self._rowid_order_by(), asc=True).limit(n)._collect(media_as_urls=media_as_urls)
 
     @telemetry.spanned('pixeltable.tail', set_current=True)
@@ -610,13 +631,27 @@ class Query(QueryBase):
 
     def _tail(self, n: int = 10, *, media_as_urls: bool = False) -> ResultSet:
         if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with order_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with order_by(): tail() returns the last rows in insertion order. To get the '
+                'last n rows in the order of order_by(), reverse the order with `asc=False` and use '
+                '`limit(n).collect()`, which returns them last row first.',
+            )
         if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() not supported for joins')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with join(). Use `order_by(..., asc=False).limit(n).collect()`.',
+            )
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'tail() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         if self.group_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with group_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with group_by() or distinct(). Use '
+                '`order_by(..., asc=False).limit(n).collect()`.',
+            )
         result = self.order_by(*self._rowid_order_by(), asc=False).limit(n)._collect(media_as_urls=media_as_urls)
         result._reverse()
         return result

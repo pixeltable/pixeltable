@@ -3,6 +3,7 @@
 
 import base64
 import datetime
+import decimal
 import gc
 import json
 import logging
@@ -1026,7 +1027,11 @@ class TestExprs:
 
     def test_json_path(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Invalid json list index: c2'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'Invalid json list index: c2\. A Json path takes a key, an int or a slice.*an index from a column '
+            'is not supported',
+        ):
             _ = t.c6.f5[t.c2]
         t.add_computed_column(attr=t.c6.f5)
         t.add_computed_column(item=t['c6']['f5'])
@@ -1279,6 +1284,15 @@ class TestExprs:
             regex = rf'Invalid JsonPath: cannot resolve {re.escape(errstring)}'
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
+        # an index or a slice on an object, or an index past the end of a fixed-length list
+        for el in (3, slice(3, 10)):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("select a key, as in `['f1']`.")):
+                _ = t.col[el]
+        for el in (93, -93):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION, match='This list has 4 elements: use an index from -4 to 3.'
+            ):
+                _ = t.col.f2.f2b[el]
 
         # an index after a key selected on a list applies to each element of the list
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='index the list before the key', guide='json'):
@@ -1289,6 +1303,30 @@ class TestExprs:
         # an unknown method/property on such a json path raises, like any missing attribute
         with pytest.raises(AttributeError):
             _ = t.col.img.not_a_method
+
+        # calling an undeclared key: a method of another type needs a cast of the value first
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                "col.f2.f2x.upper() calls the key 'upper' of a Json value, which is not callable. To call the String "
+                'method `upper()`, cast the value first, as in `col.f2.f2x.astype(pxt.String | None).upper()`.'
+            ),
+            guide='json',
+        ):
+            _ = t.col.f2.f2x.upper()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('Json value, which is not callable. `pxt functions --on Json` lists the methods'),
+            guide='json',
+        ):
+            _ = t.col.f2.f2x.no_such_method()
+        # a key on a typed list applies to each element, so a cast of the list does not help
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('`pxt functions --on Json` lists the methods'),
+            guide='json',
+        ):
+            _ = t.col.f4.upper()
 
     def test_json_mapper(self, test_tbl: pxt.Table, reload_tester: ReloadTester) -> None:
         t = test_tbl
@@ -1579,6 +1617,7 @@ class TestExprs:
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[1, 'string']
         assert 'Invalid array indices' in str(excinfo.value)
+        assert 'An Array takes int indices and int slices' in str(excinfo.value)
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col['a':'b']
@@ -1588,6 +1627,7 @@ class TestExprs:
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[::0]
         assert 'Invalid array indices' in str(excinfo.value)
+        assert 'A slice step cannot be 0.' in str(excinfo.value)
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[0:2:0, 1]
@@ -2435,9 +2475,21 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
             # aggregate in group_by clause
             _ = t.group_by(sum(t.c2)).select(sum(t.c2)).collect()
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
-            # mixing aggregates and non-aggregates
+        # mixing aggregates and non-aggregates
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'mixes aggregate with non-aggregate: .*\. Each column outside an aggregate must be in '
+            r'group_by\(\)\. To combine the aggregate of a group',
+        ):
             _ = t.group_by(t.c2 % 2).select(sum(t.c2) + t.c2).collect()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'mixes aggregate with non-aggregate: .*\. Compute the aggregate in its own query',
+        ):
+            _ = t.select(share=t.c2 / sum(t.c2)).collect()
+        total = t.select(s=sum(t.c2)).collect()[0]['s']
+        res = t.select(share=t.c2 / total).collect()
+        assert res['share'] == pytest.approx([row['c2'] / total for row in t.select(t.c2).collect()])
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
             # nested aggregates
             _ = t.group_by(t.c2 % 2).select(sum(count(t.c2))).collect()
@@ -2508,7 +2560,10 @@ class TestExprs:
         assert sorted(res['out']) == [[2, 3], [5], [7, 8, 9]]
         for mapper_fn in (pxtf.map, pxtf.filter, pxtf.sort):
             name = mapper_fn.__name__
-            match = re.escape(f'{name}(): aggregate function applied to the lambda parameter: globals.count(R)')
+            match = re.escape(
+                f'{name}(): aggregate function applied to the lambda parameter: globals.count(R). An aggregate '
+                'combines rows; for a list in each element, use a Json method'
+            )
             with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match):
                 _ = mapper_fn(t.j, lambda x: pxtf.count(x) > 0)
 
@@ -2516,7 +2571,8 @@ class TestExprs:
         t = test_tbl
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=r"Argument 2 in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression",
+            match=r"Argument 2 in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression: got a `type`\. "
+            'Pass a column, an expression, or a constant of a supported type',
         ):
             udf1(t.c2, bool)
         with pxt_raises(
@@ -2535,6 +2591,20 @@ class TestExprs:
             match=r"Argument 1 in call to 'pixeltable.functions.globals.count' is not a valid Pixeltable expression",
         ):
             pxtf.count(bool)
+
+        # a list, dict or array constant with an element of an unsupported type
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'List element 1 is not a valid Pixeltable expression: got a `Decimal`\. Pass a column',
+        ):
+            t.select(out=[t.c2, decimal.Decimal(1)])
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Dictionary value 'b' is not a valid Pixeltable expression: got a `Decimal`\. Pass a column",
+        ):
+            t.select(out={'a': t.c2, 'b': decimal.Decimal(1)})
+        with pytest.raises(TypeError, match=r'Not a valid literal: got a `Decimal`\. Pass a column'):
+            pxt.array([1, decimal.Decimal(2)])
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):
@@ -2589,15 +2659,30 @@ class TestExprs:
             _ = t.select(self.ordered_agg(t.c2, order_by=t.c2)).collect()
         assert 'order_by invalid' in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            # order_by for non-window function
+        # order_by and group_by for non-window functions
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'std_agg\(\) is not a window function and takes no `order_by`\. To use it as a window function, '
+            r'declare it with `@pxt\.uda\(allows_window=True\)`',
+        ):
             _ = t.select(self.std_agg(t.c2, order_by=t.c2)).collect()
-        assert 'does not allow windows' in str(exc_info.value).lower()
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            # group_by for non-window function
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'make_list\(\) is not a window function and takes no `order_by`\. To sort the list, call `sort\(\)`',
+        ):
+            _ = t.select(pxtf.json.make_list(t.c2, order_by=t.c5)).collect()
+        res = t.select(xs=pxtf.json.make_list({'ts': t.c5, 'x': t.c2}).sort(lambda e: e.ts)).collect()
+        assert [e['x'] for e in res[0]['xs']] == [row['c2'] for row in t.order_by(t.c5).select(t.c2).collect()]
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'mean\(\) is not a window function and takes no `order_by`\.$'
+        ):
+            _ = t.select(pxtf.mean(t.c2, order_by=t.c5)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'std_agg\(\) is not a window function and takes no `group_by`\. For one value per group, call '
+            r'`group_by\(\)` on the query instead',
+        ):
             _ = t.select(self.std_agg(t.c2, group_by=t.c4)).collect()
-        assert 'group_by invalid' in str(exc_info.value).lower()
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
             # group_by with non-ancestor table

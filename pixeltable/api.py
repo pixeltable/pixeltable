@@ -1142,7 +1142,9 @@ def eval_udf(fn: pxt.Function, /, *args: Any, **kwargs: Any) -> Any:
         )
     if not isinstance(fn, func.Function):
         raise excs.RequestError(
-            excs.ErrorCode.INVALID_ARGUMENT, f'eval_udf(): expected a UDF, got `{type(fn).__name__}`'
+            excs.ErrorCode.INVALID_ARGUMENT,
+            f'eval_udf(): expected a UDF, got `{type(fn).__name__}`. Pass a function decorated with `@pxt.udf` or '
+            '`@pxt.query`, or a function from `pixeltable.functions`.',
         )
     if isinstance(fn, func.AggregateFunction):
         raise excs.RequestError(

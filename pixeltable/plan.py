@@ -146,7 +146,10 @@ class Analyzer:
         if self.filter is not None:
             if sample_clause is not None:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Filter {self.filter!s} not expressible in SQL'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Filter {self.filter!s} not expressible in SQL: with sample(), where() takes only conditions that '
+                    'run in the database. Store the condition in a computed column, such as `keep`, and filter on that '
+                    'column: `where(t.keep == True)`.',
                 )
             self.all_exprs.append(self.filter)
 
@@ -185,11 +188,18 @@ class Analyzer:
         grouping_expr_ids = {e._expr_id for e in self.group_by_clause}
         is_agg_output = [self._determine_agg_status(e, grouping_expr_ids)[0] for e in self.select_list]
         if is_agg_output.count(False) > 0:
+            non_agg_expr = self.select_list[is_agg_output.index(False)]
+            msg = f'Invalid non-aggregate expression in aggregate query: {non_agg_expr!s}.'
+            if len(self.group_by_clause) > 0 and all(isinstance(e, exprs.RowidRef) for e in self.group_by_clause):
+                # group_by() over a table
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'{msg} After group_by() over a table, select() takes only aggregates.',
+                    guide='views',
+                )
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
-                'Invalid non-aggregate expression in aggregate query: '
-                f'{self.select_list[is_agg_output.index(False)]!s}. Add it to group_by(), or pass it to an '
-                'aggregate function, such as `pxtf.max()`.',
+                f'{msg} Add it to group_by(), or pass it to an aggregate function, such as `pxtf.max()`.',
             )
 
         # check that Where clause and filter doesn't contain aggregates
@@ -296,8 +306,21 @@ class Analyzer:
             is_output = all(out for out, _ in statuses)
             is_input = all(inp for _, inp in statuses)
             if not is_output and not is_input:
+                if len(grouping_expr_ids) == 0:
+                    hint = (
+                        'Compute the aggregate in its own query, as in '
+                        "`total = t.select(s=pxtf.sum(t.amount)).collect()[0]['s']`, and use the value: "
+                        '`t.select(share=t.amount / total)`.'
+                    )
+                else:
+                    hint = (
+                        'Each column outside an aggregate must be in group_by(). To combine the aggregate of a group '
+                        "with its rows' values, collect the group_by() query and match its rows to the table's rows by "
+                        'key.'
+                    )
                 raise excs.RequestError(
-                    excs.ErrorCode.INVALID_EXPRESSION, f'Invalid expression, mixes aggregate with non-aggregate: {e!s}'
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'Invalid expression, mixes aggregate with non-aggregate: {e!s}. {hint}',
                 )
             return is_output, is_input
 

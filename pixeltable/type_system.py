@@ -25,6 +25,16 @@ from typing_extensions import TypeForm, TypeIs
 import pixeltable.exceptions as excs
 from pixeltable.utils import parse_local_file_path
 
+_TYPE_HINTS_STR = 'such as `str`, `int`, `float`, `bool`, `datetime.datetime`, `list[str]` or a TypedDict'
+
+
+def unsupported_value_hint(val: Any) -> str:
+    """Name the type of val, which is not a valid literal type, and list the valid ones."""
+    return (
+        f'got a `{type(val).__name__}`. Pass a column, an expression, or a constant of a supported type: `str`, '
+        '`int`, `float`, `bool`, `datetime`, `date`, `UUID`, `bytes`, a NumPy array, a PIL image, a list or a dict.'
+    )
+
 
 def is_type_form(x: object) -> TypeIs[TypeForm]:
     """
@@ -481,7 +491,10 @@ class ColumnType:
         col_type = cls.from_python_type(t)
         if col_type is None:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_TYPE, f'Python type found in type argument is not a valid Pixeltable type: {t!r}'
+                excs.ErrorCode.INVALID_TYPE,
+                f'Python type found in type argument is not a valid Pixeltable type: {t!r}. Use a supported type, '
+                f'{_TYPE_HINTS_STR}.',
+                guide='udfs',
             )
         return col_type
 
@@ -507,7 +520,9 @@ class ColumnType:
             if col_type is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_TYPE,
-                    f'Field {key!r} in TypedDict `{t.__name__}` is not a valid Pixeltable type: {value!r}',
+                    f'Field {key!r} in TypedDict `{t.__name__}` is not a valid Pixeltable type: {value!r}. Declare it '
+                    f'with a supported type, {_TYPE_HINTS_STR}.',
+                    guide='udfs',
                 )
             type_spec[key] = col_type
         return JsonType(
@@ -524,8 +539,9 @@ class ColumnType:
             if col_type is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_TYPE,
-                    f'Field {name!r} in Pydantic model `{t.__name__}` '
-                    f'is not a valid Pixeltable type: {info.annotation!r}',
+                    f'Field {name!r} in Pydantic model `{t.__name__}` is not a valid Pixeltable type: '
+                    f'{info.annotation!r}. Declare it with a supported type, {_TYPE_HINTS_STR}.',
+                    guide='udfs',
                 )
             fields[name] = col_type
         optional_keys = frozenset(name for name, info in t.model_fields.items() if not info.is_required())
@@ -1113,7 +1129,10 @@ class JsonType(ColumnType):
         # Anything else: Convert it to a ColumnType instance in the usual fashion.
         result = ColumnType.from_python_type(json_type_arg)
         if result is None:
-            raise ValueError(f'Invalid type schema: type argument contains an invalid Pixeltable type: {json_type_arg}')
+            raise ValueError(
+                f'Invalid type schema: type argument contains an invalid Pixeltable type: {json_type_arg}. Use a '
+                f'supported type, {_TYPE_HINTS_STR}.'
+            )
         return result
 
     def copy(self, nullable: bool) -> ColumnType:

@@ -330,7 +330,9 @@ class TestIterator:
             bad_field: object  # object cannot be converted to a Pixeltable type
 
         with pxt_raises(
-            pxt.ErrorCode.INVALID_TYPE, match=r"Could not infer Pixeltable type for output field 'bad_field'"
+            pxt.ErrorCode.INVALID_TYPE,
+            match=r"(?s)Could not infer Pixeltable type for output field 'bad_field'.*Declare the field with a",
+            guide='udfs',
         ):
 
             @pxt.iterator
@@ -383,7 +385,9 @@ class TestIterator:
 
         # Error: invalid decorator kwargs
         with pxt_raises(
-            pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Invalid @iterator decorator kwargs: invalid_kwarg'
+            pxt.ErrorCode.INVALID_CONFIGURATION,
+            match=r'Invalid @iterator decorator kwargs: invalid_kwarg\. The only keyword argument of `@pxt\.iterator` '
+            'is `unstored_cols`',
         ):
 
             @pxt.iterator(invalid_kwarg='value')  # type: ignore[call-overload]
@@ -391,7 +395,10 @@ class TestIterator:
                 yield from []
 
         # Error: unexpected decorator arguments
-        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Unexpected @iterator decorator arguments.'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_CONFIGURATION,
+            match=r'Unexpected @iterator decorator arguments\. `@pxt\.iterator` takes keyword arguments only',
+        ):
 
             @pxt.iterator('unexpected_arg')  # type: ignore[call-overload]
             def unexpected_arg_iterator(x: int) -> Iterator[MyRow]:

@@ -473,7 +473,7 @@ def pad(self: str, width: int, side: str = 'left', fillchar: str = ' ') -> str:
     elif side == 'both':
         return self.center(width, fillchar)
     else:
-        raise ValueError(f'Invalid side: {side}')
+        raise ValueError(f"Invalid side: {side}. Pass `side='left'`, `side='right'` or `side='both'`.")
 
 
 @pxt.udf(is_method=True)

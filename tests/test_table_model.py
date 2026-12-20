@@ -2958,6 +2958,18 @@ class TestTableModel:
         with pxt_raises(excs.ErrorCode.INVALID_ARGUMENT, match=r'Invalid name: bad name'):
             ValidTableModel.select(**{'bad name': ValidTableModel.id})
 
+        with pxt_raises(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            match=r'not the model class `ValidTableModel`\. To aggregate a view per row of its base table, group by '
+            r"the base's key column",
+        ):
+            ValidTableModel.group_by(ValidTableModel)  # type: ignore[call-overload]
+        with pxt_raises(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            match=r'not the model class `ValidTableModel`\. To select all columns, call `select\(\)` without arguments',
+        ):
+            ValidTableModel.select(ValidTableModel)
+
         with pxt_raises(excs.ErrorCode.INVALID_STATE, match=r'[Ww]here.*already specified'):
             ValidTableModel.where(ValidTableModel.id > 0).where(ValidTableModel.id > 0)  # type: ignore[arg-type]
 

@@ -255,6 +255,18 @@ class FunctionCall(Expr):
     def default_column_name(self) -> str | None:
         return self.fn.name
 
+    def __getattr__(self, name: str) -> Expr:
+        if name in ('collect', 'cursor', 'show', 'head', 'tail') and isinstance(self.fn, func.QueryTemplateFunction):
+            fn_name = self.fn.name
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{self!s}.{name}: in an expression, a call to the `@pxt.query` function `{fn_name}()` returns the '
+                f"query's result, not a query. Run the query with `pxt.eval_udf({fn_name}, ...)`, or select the call "
+                'in a query on a table.',
+                guide='queries',
+            )
+        return super().__getattr__(name)
+
     def _equals(self, other: FunctionCall) -> bool:
         return (
             self.fn == other.fn

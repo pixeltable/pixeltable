@@ -1930,7 +1930,9 @@ class TestTable:
         # nested model with field that's not json-convertible
         with pxt_raises(
             pxt.ErrorCode.INVALID_TYPE,
-            match=r"Field 's' in Pydantic model `N3` is not a valid Pixeltable type: set\[int\]",
+            match=r"Field 's' in Pydantic model `N3` is not a valid Pixeltable type: set\[int\]\. Declare it with a "
+            'supported type',
+            guide='udfs',
         ):
 
             class N3(pydantic.BaseModel):
