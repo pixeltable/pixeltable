@@ -168,14 +168,19 @@ def find(self: str, substr: str, start: int = 0, end: int | None = None) -> int:
 def _(
     self: sql.ColumnElement, substr: sql.ColumnElement, start: sql.ColumnElement, end: sql.ColumnElement | None = None
 ) -> sql.ColumnElement:
-    sl = pxt.functions.string.slice._to_sql(self, start, end)
-    if sl is None:
-        return None
+    # Resolve negative and out-of-range bounds the way str.find() does, so the result is an index into the string
+    length = sql.func.char_length(self)
+    start = start.cast(sql.types.INT)
+    start = sql.case((start >= 0, start), else_=sql.func.greatest(length + start, 0))
+    if end is None:
+        end = length
+    else:
+        end = end.cast(sql.types.INT)
+        end = sql.func.least(sql.case((end >= 0, end), else_=sql.func.greatest(length + end, 0)), length)
 
-    strpos = sql.func.strpos(sl, substr)
-    return sql.case(
-        (strpos == 0, -1), (start >= 0, strpos + start - 1), else_=strpos + sql.func.char_length(self) + start - 1
-    )
+    strpos = sql.func.strpos(pxt.functions.string.slice._to_sql(self, start, end), substr)
+    # A start past the end finds nothing, not even the empty string
+    return sql.case((start > end, -1), (strpos == 0, -1), else_=strpos + start - 1)
 
 
 @pxt.udf(is_method=True)
