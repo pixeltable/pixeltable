@@ -501,7 +501,10 @@ def removeprefix(self: str, prefix: str) -> str:
 
 @removeprefix.to_sql
 def _(self: sql.ColumnElement, prefix: sql.ColumnElement) -> sql.ColumnElement:
-    return sql.case((startswith._to_sql(self, prefix), sql.func.right(self, -sql.func.char_length(prefix))), else_=self)
+    # Not right(self, -n): with an empty prefix that is right(self, 0), the empty string
+    return sql.case(
+        (startswith._to_sql(self, prefix), sql.func.substr(self, sql.func.char_length(prefix) + 1)), else_=self
+    )
 
 
 @pxt.udf(is_method=True)
@@ -514,7 +517,14 @@ def removesuffix(self: str, suffix: str) -> str:
 
 @removesuffix.to_sql
 def _(self: sql.ColumnElement, suffix: sql.ColumnElement) -> sql.ColumnElement:
-    return sql.case((endswith._to_sql(self, suffix), sql.func.left(self, -sql.func.char_length(suffix))), else_=self)
+    # Not left(self, -n): with an empty suffix that is left(self, 0), the empty string
+    return sql.case(
+        (
+            endswith._to_sql(self, suffix),
+            sql.func.left(self, sql.func.char_length(self) - sql.func.char_length(suffix)),
+        ),
+        else_=self,
+    )
 
 
 @pxt.udf(is_method=True)

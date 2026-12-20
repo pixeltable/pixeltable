@@ -190,6 +190,18 @@ class TestString:
             else:
                 assert row['out'] == row['s']
 
+    @pytest.mark.parametrize('affix', ['', 'a', 'Codd', '1970.', '%', '_', '\\'])
+    def test_removeprefix_removesuffix_sql_matches_python(self, uses_db: None, affix: str) -> None:
+        strs = [*self.TEST_STRS, 'a', 'aa', '%_', '\\a\\']
+        t = pxt.create_table('test_tbl', {'s': pxt.String | None})
+        validate_update_status(t.insert({'s': s} for s in strs), expected_rows=len(strs))
+        for method, str_fn in (('removeprefix', str.removeprefix), ('removesuffix', str.removesuffix)):
+            sql_res = t.order_by(t.s).select(t.s, out=getattr(t.s, method)(affix)).collect()
+            py_res = t.order_by(t.s).select(out=getattr(noop_str(t.s), method)(affix)).collect()
+            expected = [str_fn(s, affix) for s in sql_res['s']]
+            assert sql_res['out'] == expected, method
+            assert py_res['out'] == expected, method
+
     def test_replace(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
         validate_update_status(t.insert({'s': s} for s in self.TEST_STRS), expected_rows=len(self.TEST_STRS))
