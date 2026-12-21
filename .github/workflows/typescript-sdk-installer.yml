@@ -64,7 +64,7 @@ jobs:
       - name: npx pxt asks for npx pxt install, which installs the CLI
         working-directory: ${{ runner.temp }}/app
         env:
-          PXT_TS_PIN: -e ${{ github.workspace }}
+          PXT_TS_PIN: -e ${{ github.workspace }}[serve]
         run: |
           if npx pxt --version 2> before.log; then
             echo 'npx pxt ran before npx pxt install.'
@@ -95,11 +95,11 @@ jobs:
           npm install --no-audit --no-fund
           pxt="$RUNNER_TEMP/app/node_modules/.bin/pxt"
           "$pxt" localproxy start films
-          if "$pxt" schema update app.tsx pxt://local:films 2> missing.log; then
+          if "$pxt" schema update app.tsx pxt://local:films 2> "$RUNNER_TEMP/missing.log"; then
             echo 'CLIP needed no package.'
             exit 1
           fi
-          grep 'run: `npx pxt install transformers`' missing.log
+          grep 'run: `npx pxt install transformers`' "$RUNNER_TEMP/missing.log"
           "$pxt" install transformers torch
           "$pxt" localproxy stop films
           "$pxt" localproxy start films
