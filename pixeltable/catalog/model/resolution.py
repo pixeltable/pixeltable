@@ -22,8 +22,8 @@ def _out_of_scope_error(name: str, display_name: str, ref_names: list[str]) -> e
     return excs.RequestError(
         excs.ErrorCode.INVALID_SCHEMA,
         f"Column {name!r} in {display_name} references columns that are not in the model's scope: {ref_names}. A "
-        'computed column can reference the columns declared above it in its model and the columns of its `base`; to refer to '
-        'another table, call a `@pxt.query` function in the column.',
+        'computed column can reference the columns declared above it in its model and the columns of its `base`; to '
+        'refer to another table, call a `@pxt.query` function in the column.',
         guide='queries',
     )
 

@@ -2765,12 +2765,12 @@ class TestTableModel:
                 id: pxt.Int | None
                 both = Column(type=pxt.Int, value=1)
 
-        # `references columns that are not in the model's scope` is raised at `create()` time, when a computed
-        # column refers to a column outside the model (here, a column belonging to a different, unbound model).
         class OtherModel(TableModel, name='other_model'):
             x: pxt.Int | None
 
-        class RefsOutOfScope(TableModel, name='refs_out_of_scope'):
+        ScopeModel = pxt.model_base()
+
+        class RefsOutOfScope(ScopeModel, name='refs_out_of_scope'):
             y: pxt.Int | None
             bad = OtherModel.x + 1
 
@@ -2780,15 +2780,16 @@ class TestTableModel:
             r"\['x'\]",
             guide='queries',
         ):
-            RefsOutOfScope._create(p(''))
+            ScopeModel.create_all(p(''))
 
-        class NullablePk(TableModel, name='nullable_pk'):
+        PkModel = pxt.model_base()
+
+        class NullablePk(PkModel, name='nullable_pk'):
             note_id = Column(type=pxt.Int | None, primary_key=True)
 
         with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r"Primary key column 'note_id' cannot be nullable"):
-            NullablePk._create(p(''))
+            PkModel.create_all(p(''))
 
-        # rejected by the class definition itself, before _create() is ever reached
         with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r'cannot combine `has_default_idxs=True`'):
 
             class DefaultsPlusBtree(TableModel, name='defaults_plus_btree_table', has_default_idxs=True):
@@ -4040,7 +4041,7 @@ class TestTableModel:
             sku = Column(type=pxt.String, primary_key=True)
 
         with pxt_raises(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match="Cannot add primary key column 'sku' after table creation",
             guide='tables',
         ):
@@ -4055,7 +4056,7 @@ class TestTableModel:
             note: pxt.String
 
         with pxt_raises(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match="Cannot add non-nullable column 'note' to table 'orders' with existing rows",
             guide='tables',
         ):
@@ -4067,7 +4068,7 @@ class TestTableModel:
             qty: pxt.Int
             doubled = qty * 2
 
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot drop primary key column 'id'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot drop primary key column 'id'"):
             UnkeyedModel.update_all(root, allow_destructive=True)
 
         # the diff, not the table, refuses a new type for a computed column
@@ -4080,7 +4081,7 @@ class TestTableModel:
 
         assert RetypedModel.get_model_diff(root)['orders'].resolution == 'unsupported'
         with pxt_raises(
-            excs.ErrorCode.SCHEMA_MISMATCH, match="'doubled' type: model='Float', existing='Int'", guide='tables'
+            pxt.ErrorCode.SCHEMA_MISMATCH, match="'doubled' type: model='Float', existing='Int'", guide='tables'
         ):
             RetypedModel.update_all(root)
 

@@ -4337,21 +4337,21 @@ class TestTable:
     def test_revert(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         t1 = make_tbl(p('test1'), ['c1', 'c2'])
-        assert t1._get_version() == 0
+        assert t1.get_metadata()['version'] == 0
         rows1 = create_table_data(t1)
         t1.insert(rows1)
         assert t1.count() == len(rows1)
-        assert t1._get_version() == 1
+        assert t1.get_metadata()['version'] == 1
         rows2 = create_table_data(t1)
         t1.insert(rows2)
         assert t1.count() == len(rows1) + len(rows2)
-        assert t1._get_version() == 2
+        assert t1.get_metadata()['version'] == 2
         t1.revert()
         assert t1.count() == len(rows1)
-        assert t1._get_version() == 1
+        assert t1.get_metadata()['version'] == 1
         t1.insert(rows2)
         assert t1.count() == len(rows1) + len(rows2)
-        assert t1._get_version() == 2
+        assert t1.get_metadata()['version'] == 2
 
         # a snapshot of the current version prevents the revert
         snap = pxt.create_snapshot(p('snap1'), t1)
@@ -4361,7 +4361,7 @@ class TestTable:
             t1.revert()
         pxt.drop_table(snap)
         t1.revert()
-        assert t1._get_version() == 1
+        assert t1.get_metadata()['version'] == 1
 
         # can't revert past version 0
         t1.revert()

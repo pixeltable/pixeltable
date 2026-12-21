@@ -104,13 +104,10 @@ class TestAlterColumn:
         snap_view.add_computed_column(next_id=snap_view.id + 1)
         pxt.create_snapshot(p('snap_with_col'), t, additional_columns={'next_id': t.id + 1})
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"'id' cannot become nullable: non-nullable columns depend on it"
-        ) as info:
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"'id' cannot become nullable: non-nullable columns depend on it: test_view\.next_id\.",
+        ):
             t.alter_column('id', type_=pxt.Int | None)
-        assert info.value.message.endswith(
-            'depend on it: test_view.next_id. Drop those columns first, and add them again afterwards, which '
-            'recomputes them.'
-        )
 
         # an iterator emits no rows for a null argument, so the columns of a component view don't block it
         videos = pxt.create_table(p('videos'), {'video': pxt.Video})

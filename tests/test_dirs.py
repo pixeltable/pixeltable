@@ -464,7 +464,7 @@ class TestDirs:
         make_tbl('buckets').insert(c1='x')
         _serve_as_hosted(monkeypatch, True)
         base = pxt.get_table('base')
-        tbl_id = pxt.get_table('buckets')._id
+        tbl_id = pxt.get_table('buckets').get_metadata()['id']
         for if_exists in ('replace', 'replace_force'):
             for name in ('buckets', 'Buckets'):
                 with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
@@ -475,9 +475,9 @@ class TestDirs:
                     pxt.create_snapshot(name, base, if_exists=if_exists)
                 with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
                     pxt.create_dir(name, if_exists=if_exists)
-        assert pxt.get_table('buckets')._id == tbl_id
+        assert pxt.get_table('buckets').get_metadata()['id'] == tbl_id
         assert pxt.get_table('buckets').count() == 1
-        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='ignore')._id == tbl_id
+        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='ignore').get_metadata()['id'] == tbl_id
         with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table', guide='tables'):
             pxt.create_table('buckets', {'x': pxt.Int})
         # a path of another type
@@ -521,4 +521,4 @@ class TestDirs:
         assert pxt.create_dir('buckets', if_exists='replace')._id != dir_id
         pxt.drop_dir('buckets')
         make_tbl('buckets')
-        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='replace')._id != tbl_id
+        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='replace').get_metadata()['id'] != tbl_id
