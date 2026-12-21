@@ -4924,9 +4924,10 @@ class TestTable:
         # if_not_exists='ignore' does nothing if the column does not exist
         t.drop_column(non_existing_col, if_not_exists='ignore')
 
-    def test_snapshot_column_refs(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+    # snapshots of an operational table are not supported yet (PXT-1101)
+    def test_snapshot_column_refs(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'a': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t = pxt.create_table(p('tbl'), {'a': pxt.Int})
         t.insert([{'a': 1}])
         t.add_computed_column(c=t.a + 1)
         snap = pxt.create_snapshot(p('snap'), t)
