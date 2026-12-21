@@ -94,7 +94,8 @@ def export_lancedb(
 
     except Exception as e:
         # cleanup
-        if not db_exists:
+        # lancedb may fail before it creates the directory; don't let that replace the original error
+        if not db_exists and db_uri.exists():
             shutil.rmtree(db_uri)
         raise e
 
