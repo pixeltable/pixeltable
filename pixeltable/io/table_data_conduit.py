@@ -46,12 +46,10 @@ if TYPE_CHECKING:
 
 
 def _source_name_suffix(source: str) -> str:
-    """Extension of the file name, using the same path split as fetch_url().
+    """Return the lowercase extension of the file name in source, a local path or URL.
 
-    A URL contributes only its path, so a query, a fragment, or a directory
-    name cannot select the reader. A local path contributes its own last
-    component. One trailing compression suffix (.gz, .bz2, .xz, .zst, .zip)
-    is removed first, so data.csv.gz is still csv.
+    Directory names, URL queries, and URL fragments are ignored. One trailing compression suffix (.gz, .bz2, .xz,
+    .zst, .zip) is stripped first, so 'data.csv.gz' yields '.csv'.
     """
     parsed = urllib.parse.urlparse(source)
     if len(parsed.scheme) > 1 and parsed.path:
