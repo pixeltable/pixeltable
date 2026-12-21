@@ -60,12 +60,10 @@ version has one cached instance.
 
 - **Why:** concurrent reads, writes and schema changes must not deadlock, read stale metadata, or write under a
   missing lock. Failures are intermittent and hard to reproduce.
-- **Breaks when:** metadata or store data is read before locks are acquired, including a get-or-create path (such as
-  `if_exists='ignore'`) that returns an existing object it found without the locks its write path takes and without
-  handling a concurrent drop, replace or rename; locks are acquired in a different order; a write happens without a
-  write lock; a transaction changes the default `REPEATABLE READ` isolation level
-  without a stated reason, as the deliberate exceptions in `pixeltable/catalog/catalog.py` give. See
-  `docs/design/catalog-locking.md`.
+- **Breaks when:** metadata or store data is read or written without the lock it requires; locks are acquired out of
+  the global order; a transaction changes the default `REPEATABLE READ` isolation level without a stated reason, as
+  the deliberate exceptions in `pixeltable/catalog/catalog.py` give. `docs/design/catalog-locking.md` defines the
+  locks each operation requires and the global order.
 - **Enforced in:** lock acquisition in `pixeltable/catalog/locking.py`; lock-set resolution and validation, the
   metadata cache refresh, and the write-lock assertions in `pixeltable/catalog/catalog.py`.
 
