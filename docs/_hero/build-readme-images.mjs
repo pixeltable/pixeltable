@@ -4,12 +4,14 @@
 // - a narrow hero for phones (<picture>'s max-width sources): the jobs as one list, each wiping from the systems it
 //   usually takes to the line it takes in Pixeltable (RequestLifecycle.tsx's content)
 // - the logo, on a plate of the page color
+// - the P mark, with its border and pixels, on a plate of the page color
 // <picture> follows the browser's color scheme, not the GitHub theme, and PyPI drops <source>, so either file can
 // land on either page color; each one carries its own background. GitHub shows README SVGs as images: CSS
 // animations play, scripts and web fonts do not. Every element's base style is the resting frame, so reduced
 // motion (animations off) and PyPI show it whole.
 //
-//   node build-readme-images.mjs        writes stack-slider{,-narrow}-{light,dark}.svg and logo-{light,dark}.svg here
+//   node build-readme-images.mjs        writes stack-slider{,-narrow}-{light,dark}.svg, logo-{light,dark}.svg
+//                                       and logo-p-{light,dark}.svg here
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -354,8 +356,49 @@ function logo(themeName) {
 `;
 }
 
+// The P mark: a rounded tile, a 7x7 grid of pixels, and black dots that form the letter P. 1 is a black dot; 0 is a
+// gray pixel.
+const P_MARK = ['0111100', '0100010', '0100010', '0111100', '0100000', '0100000', '0100000'];
+function logoP(themeName) {
+  const n = P_MARK.length;
+  const cell = 12;
+  const gap = 4;
+  const inset = 16;
+  const stroke = 2;
+  const grid = n * cell + (n - 1) * gap;
+  const tile = grid + 2 * inset;
+  const pad = Math.round(tile * 0.15);
+  const size = tile + 2 * pad;
+  const tileRx = Math.round(tile * 0.18);
+  const cellRx = 2;
+  const r = cell / 2;
+  const pixels = [];
+  for (let row = 0; row < n; row++) {
+    for (let col = 0; col < n; col++) {
+      const x = pad + inset + col * (cell + gap);
+      const y = pad + inset + row * (cell + gap);
+      pixels.push(
+        P_MARK[row][col] === '1'
+          ? `<circle cx="${x + r}" cy="${y + r}" r="${r}" fill="#000000"/>`
+          : `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="${cellRx}" fill="#d9d9d9"/>`,
+      );
+    }
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pixeltable">
+<rect width="${size}" height="${size}" rx="${pad}" fill="${PAGE[themeName]}"/>
+<rect x="${pad + stroke / 2}" y="${pad + stroke / 2}" width="${tile - stroke}" height="${tile - stroke}" rx="${tileRx}" fill="#ffffff" stroke="#111111" stroke-width="${stroke}"/>
+${pixels.join('\n')}
+</svg>
+`;
+}
+
 for (const theme of ['light', 'dark']) {
-  const files = [[`stack-slider-${theme}.svg`, render(theme)], [`stack-slider-narrow-${theme}.svg`, renderNarrow(theme)], [`logo-${theme}.svg`, logo(theme)]];
+  const files = [
+    [`stack-slider-${theme}.svg`, render(theme)],
+    [`stack-slider-narrow-${theme}.svg`, renderNarrow(theme)],
+    [`logo-${theme}.svg`, logo(theme)],
+    [`logo-p-${theme}.svg`, logoP(theme)],
+  ];
   for (const [file, svg] of files) {
     writeFileSync(join(HERE, file), svg);
     console.log('wrote', join(HERE, file));
