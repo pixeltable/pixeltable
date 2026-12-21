@@ -56,6 +56,7 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
     The response contains the console messages logged while handling the request.
     """
     runtime = get_runtime()
+    assert runtime.console_messages is None
     runtime.console_messages = []
     try:
         return _handle(request_json, request_parts, include_error_detail=include_error_detail)
