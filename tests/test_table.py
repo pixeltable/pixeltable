@@ -1207,11 +1207,13 @@ class TestTable:
             pxt.create_table(p('from_decimal'), source=[{'x': decimal.Decimal('1.5')}])
         assert pxt.create_table(p('from_float'), source=[{'x': float(decimal.Decimal('1.5'))}]).count() == 1
 
-    def test_insert_source_errors(self, db_root: DatabaseRoot) -> None:
+    def test_insert_source_errors(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'qty': pxt.Int | None})
+        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'qty': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         t.add_computed_column(double=t.qty * 2)
-        src = pxt.create_table(p('src'), {'id': pxt.Int, 'price': pxt.Float, 'x': pxt.Int})
+        src = pxt.create_table(
+            p('src'), {'id': pxt.Int, 'price': pxt.Float, 'x': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
         src.insert([{'id': 1, 'price': 2.0, 'x': 3}])
         with pxt_raises(
             pxt.ErrorCode.COLUMN_NOT_FOUND,
@@ -4662,8 +4664,8 @@ class TestTable:
 
         reload_tester.run_reload_test()
 
-    def test_add_column_replace_dependents(self, db_root: DatabaseRoot) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int})
+    def test_add_column_replace_dependents(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}])
         t.add_computed_column(double=t.n * 2)
         t.add_computed_column(quad=t.double * 2)
@@ -4677,16 +4679,16 @@ class TestTable:
         t.alter_computed_column(double=t.n * 3)
         assert t.select(t.double, t.quad).collect()[0] == {'double': 3, 'quad': 6}
 
-    def test_unstored_window_column(self, db_root: DatabaseRoot) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int})
+    def test_unstored_window_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': 1}, {'n': 2}])
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match=r"Column 'running': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
         ):
             t.add_computed_column(running=pxtf.sum(t.n, order_by=t.n), stored=False)
-        t.add_computed_column(running=pxtf.sum(t.n, order_by=t.n))
-        assert t.order_by(t.n).collect()['running'] == [1, 3]
+        assert t.select(running=pxtf.sum(t.n, order_by=t.n)).collect()['running'] == [1, 3]
 
     def test_add_column_replace_failure(self, db_root: DatabaseRoot) -> None:
         """A failed add_column(if_exists='replace') keeps the column it would have replaced."""
@@ -4922,9 +4924,9 @@ class TestTable:
         # if_not_exists='ignore' does nothing if the column does not exist
         t.drop_column(non_existing_col, if_not_exists='ignore')
 
-    def test_snapshot_column_refs(self, db_root: DatabaseRoot) -> None:
+    def test_snapshot_column_refs(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('tbl'), {'a': pxt.Int})
+        t = pxt.create_table(p('tbl'), {'a': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'a': 1}])
         t.add_computed_column(c=t.a + 1)
         snap = pxt.create_snapshot(p('snap'), t)
@@ -4942,8 +4944,10 @@ class TestTable:
         assert t.select(t.a, t.d).collect()[0] == {'a': 1, 'd': 2}
 
     @pytest.mark.db_roots('local', reason='a hosted table reports the dropped column when it reads the query')
-    def test_dropped_column_refs(self, db_root: DatabaseRoot) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'a': pxt.Int, 'b': pxt.Int})
+    def test_dropped_column_refs(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('tbl'), {'a': pxt.Int, 'b': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'a': 1, 'b': 2}])
         t.add_computed_column(c=t.a + 1)
         b = t.b

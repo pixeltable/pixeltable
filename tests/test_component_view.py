@@ -933,9 +933,11 @@ class TestComponentView:
         assert res['item_type'] == ['ndarray', 'ndarray']
         assert res['n'] == [2, 2]
 
-    def test_group_by_base_table(self, db_root: DatabaseRoot) -> None:
+    def test_group_by_base_table(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
-        orders = pxt.create_table(p('orders'), {'id': pxt.Int, 'items': pxt.Json[list[str]]})
+        orders = pxt.create_table(
+            p('orders'), {'id': pxt.Int, 'items': pxt.Json[list[str]]}, _is_data_versioned=is_data_versioned
+        )
         orders.insert([{'id': 1, 'items': ['a', 'b']}, {'id': 2, 'items': ['c']}])
         items = pxt.create_view(p('items'), orders, iterator=list_iterator(item=orders.items))
         res = items.group_by(orders).select(n=pxtf.count(items.pos)).collect()

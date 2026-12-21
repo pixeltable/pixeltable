@@ -451,7 +451,9 @@ class Column:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 f'Column {self.name!r}: `stored=False` is not supported for a column computed with a window '
-                'function, such as an aggregate with `order_by`. Leave out `stored=False`.',
+                'function, such as an aggregate with `order_by`. To compute it without storing it, select it in a '
+                'query, as in `t.select(running=pxtf.sum(t.qty, order_by=t.ts))`.',
+                guide='queries',
             )
         if self._explicit_destination is not None and not (self.stored and self.is_computed):
             raise excs.RequestError(

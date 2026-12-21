@@ -875,7 +875,7 @@ class TestFunction:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=rf'{missing_b}; {exp_ab_kw_only}, got \(a=Int\)'):
             _ = t.select(self.udf_kw_only_params(a=self.udf_pos_only_params(0, 0))).collect()
 
-    def test_bind_error_hints(self, test_tbl: pxt.Table) -> None:
+    def test_bind_error_hints(self, test_tbl: pxt.Table, is_data_versioned: bool) -> None:
         t = test_tbl
         # count() on a column calls the String or Json method count(), not the aggregate
         with pxt_raises(
