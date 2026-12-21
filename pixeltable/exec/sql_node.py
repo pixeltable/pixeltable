@@ -329,7 +329,7 @@ class SqlNode(ExecNode):
         refd_tbl_ids: set[UUID] | None = None,
         created_at_current_version: set[UUID] | None = None,
         deleted_at_current_version: set[UUID] | None = None,
-        exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
+        exclude_existing_rows_of: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
     ) -> sql.Select:
@@ -342,9 +342,9 @@ class SqlNode(ExecNode):
               version; on an operational table, the rows inserted or updated in the current transaction
             deleted_at_current_version: set of table ids for which we only want to see rows deleted (expired) at the
               current version; data-versioned tables only
-            exclude_deleted_at_current_version: a table that is not part of tbl's join chain and contributes no
-              columns; rows of tbl's table that have a corresponding row (identified by rowid) in it deleted at its
-              current version are excluded; on an operational table, rows that have a corresponding row in it at all
+            exclude_existing_rows_of: a view that is not part of tbl's join chain and contributes no columns; rows of
+              tbl's table that already have a corresponding row (identified by rowid) in it are excluded; on a
+              data-versioned view, its existing rows are the ones retired at its current version
             min_rowid: if not None, only rows whose base table rowid is at least min_rowid; data-versioned tables only
             max_rowid: if not None, only rows whose base table rowid is less than max_rowid; data-versioned tables only
         Returns:
@@ -411,11 +411,11 @@ class SqlNode(ExecNode):
         if max_rowid is not None:
             stmt = stmt.where(base_tbl_rowid_col < max_rowid)
 
-        if exclude_deleted_at_current_version is not None:
-            # the exclusion is implemented as (exclude_deleted_at_current_version is always a view):
+        if exclude_existing_rows_of is not None:
+            # the exclusion is implemented as:
             #   LEFT OUTER JOIN view ON view.rowid = tbl.rowid AND view.v_max = :v_max_1
             #   WHERE ... AND view.rowid IS NULL
-            excluded_tv = exclude_deleted_at_current_version.get()
+            excluded_tv = exclude_existing_rows_of.get()
             excluded_rowid_cols = excluded_tv.store_tbl.rowid_columns()
             path_rowid_cols = tbl.tbl_version.get().store_tbl.rowid_columns()
             assert len(excluded_rowid_cols) >= len(path_rowid_cols)
@@ -590,7 +590,7 @@ class SqlScanNode(SqlNode):
         set_pk: bool = False,
         created_at_current_version: set[UUID] | None = None,
         deleted_at_current_version: set[UUID] | None = None,
-        exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
+        exclude_existing_rows_of: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
     ):
@@ -612,7 +612,7 @@ class SqlScanNode(SqlNode):
 
         self.created_at_current_version = created_at_current_version
         self.deleted_at_current_version = deleted_at_current_version
-        self.exclude_deleted_at_current_version = exclude_deleted_at_current_version
+        self.exclude_existing_rows_of = exclude_existing_rows_of
         self.min_rowid = min_rowid
         self.max_rowid = max_rowid
 
@@ -626,7 +626,7 @@ class SqlScanNode(SqlNode):
             refd_tbl_ids,
             created_at_current_version=self.created_at_current_version,
             deleted_at_current_version=self.deleted_at_current_version,
-            exclude_deleted_at_current_version=self.exclude_deleted_at_current_version,
+            exclude_existing_rows_of=self.exclude_existing_rows_of,
             min_rowid=self.min_rowid,
             max_rowid=self.max_rowid,
         )

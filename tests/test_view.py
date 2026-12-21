@@ -1986,23 +1986,41 @@ class TestView:
         )
         check([2, 3], [1, 2, 3])
 
-    def test_operational_last_view_dropped(self, db_root: DatabaseRoot) -> None:
-        """Writes to an operational table propagate correctly to a view created after its last view was dropped."""
+    @pytest.mark.parametrize('base_is_view', [False, True])
+    def test_operational_last_view_dropped(self, db_root: DatabaseRoot, base_is_view: bool) -> None:
+        """Writes to an operational table propagate correctly to a view created after its last view was dropped.
+
+        With base_is_view, the base of the dropped and recreated view is itself a view.
+        """
         p = db_root.make_catalog_path
         t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=False)
         t.insert([{'n': 1}])
-        v = pxt.create_view(p('view'), t, additional_columns={'n2': t.n * 2})
+        base = pxt.create_view(p('base'), t, additional_columns={'m': pxt.Int | None}) if base_is_view else t
+
+        def create_view() -> pxt.Table:
+            cols = {'n2': base.n * 2}
+            if base_is_view:
+                cols['m2'] = base.m * 2
+            return pxt.create_view(p('view'), base, additional_columns=cols)
+
+        v = create_view()
         t.insert([{'n': 2}])
         assert v.select(v.n2).order_by(v.n).collect()['n2'] == [2, 4]
 
         pxt.drop_table(p('view'))
         t.insert([{'n': 3}])
         t.update({'n': 10}, where=t.n == 1)
+        if base_is_view:
+            base.update({'m': 1}, where=base.n == 3)
 
-        v = pxt.create_view(p('view'), t, additional_columns={'n2': t.n * 2})
+        v = create_view()
         assert v.select(v.n2).order_by(v.n).collect()['n2'] == [4, 6, 20]
         t.insert([{'n': 4}])
         t.update({'n': 30}, where=t.n == 3)
         t.delete(where=t.n == 2)
         res = v.select(v.n, v.n2).order_by(v.n).collect()
         assert list(zip(res['n'], res['n2'])) == [(4, 8), (10, 20), (30, 60)]
+        if base_is_view:
+            base.update({'m': 2}, where=base.n == 10)
+            res = v.select(v.n, v.m2).order_by(v.n).collect()
+            assert list(zip(res['n'], res['m2'])) == [(4, None), (10, 4), (30, 2)]

@@ -80,7 +80,7 @@ class StoreBase:
     # TODO: Perform more rigorous experiments with different table structures and OS environments to refine this.
     __INSERT_BATCH_SIZE = 10_000
 
-    XACT_ID_COL_NAME = 'xact_id'
+    _XACT_ID_COL_NAME = 'xact_id'
 
     def __init__(self, tbl_version: catalog.TableVersion):
         self.tbl_version = tbl_version.handle
@@ -148,6 +148,7 @@ class StoreBase:
                     # We can get here if another process dropped this table between the existence
                     # check above and the select from info schema.
                     raise excs.table_was_dropped(self.tbl_version.id)
+                # an operational view without stored columns has only rowid columns
                 if self.tbl_version.get().is_data_versioned:
                     assert len(col_names) > 1, col_names
                     assert not col_names[-1].startswith('pos_'), col_names
@@ -211,7 +212,7 @@ class StoreBase:
         self.xact_id_col = None
         if not tbl_version.is_data_versioned and len(tbl_version.mutable_views) > 0:
             self.xact_id_col = sql.Column(
-                self.XACT_ID_COL_NAME, sql.BigInteger, nullable=True, server_default=self._current_xact_id_sql()
+                self._XACT_ID_COL_NAME, sql.BigInteger, nullable=True, server_default=self._current_xact_id_sql()
             )
             all_cols.append(self.xact_id_col)
 
@@ -293,8 +294,8 @@ class StoreBase:
         assert conn is not None
         get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
         store_name = cls.storage_name(tbl_id, is_view)
-        col_name = cls.XACT_ID_COL_NAME
-        conn.execute(sql.text(f'ALTER TABLE {store_name} ADD COLUMN IF NOT EXISTS {col_name} BIGINT NULL'))
+        col_name = cls._XACT_ID_COL_NAME
+        conn.execute(sql.text(f'ALTER TABLE {store_name} ADD COLUMN IF NOT EXISTS {col_name} BIGINT'))
         # set default in a separate statement, in order to avoid filling the new column
         conn.execute(
             sql.text(f'ALTER TABLE {store_name} ALTER COLUMN {col_name} SET DEFAULT {cls._current_xact_id_sql().text}')
@@ -315,8 +316,8 @@ class StoreBase:
         assert conn is not None
         get_runtime().catalog.assert_store_schema_write_locked(tbl_id)
         store_name = cls.storage_name(tbl_id, is_view)
-        conn.execute(sql.text(f'ALTER TABLE {store_name} DROP COLUMN IF EXISTS {cls.XACT_ID_COL_NAME}'))
-        _logger.info(f'Dropped {cls.XACT_ID_COL_NAME} from storage table {store_name}')
+        conn.execute(sql.text(f'ALTER TABLE {store_name} DROP COLUMN IF EXISTS {cls._XACT_ID_COL_NAME}'))
+        _logger.info(f'Dropped {cls._XACT_ID_COL_NAME} from storage table {store_name}')
 
     @abc.abstractmethod
     def _rowid_join_predicate(self) -> sql.ColumnElement[bool]:
@@ -956,6 +957,7 @@ class StoreBase:
             bases_to_filter_by: If nonempty, only delete rows derived from rows created (match_on_vmin) or
                 retired at the current version of each base with one of these ids. If empty (this table is the write
                 target), where_clause alone selects the rows.
+            match_on_vmin: if True, match base rows created at their current version, otherwise rows retired at it
             where_clause: if not None, also apply where_clause
         Returns:
             number of deleted rows

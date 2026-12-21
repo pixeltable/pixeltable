@@ -1153,8 +1153,8 @@ class Planner:
         The plan:
         - data-versioned view: retrieves the view rows that were deleted at its current version and satisfy the view
           predicate, and materializes all stored columns and recomputed_cols
-        - operational view: retrieves the view rows, and materializes recomputed_cols; the caller has already deleted
-          the rows that no longer satisfy the view predicate
+        - operational view: retrieves the view rows, and materializes recomputed_cols; requires that the rows that no
+          longer satisfy the view predicate are deleted
 
         TODO: unify with create_view_load_plan()
 
@@ -1256,7 +1256,7 @@ class Planner:
             eval_ctx=base_eval_ctx,
             with_pk=True,
             created_at_current_version=created_at_current_version,
-            exclude_deleted_at_current_version=view.tbl_version if exclude_existing_rows else None,
+            exclude_existing_rows_of=view.tbl_version if exclude_existing_rows else None,
             min_rowid=min_rowid,
             max_rowid=max_rowid,
         )
@@ -1494,7 +1494,7 @@ class Planner:
         with_pk: bool = False,
         created_at_current_version: set[UUID] | None = None,
         deleted_at_current_version: set[UUID] | None = None,
-        exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
+        exclude_existing_rows_of: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
     ) -> exec.ExecNode:
@@ -1568,7 +1568,7 @@ class Planner:
             # SqlJoinNode does not apply these arguments
             assert len(columns) == 0
             assert len(created_at_current_version) == 0 and len(deleted_at_current_version) == 0
-            assert exclude_deleted_at_current_version is None
+            assert exclude_existing_rows_of is None
             assert min_rowid is None and max_rowid is None
             plan = exec.SqlJoinNode(
                 row_builder,
@@ -1594,7 +1594,7 @@ class Planner:
                 cell_md_col_refs=cls._cell_md_col_refs(tbl_scan_exprs),
                 created_at_current_version=created_at_current_version,
                 deleted_at_current_version=deleted_at_current_version,
-                exclude_deleted_at_current_version=exclude_deleted_at_current_version,
+                exclude_existing_rows_of=exclude_existing_rows_of,
                 min_rowid=min_rowid,
                 max_rowid=max_rowid,
             )

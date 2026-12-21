@@ -144,8 +144,8 @@ a view needs:
    columns; a data-versioned view always needs it, see below.
 3. If the write inserted rows, a load plan loads them. On a data-versioned table, the plans of steps 1 and 2 read only
    base rows with `rowid < first_inserted_rowid` (`max_rowid`), and this plan reads the others (`min_rowid`). An
-   operational table has no such boundary, so the load plans of steps 1 and 2 also load the inserted rows, and this
-   plan is needed only if there is no other load plan. If the write also updated rows, it skips base rows that
+   operational table has no such boundary, so the load plan of step 1 or 2 also loads the inserted rows, and this
+   plan is needed only if there is no such load plan. If the write also updated rows, it skips base rows that
    already have rows in the view (`exclude_existing_rows`).
 
 The view then applies the plans. This is where the two kinds of tables differ:
@@ -154,8 +154,8 @@ The view then applies the plans. This is where the two kinds of tables differ:
   changed base rows, and then inserts the output of the update and load plans. Because all those rows are retired,
   the update plan re-creates the rows that stay: it reads the just-retired rows that still satisfy the filter and
   copies the stored columns that it doesn't recompute. Rows that left the view are not re-created.
-- An operational view changes its rows in place. First it deletes the rows that it doesn't keep, along with their
-  rows in the views above (see 3.3). After an iterator reload, these are all its rows of the changed base rows.
+- An operational view changes its rows in place. First it deletes the rows that it doesn't keep, along with the
+  rows derived from them in its own views (see 3.3). After an iterator reload, these are all its rows of the changed base rows.
   Otherwise, if the write changed a column that the view's filter references, these are the rows whose changed base
   rows no longer satisfy the filter (`_delete_rows_leaving_view()`). A filter that evaluates to null excludes the row,
   like it does when rows are loaded. If the filter can run in SQL, this is a single delete with
@@ -177,7 +177,7 @@ same base rows that the view creation picked.
 | Changed base rows | `v_min` = the base's current version | write target's `xact_id` = current transaction id |
 | Inserted vs. updated rows | rowid compared with `first_inserted_rowid` | load skips rows that are already in the view |
 | Update of a view row | soft delete and insert, copying unchanged columns | in-place `UPDATE` of the recomputed columns |
-| Row that leaves a filtered view | not re-created by the update plan | deleted, along with its rows in the views above |
+| Row that leaves a filtered view | not re-created by the update plan | deleted, along with the rows derived from it in descendant views |
 | Delete | base first, views match retired base rows | views first, joining their bases |
 | Versions created | one per changed table | none |
 | Extra storage | `v_min`, `v_max` on every table | `xact_id` on tables with mutable views |

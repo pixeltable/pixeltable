@@ -1727,7 +1727,7 @@ class TableVersion:
             updated_cols=update_plan.updated_cols,
             recomputed_cols=update_plan.recomputed_cols,
             first_inserted_rowid=None,
-            # created_at: produced by the preceding bump_version() call
+            # on a data-versioned table, set by the preceding bump_version() call; only data-versioned views use it
             timestamp=self.created_at,
         )
         result += self._propagate_to_views({self.id}, propagate)
@@ -1859,7 +1859,7 @@ class TableVersion:
             membership_change=membership_change,
             needs_iterator_reload=needs_iterator_reload,
         )
-        has_plans = plans.update_plan is not None or plans.load_plan is not None or plans.insert_plan is not None
+        changes_rows = plans.update_plan is not None or plans.load_plan is not None or plans.insert_plan is not None
 
         # TODO: move the choice between replacing rows (data-versioned) and updating them in place (operational) into
         # the store, e.g. as a copy-on-write StoreBase.update_rows(), so that propagation and _update_rows() don't
@@ -1867,7 +1867,7 @@ class TableVersion:
         if self.is_data_versioned:
             update_root = None if plans.update_plan is None else plans.update_plan.root
             replace_plans = [plan for plan in (update_root, plans.load_plan) if plan is not None]
-            if has_plans:
+            if changes_rows:
                 self.bump_version(propagate.timestamp, bump_schema_version=False)
             # These plans were built before the version bump, but read their inputs when executed. _replace_rows()
             # retires this view's rows of the changed base rows first; the update plan reads those rows to preserve
@@ -1875,7 +1875,7 @@ class TableVersion:
             result = self._replace_rows(replace_plans, None, bases_to_filter_by)
             child_bases_to_filter_by = {self.id, *bases_to_filter_by} if len(replace_plans) > 0 else bases_to_filter_by
         else:
-            # Operational view changes its rows in place, so it first deletes the rows that the load plans reload or
+            # An operational view changes its rows in place, so it first deletes the rows that the load plans reload or
             # that left the view.
             result = UpdateStatus()
             if needs_iterator_reload:
@@ -1889,9 +1889,9 @@ class TableVersion:
                 )
             if plans.load_plan is not None:
                 result += self._insert_rows(plans.load_plan)
-            # Unlike a data-versioned view, which replaces all affected rows, an operational view
-            # only marks the rows it rewrites. Its descendants may depend on changed base columns
-            # even under rows it didn't rewrite, so keep filtering only on the write target.
+            # Unlike a data-versioned view, which replaces all affected rows, an operational view sets xact_id only
+            # on the rows it rewrites. Its descendants may depend on changed base columns even under rows it didn't
+            # rewrite, so keep filtering only on the write target.
             child_bases_to_filter_by = bases_to_filter_by
         if plans.insert_plan is not None:
             result += self._insert_rows(plans.insert_plan)
@@ -1904,7 +1904,7 @@ class TableVersion:
             base_membership_change=membership_change or needs_iterator_reload,
             print_stats=print_stats,
         )
-        if self.is_data_versioned and has_plans:
+        if self.is_data_versioned and changes_rows:
             self._record_version(result)
         if print_stats:
             for plan in (plans.load_plan, plans.insert_plan):
