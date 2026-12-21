@@ -47,9 +47,8 @@ Running `pxt` in a project: the project root, the daemon, application files, pro
 - `pxt schema check` warns about a project module that has the name of an installed package.
 - `pxt schema check` also warns about a computed column that references no column, such as `label = str(title)`: such
   a column stores the same value in every row.
-- A function in a schema can need an optional package to compute its return type. `pxt schema check`, `diff`, `update`
-  and `prune` then fail with the `pip install -U` command for it. In the environment that `npx pxt install` sets
-  up, they install the package themselves and carry on.
+- A function that needs an optional package fails with the command that installs it: `pip install -U torch`, or
+  `npx pxt install torch` for the CLI that the TypeScript SDK's `npx pxt install` sets up.
 - `pxt functions` lists functions and needs no daemon or catalog (`pxt guide expressions`).
 - `pxt schema diff app.py my_app` prints the planned changes to the tables under `my_app`.
 - `pxt schema update app.py my_app` applies these changes and starts no service; `pxt guide tables` says what each

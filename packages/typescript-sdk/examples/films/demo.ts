@@ -1,6 +1,7 @@
 // Reads and writes the films table from TypeScript, over the same /rpc protocol as the Python client.
 // Run after `pxt schema update app.tsx <target>`:
 //   node --import pixeltable/register demo.ts pxt://org:db
+// On a local proxy, CLIP needs two more Python packages: `npx pxt install transformers torch`.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

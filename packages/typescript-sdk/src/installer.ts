@@ -1,8 +1,9 @@
 /**
- * `npx pxt`. `npx pxt install` installs the Pixeltable CLI into this package's own folder, and any other command runs on
- * it: Python and ffmpeg from conda-forge, as a hosted database's image has them, and the Pixeltable release that
- * this SDK release pins. Nothing is kept outside the folder, apart from pip's usual cache, so whatever replaces or
- * removes the package, such as `npm ci` or `npm uninstall`, removes the CLI with it.
+ * `npx pxt`. `npx pxt install` installs the Pixeltable CLI into this package's own folder, `npx pxt install <package>`
+ * adds a Python package to it, and any other command runs on it. The CLI is Python and ffmpeg from conda-forge, as a
+ * hosted database's image has them, and the Pixeltable release that this SDK release pins. Nothing is kept outside the
+ * folder, apart from pip's usual cache, so whatever replaces or removes the package, such as `npm ci` or
+ * `npm uninstall`, removes the CLI with it.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -135,21 +136,46 @@ export async function installCli(target: Target): Promise<void> {
     run('micromamba create', micromamba, ['create', '--quiet', '--yes', '--prefix', envDir, ...conda], mambaEnv);
 
     log(`Installing Pixeltable ${env['PXT_TS_PIN']?.trim() ? 'from PXT_TS_PIN' : version} (step 2 of 3)...`);
-    const python = platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
     const editable = /^(-e|--editable)\s+(.+)$/.exec(pin);
-    const requirement = editable === null ? [pin] : ['--editable', editable[2]!];
-    const pip = ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input', ...requirement];
-    run('pip install', python, pip, env);
+    pipInstall(target, editable === null ? [pin] : ['--editable', editable[2]!]);
 
     // macOS checks each new binary as it is first loaded, about half a minute for all of Pixeltable's, which the first
     // command would otherwise spend waiting for its daemon
     log('Loading Pixeltable for the first time (step 3 of 3)...');
-    run('loading Pixeltable', python, ['-c', 'import pixeltable, pixeltable_cli.server.daemon'], env);
+    run('loading Pixeltable', pythonOf(target), ['-c', 'import pixeltable, pixeltable_cli.server.daemon'], env);
   } finally {
     rmSync(setupDir, { recursive: true, force: true });
   }
   writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ version, pinSha256: hashOf(pin), envDir }));
   log('Installed the Pixeltable CLI. Run `npx pxt --help` to see its commands.');
+}
+
+/** Adds Python packages, such as those that some of Pixeltable's functions need, to the installed CLI. */
+export function installPackages(target: Target, packages: readonly string[]): void {
+  installedEnv(target);
+  if (packages.some((name) => name.startsWith('-'))) {
+    throw new InstallerError(
+      '`npx pxt install` takes no options. By itself, it installs the Pixeltable CLI; with the names of Python packages, ' +
+        'as in `npx pxt install torch`, it adds them to the CLI.',
+    );
+  }
+  log('Installing...');
+  // the newest version, for a package that is there but too old for the function that needs it
+  pipInstall(target, ['--upgrade', ...packages]);
+  // a library can check for another as it loads, and remember that it was missing, as transformers does for torch
+  log(
+    'Done. If a local proxy is running, restart it to use the new packages: `npx pxt localproxy stop <name>`, then ' +
+      '`npx pxt localproxy start <name>`.',
+  );
+}
+
+function pythonOf({ cliDir, platform }: Target): string {
+  return platform === 'win32' ? `${cliDir}/env\\python.exe` : `${cliDir}/env/bin/python`;
+}
+
+function pipInstall(target: Target, args: readonly string[]): void {
+  const pip = ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input', ...args];
+  run('pip install', pythonOf(target), pip, target.env);
 }
 
 /** The environment of the installed CLI. */
@@ -183,8 +209,8 @@ function run(step: string, command: string, args: readonly string[], env: Env): 
   const result = spawnSync(command, args, { stdio: ['ignore', 2, 2], env });
   if (result.error !== undefined || result.status !== 0) {
     const how = result.error?.message ?? (result.signal ? `signal ${result.signal}` : `exit code ${result.status}`);
-    // without the arguments, since PXT_TS_PIN can be a URL with credentials
-    throw new InstallerError(`Could not install the Pixeltable CLI: ${step} failed (${how}). Its output is above.`);
+    // without the arguments, since a package can be a URL with credentials
+    throw new InstallerError(`Could not complete the installation: ${step} failed (${how}). Its output is above.`);
   }
 }
 
@@ -227,7 +253,7 @@ function log(message: string): void {
   process.stderr.write(`pxt: ${message}\n`);
 }
 
-/** `npx pxt <args>`: `install` installs the CLI, and the CLI runs anything else. */
+/** `npx pxt <args>`: `install` installs the CLI, or packages into it, and the CLI runs anything else. */
 export async function main(args: readonly string[]): Promise<void> {
   try {
     const packageJson = fileURLToPath(new URL('../package.json', import.meta.url));
@@ -235,10 +261,7 @@ export async function main(args: readonly string[]): Promise<void> {
     const cliDir = fileURLToPath(new URL('../cli', import.meta.url));
     const target = { cliDir, version, platform: process.platform, arch: process.arch, env: process.env };
     if (args[0] === 'install') {
-      if (args.length > 1) {
-        throw new InstallerError('`npx pxt install` takes no arguments. It installs the Pixeltable CLI.');
-      }
-      await installCli(target);
+      await (args.length === 1 ? installCli(target) : installPackages(target, args.slice(1)));
       return;
     }
     const { code, signal } = await runPxt(installedEnv(target), args, target.platform, target.env);

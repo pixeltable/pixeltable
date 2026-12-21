@@ -333,8 +333,6 @@ def _error_body(e: excs.Error, error_code: str) -> dict[str, Any]:
         body['retry_after'] = e.retry_after
     if e.guide is not None:
         body['guide'] = e.guide
-    if isinstance(e, excs.RequestError) and e.missing_package is not None:
-        body['missing_package'] = e.missing_package
     return body
 
 

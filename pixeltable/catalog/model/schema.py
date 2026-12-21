@@ -3,7 +3,6 @@ from __future__ import annotations
 import pixeltable as pxt
 from pixeltable import catalog, exceptions as excs
 from pixeltable.config import Config
-from pixeltable.env import OPTIONAL_PACKAGES
 from pixeltable.service.db import db_fingerprint
 from pixeltable.utils.app_module import (
     check_report,
@@ -121,44 +120,15 @@ def schema_check(app_file: str) -> CheckReport:
 
 def _model_bases(app_file: str) -> list[TableModelMeta]:
     """The model bases in app_file."""
-    try:
-        if typescript.is_typescript_file(app_file):
-            return typescript.model_bases(app_file)
-        bases = get_model_bases(load_app_module(app_file, subject='schema file'))
-    except Exception as e:
-        missing = _missing_package(app_file, e)
-        if missing is None:
-            raise
-        raise missing from e
+    if typescript.is_typescript_file(app_file):
+        return typescript.model_bases(app_file)
+    bases = get_model_bases(load_app_module(app_file, subject='schema file'))
     if len(bases) == 0:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
             f"no model_base() found in {app_file}; run 'pxt schema example' for a file to start from",
         )
     return bases
-
-
-def _missing_package(app_file: str, e: BaseException) -> excs.RequestError | None:
-    """The error to report when e, or an exception it was raised from, is a Pixeltable optional package that is not
-    installed, such as one a function imports to compute its return type, so that the CLI can name and install it."""
-    cause: BaseException | None = e
-    while cause is not None:
-        if isinstance(cause, excs.RequestError) and cause.missing_package is not None:
-            return cause
-        if isinstance(cause, ModuleNotFoundError) and cause.name is not None:
-            package = next(
-                (name for name in OPTIONAL_PACKAGES if cause.name == name or cause.name.startswith(f'{name}.')), None
-            )
-            if package is not None:
-                error = excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{app_file} calls a function that requires the `{package}` package. To install it, run: '
-                    f'`pip install -U {OPTIONAL_PACKAGES[package]}`',
-                )
-                error.missing_package = OPTIONAL_PACKAGES[package]
-                return error
-        cause = cause.__cause__ or cause.__context__
-    return None
 
 
 def _validate_udfs(app_file: str, bases: list[TableModelMeta]) -> None:

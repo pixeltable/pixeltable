@@ -22,11 +22,8 @@ on:
       - pixeltable/catalog/model/typescript.py
       - pixeltable/env.py
       - pixeltable/func/function.py
-      - pixeltable/functions/gemini.py
       - pixeltable/functions/huggingface.py
-      - pixeltable_cli/client/commands/schema.py
       - pixeltable_cli/client/utils.py
-      - pixeltable_cli/server/http_server.py
       - .github/workflows/typescript-sdk-installer.yml
   workflow_dispatch:
 
@@ -85,21 +82,28 @@ jobs:
           "$RUNNER_TEMP/app/node_modules/pixeltable/cli/env/bin/ffmpeg" -version | head -1
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx
           "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
-      - name: A schema whose functions need an optional package installs it, the first time only
+      - name: The films example asks for the packages it needs, and runs on a local proxy once they are installed
         working-directory: ${{ github.workspace }}/packages/typescript-sdk/examples/films
         # bash, rather than the default bash -e, for pipefail
         shell: bash
         env:
           PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
+          # PyPI's torch for Linux brings CUDA, gigabytes that this does not use
+          PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
         run: |
           # the example's file: dependency on the SDK, which the build step above built
           npm install --no-audit --no-fund
-          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2>&1 | tee first.log
-          grep 'needs the `transformers` package. Installing it' first.log
-          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx 2>&1 | tee second.log
-          # an if, since bash -e ignores the status of a command that ! negates
-          if grep 'Installing' second.log; then
-            echo 'The second check installed a package again.'
+          pxt="$RUNNER_TEMP/app/node_modules/.bin/pxt"
+          "$pxt" localproxy start films
+          if "$pxt" schema update app.tsx pxt://local:films 2> missing.log; then
+            echo 'CLIP needed no package.'
             exit 1
           fi
-          "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
+          grep 'run: `npx pxt install transformers`' missing.log
+          "$pxt" install transformers torch
+          "$pxt" localproxy stop films
+          "$pxt" localproxy start films
+          "$pxt" schema update app.tsx pxt://local:films
+          node --import pixeltable/register demo.ts pxt://local:films
+          "$pxt" localproxy delete films
+          "$pxt" daemon stop

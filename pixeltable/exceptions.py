@@ -241,8 +241,7 @@ class RequestError(Error):
     schema/validation codes -> 422, operation codes -> 400.
     """
 
-    # pip's name for the optional package whose absence caused the error, if one did; for the pxt CLI, which can install
-    # it, and not for other releases, so to_dict() leaves it out
+    # the optional package whose absence caused the error, if one did; for this process only, so not in to_dict()
     missing_package: str | None = None
 
 

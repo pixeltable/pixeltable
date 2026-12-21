@@ -13,6 +13,7 @@ import {
   FFMPEG_SPEC,
   installCli,
   installedEnv,
+  installPackages,
   micromambaAsset,
   pixeltablePin,
   pxtCommand,
@@ -135,6 +136,19 @@ test('npx pxt asks for a new install when this SDK no longer matches the CLI', a
   assert.equal(installedEnv(targetIn(dir, '0.7.29-dev.1', pin)), `${dir}/cli/env`);
 });
 
+test('npx pxt install <package> adds packages to the installed CLI', async () => {
+  if (windows) {
+    return;
+  }
+  const dir = scratch();
+  assert.throws(() => installPackages(targetIn(dir), ['torch']), notInstalled);
+  // pip writes down the packages it gets after its options
+  await install(dir, `touch "$bin/pxt"; echo "$@" | sed 's/.*--no-input //' >> "${dir}/pip"`);
+  installPackages(targetIn(dir), ['torch', 'transformers==5.12.1']);
+  assert.equal(readFileSync(`${dir}/pip`, 'utf8').trim().split('\n').at(-1), '--upgrade torch transformers==5.12.1');
+  assert.throws(() => installPackages(targetIn(dir), ['--help']), /takes no options.*`npx pxt install torch`/);
+});
+
 test("a failed install's error leaves out the arguments, which can hold credentials", async () => {
   if (windows) {
     return;
@@ -142,7 +156,7 @@ test("a failed install's error leaves out the arguments, which can hold credenti
   await assert.rejects(
     install(scratch(), 'exit 1', '0.7.28', { PXT_TS_PIN: 'pixeltable @ https://user:secret@example.com/pixeltable.whl' }),
     // the whole message, which has no room for the password
-    /^Error: Could not install the Pixeltable CLI: pip install failed \(exit code 1\)\. Its output is above\.$/,
+    /^Error: Could not complete the installation: pip install failed \(exit code 1\)\. Its output is above\.$/,
   );
 });
 

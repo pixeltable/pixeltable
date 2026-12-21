@@ -1,14 +1,9 @@
-"""A Pixeltable optional package that is not installed: the error that names it, and the CLI installing it into the
-environment that the TypeScript SDK's `npx pxt install` sets up."""
+"""A Pixeltable optional package that is not installed: the error that names it, and what still works without it."""
 
 import importlib.util
-import io
-import json
 import pathlib
 import subprocess
 import sys
-import urllib.error
-from email.message import Message
 from typing import Any
 
 import numpy as np
@@ -17,11 +12,8 @@ import pytest
 
 import pixeltable as pxt
 from pixeltable import type_system as ts
-from pixeltable.catalog.model import schema
 from pixeltable.env import Env
 from pixeltable.functions import gemini
-from pixeltable_cli.client import utils as cli_utils
-from pixeltable_cli.server.http_server import _error_body
 
 from .utils import pxt_raises, reload_catalog
 
@@ -47,7 +39,7 @@ def hide_package(monkeypatch: pytest.MonkeyPatch, package: str = 'imagehash') ->
     """Makes require_package(package) find the package missing, along with the namespace package it is in, if any.
 
     Through Env's own registry, since most test environments have the packages, and Env recorded that when it started.
-    typescript-sdk-installer.yml covers a package that really is missing, through `pxt schema check`.
+    typescript-sdk-installer.yml covers a package that really is missing.
     """
     info = Env.get()._Env__optional_packages[package]  # type: ignore[attr-defined]
     monkeypatch.setattr(info, 'is_installed', False)
@@ -65,22 +57,24 @@ def hide_package(monkeypatch: pytest.MonkeyPatch, package: str = 'imagehash') ->
 
 
 class TestOptionalPackages:
-    def test_require_package(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
-        """require_package() reports a missing package with the pip command, and names it for the CLI: through the
-        daemon's response, but not in to_dict(), which other releases read."""
+    def test_require_package(self, init_env: None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """require_package() reports a package that is missing, or too old, with the command that installs it into this
+        environment: npx's in the one that the TypeScript SDK's `npx pxt install` creates, and pip's in any other."""
+        too_old = Env.get()._Env__optional_packages['pydantic']  # type: ignore[attr-defined]
+        monkeypatch.setattr(too_old, 'is_installed', True)
+        monkeypatch.setattr(too_old, 'version', [1, 0])
         hide_package(monkeypatch)
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'requires the `imagehash` package\. To install it, run: `pip install -U imagehash`',
-        ) as exc_info:
-            Env.get().require_package('imagehash')
-        err = exc_info.value
-        assert 'missing_package' not in err.to_dict()
-        body = json.dumps(_error_body(err, err.error_code.name)).encode()
-        response = urllib.error.HTTPError(
-            'http://localhost', err.http_status, 'Bad Request', Message(), io.BytesIO(body)
-        )
-        assert cli_utils.RequestFailedError.from_response(response).missing_package == 'imagehash'
+        monkeypatch.setattr(sys, 'prefix', str(tmp_path))
+        for command in ('pip install -U', 'npx pxt install'):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf'requires the `imagehash` package\. To install it, run: `{command} imagehash`',
+            ) as exc_info:
+                Env.get().require_package('imagehash')
+            assert 'missing_package' not in exc_info.value.to_dict()
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'To fix this, run: `{command} pydantic`'):
+                Env.get().require_package('pydantic', min_version=[2])
+            (tmp_path / 'pixeltable-ts-sdk.json').write_text('{}', encoding='utf-8')
 
     def test_using_reports_a_missing_package(self, init_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """using() on an overloaded function whose return type needs a missing package reports the package, rather
@@ -111,83 +105,6 @@ class TestOptionalPackages:
             assert t.select(t.s).collect()['s'] == ['a']
         with pxt_raises(pxt.ErrorCode.INVALID_STATE, match='requires the `imagehash` package'):
             t.insert([{'s': 'b'}])
-
-    def test_schema_names_a_missing_package(self, init_env: None) -> None:
-        """A schema whose evaluation fails for a missing optional package reports that package, with the pip command,
-        however deep the error that names it; any other failure stays as it is."""
-
-        def chain(cause: BaseException) -> BaseException:
-            # as the TypeScript replay wraps an index's error, inside the error of loading the file
-            try:
-                try:
-                    raise cause
-                except BaseException as e:
-                    raise pxt.exceptions.RequestError(pxt.ErrorCode.INVALID_SCHEMA, f'indexes: {e}') from e
-            except BaseException as e:
-                return e
-
-        missing = schema._missing_package('app.tsx', chain(ModuleNotFoundError(name='transformers')))
-        assert missing is not None
-        assert missing.missing_package == 'transformers'
-        assert missing.message == (
-            'app.tsx calls a function that requires the `transformers` package. To install it, run: '
-            '`pip install -U transformers`'
-        )
-        # a submodule of a registered package names the package
-        missing = schema._missing_package('app.py', chain(ModuleNotFoundError(name='sentence_transformers.models')))
-        assert missing is not None and missing.missing_package == 'sentence-transformers'
-        # require_package()'s own error is reported as it is
-        reported = pxt.exceptions.RequestError(pxt.ErrorCode.UNSUPPORTED_OPERATION, 'requires the `x` package')
-        reported.missing_package = 'x'
-        assert schema._missing_package('app.py', chain(reported)) is reported
-        assert schema._missing_package('app.py', chain(ModuleNotFoundError(name='not_a_pixeltable_package'))) is None
-        assert schema._missing_package('app.py', chain(ValueError('not a missing package'))) is None
-
-    def test_cli_installs_missing_packages(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """In the environment that the TypeScript SDK set up, and only there, the CLI installs each package that the
-        daemon reports missing, once, and sends the request again."""
-        installed: list[str] = []
-
-        def missing(package: str) -> cli_utils.RequestFailedError:
-            return cli_utils.RequestFailedError(f'requires {package}', missing_package=package)
-
-        def post(*responses: Any) -> Any:
-            """post_request() where the daemon gives these responses in turn."""
-            remaining = list(responses)
-
-            def send(*_: Any) -> Any:
-                response = remaining.pop(0)
-                if isinstance(response, Exception):
-                    raise response
-                return response
-
-            installed.clear()
-            monkeypatch.setattr(cli_utils, '_send', send)
-            return cli_utils.post_request('/api/schema/check', {}, raise_on_error=True, install_packages=True)
-
-        monkeypatch.setattr(cli_utils, 'install_into_ts_sdk_environment', installed.append)
-        monkeypatch.setattr(sys, 'prefix', str(tmp_path))
-        with pytest.raises(cli_utils.RequestFailedError, match='requires transformers'):
-            post(missing('transformers'))
-        assert installed == []
-
-        (tmp_path / 'pixeltable-ts-sdk.json').write_text('{}', encoding='utf-8')
-        assert post(missing('transformers'), missing('google-genai'), 'valid') == 'valid'
-        assert installed == ['transformers', 'google-genai']
-        # reported again after its install
-        with pytest.raises(cli_utils.RequestFailedError, match='requires transformers'):
-            post(missing('transformers'), missing('transformers'))
-        assert installed == ['transformers']
-        with pytest.raises(cli_utils.RequestFailedError, match='another error'):
-            post(cli_utils.RequestFailedError('another error'))
-        assert installed == []
-
-        # an install that fails is reported as the request's own error
-        monkeypatch.undo()
-        monkeypatch.setattr(sys, 'prefix', str(tmp_path))
-        monkeypatch.setattr(subprocess, 'run', lambda *args, **_: subprocess.CompletedProcess(args, 1))
-        with pytest.raises(cli_utils.RequestFailedError, match='Could not install the `transformers` package'):
-            post(missing('transformers'))
 
     def test_cli_client_loads_no_pixeltable(self) -> None:
         """The CLI client and its commands load nothing of pixeltable, whose import takes about a second; only

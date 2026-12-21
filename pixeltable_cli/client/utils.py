@@ -414,7 +414,6 @@ class RequestFailedError(Exception):
     as_written: bool  # the message is the control plane's reason, printed without a prefix
     retry_after: float | None  # seconds after which resending may succeed, when the daemon knows
     guide: str | None  # the topic of the agent guide that explains the error, such as 'tables'
-    missing_package: str | None  # pip's name for the Pixeltable optional package whose absence caused the error
 
     def __init__(
         self,
@@ -428,7 +427,6 @@ class RequestFailedError(Exception):
         as_written: bool = False,
         retry_after: float | None = None,
         guide: str | None = None,
-        missing_package: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -439,7 +437,6 @@ class RequestFailedError(Exception):
         self.as_written = as_written
         self.retry_after = retry_after
         self.guide = guide
-        self.missing_package = missing_package
 
     @classmethod
     def from_response(cls, e: urllib.error.HTTPError) -> 'RequestFailedError':
@@ -454,7 +451,6 @@ class RequestFailedError(Exception):
         error_code = body.get('error_code')
         retry_after = body.get('retry_after')
         guide = body.get('guide')
-        missing_package = body.get('missing_package')
         if not isinstance(error_code, str):
             # the daemon's HTTP layer answers an unknown route, a refused host or an oversized body with no code
             error_code = 'INTERNAL_ERROR' if e.code >= 500 else f'HTTP_{e.code}'
@@ -470,7 +466,6 @@ class RequestFailedError(Exception):
             as_written=as_written,
             retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
             guide=guide if isinstance(guide, str) else None,
-            missing_package=missing_package if isinstance(missing_package, str) else None,
         )
 
     @property
@@ -582,63 +577,17 @@ def get_request(path: str, params: dict[str, Any] | None = None, *, raise_on_err
     return _request('GET', path, params=params)
 
 
-def post_request(
-    path: str, body: dict[str, Any], *, raise_on_error: bool = False, install_packages: bool = False
-) -> Any:
+def post_request(path: str, body: dict[str, Any], *, raise_on_error: bool = False) -> Any:
     """POST body to the daemon and return its response; on an error, exit 1 unless raise_on_error is set.
 
     raise_on_error: raise RequestFailedError instead of exiting.
-    install_packages: in the environment that the TypeScript SDK set up, install a Pixeltable optional package that the
-        daemon reports missing, then send the request again.
     """
-    install_packages = install_packages and in_ts_sdk_environment()
-    installed: set[str] = set()
-    package: str | None = None
-    while True:
-        try:
-            if package is not None:
-                # A schema can need several packages, which the daemon reports one at a time. The next request restarts
-                # the daemon, whose packages have changed since it started.
-                install_into_ts_sdk_environment(package)
-                installed.add(package)
-            return _send('POST', path, body, None)
-        except RequestFailedError as e:
-            package = e.missing_package
-            # a package that is still missing once installed is not one that installing it again provides
-            if not install_packages or package is None or package in installed:
-                if raise_on_error:
-                    raise
-                e.report()
-                sys.exit(1)
+    if raise_on_error:
+        return _send('POST', path, body, None)
+    return _request('POST', path, body=body)
 
 
-# written by the TypeScript SDK's `npx pxt install` into the environment it sets up: the one environment that pxt
-# installs packages into on its own
-_TS_SDK_MARKER = 'pixeltable-ts-sdk.json'
-# torch from here runs on the CPU, which is all a schema's type checks need, and is a fraction of the size of the build
-# for CUDA that PyPI serves on Linux
-_TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
-
-
-def in_ts_sdk_environment() -> bool:
-    """Whether pxt runs in the environment that the TypeScript SDK's `npx pxt install` set up."""
-    return (Path(sys.prefix) / _TS_SDK_MARKER).is_file()
-
-
-def install_into_ts_sdk_environment(package: str) -> None:
-    """pip-installs package into this environment, with pip's errors on stderr."""
-    print(
-        f'pxt: This schema uses a function that needs the `{package}` package. Installing it (first time only)...',
-        file=sys.stderr,
-    )
-    pip = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-input']
-    if subprocess.run(
-        [*pip, '--extra-index-url', _TORCH_CPU_INDEX, package], stdout=sys.stderr, check=False
-    ).returncode:
-        raise RequestFailedError(f'Could not install the `{package}` package. See the output of pip above.')
-
-
-def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool, install_packages: bool = False) -> None:
+def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool) -> None:
     """Print what the daemon at route reports about file, and exit 0 when it reports the file valid.
 
     Sends the absolute path under field, since the daemon reads the file itself. Exit 1 is the error status
@@ -648,9 +597,7 @@ def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool, i
     if not path.is_file():
         print(f'pxt {verb}: file not found: {file}', file=sys.stderr)
         sys.exit(1)
-    report = types.CheckReport.model_validate(
-        post_request(route, {field: str(path.resolve())}, install_packages=install_packages)
-    )
+    report = types.CheckReport.model_validate(post_request(route, {field: str(path.resolve())}))
     if as_json:
         print(report.model_dump_json(indent=2))
     else:
