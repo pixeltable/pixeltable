@@ -1511,9 +1511,12 @@ class Planner:
         cls._verify_join_clauses(analyzer)
 
         # materialized in SQL, by the SqlScanNode or SqlJoinNode:
-        # - Select list subexprs that aren't aggregates. In a grouping aggregation, only the args of aggregate and
-        # window function calls; the rest of the analyzer's select list is aggregate output, which is not allowed to be
-        # materialized in the inner scan.
+        # - Select list subexprs that contain no aggregates or window functions, except window functions without
+        # order_by: those translate to agg(...) OVER (PARTITION BY ...), see FunctionCall.sql_expr(). The analyzer
+        # only allows them when they translate entirely to SQL, so here they are just a regular SQL expression.
+        # Window functions with order_by and grouping aggregates are evaluated in Python on the scan's output.
+        # In a grouping aggregation, only the args of aggregate and window function calls; the rest of the analyzer's
+        # select list is aggregate output, which is not allowed to be materialized in the inner scan.
         # - subexprs of Where clause conjuncts that can't be run in SQL
         # - all grouping exprs
         # - all stratify exprs
