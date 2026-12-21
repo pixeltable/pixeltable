@@ -21,9 +21,12 @@ on:
       - pixeltable/catalog/model/schema.py
       - pixeltable/catalog/model/typescript.py
       - pixeltable/env.py
+      - pixeltable/func/function.py
+      - pixeltable/functions/gemini.py
       - pixeltable/functions/huggingface.py
       - pixeltable_cli/client/commands/schema.py
       - pixeltable_cli/client/utils.py
+      - pixeltable_cli/server/http_server.py
       - .github/workflows/typescript-sdk-installer.yml
   workflow_dispatch:
 

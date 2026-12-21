@@ -23,7 +23,7 @@ from pixeltable.functions import gemini
 from pixeltable_cli.client import utils as cli_utils
 from pixeltable_cli.server.http_server import _error_body
 
-from .utils import pxt_raises
+from .utils import pxt_raises, reload_catalog
 
 
 @pxt.udf
@@ -95,6 +95,23 @@ class TestOptionalPackages:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'`pip install -U google-genai`'):
             gemini.embed_content('hello', model='gemini-embedding-2')
 
+    @pytest.mark.db_roots('local', reason='hides a package from this process, which has to load the table')
+    def test_table_loads_without_the_package(self, uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A table whose column calls a function that needs a missing package for its return type still loads, with that
+        column unusable."""
+        with monkeypatch.context() as m:
+            m.setattr(Env.get()._Env__optional_packages['imagehash'], 'is_installed', True)  # type: ignore[attr-defined]
+            t = pxt.create_table('tbl', {'s': pxt.String})
+            t.insert([{'s': 'a'}])
+            t.add_computed_column(e=embed(t.s, model='m'))
+        reload_catalog()
+        hide_package(monkeypatch)
+        with pytest.warns(pxt.PixeltableWarning, match='requires the `imagehash` package'):
+            t = pxt.get_table('tbl')
+            assert t.select(t.s).collect()['s'] == ['a']
+        with pxt_raises(pxt.ErrorCode.INVALID_STATE, match='requires the `imagehash` package'):
+            t.insert([{'s': 'b'}])
+
     def test_schema_names_a_missing_package(self, init_env: None) -> None:
         """A schema whose evaluation fails for a missing optional package reports that package, with the pip command,
         however deep the error that names it; any other failure stays as it is."""
@@ -164,6 +181,13 @@ class TestOptionalPackages:
         with pytest.raises(cli_utils.RequestFailedError, match='another error'):
             post(cli_utils.RequestFailedError('another error'))
         assert installed == []
+
+        # an install that fails is reported as the request's own error
+        monkeypatch.undo()
+        monkeypatch.setattr(sys, 'prefix', str(tmp_path))
+        monkeypatch.setattr(subprocess, 'run', lambda *args, **_: subprocess.CompletedProcess(args, 1))
+        with pytest.raises(cli_utils.RequestFailedError, match='Could not install the `transformers` package'):
+            post(missing('transformers'))
 
     def test_cli_client_loads_no_pixeltable(self) -> None:
         """The CLI client and its commands load nothing of pixeltable, whose import takes about a second; only

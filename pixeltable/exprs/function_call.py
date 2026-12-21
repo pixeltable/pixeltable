@@ -646,7 +646,10 @@ class FunctionCall(Expr):
             else:
                 try:
                     call_return_type = resolved_fn.call_return_type(bound_args)
-                except ImportError as exc:
+                except (ImportError, excs.RequestError) as exc:
+                    # a RequestError with missing_package set is from Env.require_package()
+                    if isinstance(exc, excs.RequestError) and exc.missing_package is None:
+                        raise
                     validation_error = ImportValidationError(fn.self_path, str(exc))
 
             assert (call_return_type is None) != (validation_error is None)

@@ -593,8 +593,14 @@ def post_request(
     """
     install_packages = install_packages and in_ts_sdk_environment()
     installed: set[str] = set()
+    package: str | None = None
     while True:
         try:
+            if package is not None:
+                # A schema can need several packages, which the daemon reports one at a time. The next request restarts
+                # the daemon, whose packages have changed since it started.
+                install_into_ts_sdk_environment(package)
+                installed.add(package)
             return _send('POST', path, body, None)
         except RequestFailedError as e:
             package = e.missing_package
@@ -604,10 +610,6 @@ def post_request(
                     raise
                 e.report()
                 sys.exit(1)
-        # A schema can need several packages, which the daemon reports one at a time. The next request restarts the
-        # daemon, whose packages have changed since it started.
-        install_into_ts_sdk_environment(package)
-        installed.add(package)
 
 
 # written by the TypeScript SDK's `npx pxt install` into the environment it sets up: the one environment that pxt
@@ -624,7 +626,7 @@ def in_ts_sdk_environment() -> bool:
 
 
 def install_into_ts_sdk_environment(package: str) -> None:
-    """pip-installs package into this environment, with pip's errors on stderr; exits 1 if that fails."""
+    """pip-installs package into this environment, with pip's errors on stderr."""
     print(
         f'pxt: This schema uses a function that needs the `{package}` package. Installing it (first time only)...',
         file=sys.stderr,
@@ -633,8 +635,7 @@ def install_into_ts_sdk_environment(package: str) -> None:
     if subprocess.run(
         [*pip, '--extra-index-url', _TORCH_CPU_INDEX, package], stdout=sys.stderr, check=False
     ).returncode:
-        print(f'pxt: Could not install the `{package}` package. See the output of pip above.', file=sys.stderr)
-        sys.exit(1)
+        raise RequestFailedError(f'Could not install the `{package}` package. See the output of pip above.')
 
 
 def check_file(route: str, field: str, file: str, *, verb: str, as_json: bool, install_packages: bool = False) -> None:

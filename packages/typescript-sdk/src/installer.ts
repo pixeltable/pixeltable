@@ -17,10 +17,10 @@ export const FFMPEG_SPEC = 'ffmpeg==7.1.1=gpl*';
 /** The micromamba release to download when none is on PATH, and the SHA-256 of each platform's binary. */
 export const MICROMAMBA_VERSION = '2.10.0-0';
 const MICROMAMBA_SHA256: Readonly<Record<string, string>> = {
-  'osx-arm64': 'c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01',
-  'osx-64': '8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172',
-  'linux-64': '701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd',
-  'linux-aarch64': '3bb56786e21b9b24024f599fe9185b4a59dc3f9f59937a42311ee583adbbb23c',
+  'osx-arm64': 'ac64879196cd2dac613001da3ca6692d50a2ae1610abea22de054de24dae6476',
+  'osx-64': '7145a006d7885546b4e3fdfb5115eafa8a8a19b7e11f3d1fdb7ae3ac25bae2dc',
+  'linux-64': '443d1d661dae658b6759b11202ab3f914678e4a0fff571d27c0d574182d1b520',
+  'linux-aarch64': '5a4b89f59e08f077d2110b791b803ee0984478e2768fe3274d9300ee6bff603d',
   'win-64': 'f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a',
 };
 const MICROMAMBA_RELEASES = 'https://github.com/mamba-org/micromamba-releases/releases/download';
@@ -45,12 +45,15 @@ export interface Target {
 }
 
 /**
- * The Pixeltable for this SDK: PXT_TS_PIN, or else the release of the same version, which the same tag publishes, with
+ * The Pixeltable to install: PXT_TS_PIN, or else the release of this SDK's version, which the same tag publishes, with
  * the serve extra, which `pxt localproxy` needs. A dev build has no such release, so without PXT_TS_PIN it has none.
  */
 export function pixeltablePin({ version, env }: Pick<Target, 'version' | 'env'>): string | undefined {
   return env['PXT_TS_PIN']?.trim() || (/^\d+\.\d+\.\d+$/.test(version) ? `pixeltable[serve]==${version}` : undefined);
 }
+
+/** What the marker records: a pin can be a URL with credentials, so only its hash. */
+const hashOf = (pin: string): string => createHash('sha256').update(pin).digest('hex');
 
 /** The micromamba release asset for a platform; Windows on arm runs the x64 binary. */
 export function micromambaAsset(platform: string, arch: string): string {
@@ -131,7 +134,7 @@ export async function installCli(target: Target): Promise<void> {
     const mambaEnv = { ...env, MAMBA_ROOT_PREFIX: `${setupDir}/mamba` };
     run('micromamba create', micromamba, ['create', '--quiet', '--yes', '--prefix', envDir, ...conda], mambaEnv);
 
-    log('Installing Pixeltable (step 2 of 3)...');
+    log(`Installing Pixeltable ${env['PXT_TS_PIN']?.trim() ? 'from PXT_TS_PIN' : version} (step 2 of 3)...`);
     const python = platform === 'win32' ? `${envDir}\\python.exe` : `${envDir}/bin/python`;
     const editable = /^(-e|--editable)\s+(.+)$/.exec(pin);
     const requirement = editable === null ? [pin] : ['--editable', editable[2]!];
@@ -145,14 +148,14 @@ export async function installCli(target: Target): Promise<void> {
   } finally {
     rmSync(setupDir, { recursive: true, force: true });
   }
-  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ pin, envDir }));
+  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ version, pinSha256: hashOf(pin), envDir }));
   log('Installed the Pixeltable CLI. Run `npx pxt --help` to see its commands.');
 }
 
 /** The environment of the installed CLI. */
 export function installedEnv(target: Target): string {
   const envDir = `${target.cliDir}/env`;
-  let marker: { pin?: unknown; envDir?: unknown } = {};
+  let marker: { version?: unknown; pinSha256?: unknown; envDir?: unknown } = {};
   try {
     marker = JSON.parse(readFileSync(`${envDir}/${MARKER}`, 'utf8')) as typeof marker;
   } catch {
@@ -164,9 +167,9 @@ export function installedEnv(target: Target): string {
       'Please install the Pixeltable CLI before running `npx pxt`. To do this, run `npx pxt install`.',
     );
   }
-  // a dev build without PXT_TS_PIN runs the CLI that it was given when it was installed
-  const pin = pixeltablePin(target);
-  if (pin !== undefined && marker.pin !== pin) {
+  // without PXT_TS_PIN, the CLI is the one that it was given when it was installed
+  const pin = target.env['PXT_TS_PIN']?.trim();
+  if (marker.version !== target.version || (pin && marker.pinSha256 !== hashOf(pin))) {
     throw new InstallerError(
       'The installed version of the TypeScript SDK has changed; please run `npx pxt install` again to update the ' +
         'Pixeltable CLI.',

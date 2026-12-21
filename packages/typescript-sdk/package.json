@@ -8,7 +8,7 @@
     "url": "git+https://github.com/pixeltable/pixeltable.git",
     "directory": "packages/typescript-sdk"
   },
-  "homepage": "https://github.com/pixeltable/pixeltable/tree/main/packages/typescript-sdk#readme",
+  "homepage": "https://pixeltable.com/",
   "keywords": [
     "pixeltable",
     "multimodal",

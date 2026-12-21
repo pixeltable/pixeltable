@@ -118,8 +118,14 @@ test('npx pxt asks for a new install when this SDK no longer matches the CLI', a
   assert.throws(() => installedEnv(targetIn(dir, '0.7.29')), changed);
   assert.throws(() => installedEnv(targetIn(dir, '0.7.28', { PXT_TS_PIN: '-e /src/pixeltable' })), changed);
 
-  // a dev build needs PXT_TS_PIN to install the CLI, but not to run it
-  const pin = { PXT_TS_PIN: 'pixeltable[serve] @ git+https://example.com/pixeltable@abc' };
+  // PXT_TS_PIN is for installing the CLI, not for running it: a release keeps the CLI that it was given
+  const pin = { PXT_TS_PIN: 'pixeltable[serve] @ git+https://user:secret@example.com/pixeltable@abc' };
+  await install(dir, pipWorks, '0.7.28', pin);
+  assert.equal(installedEnv(targetIn(dir)), `${dir}/cli/env`);
+  assert.equal(installedEnv(targetIn(dir, '0.7.28', pin)), `${dir}/cli/env`);
+  assert.equal(readFileSync(`${dir}/cli/env/pixeltable-ts-sdk.json`, 'utf8').includes('secret'), false);
+
+  // a dev build cannot be installed without it
   await assert.rejects(
     install(dir, pipWorks, '0.7.29-dev.1'),
     /pixeltable 0\.7\.29-dev\.1 is a dev build .* You must set PXT_TS_PIN .*\nexport PXT_TS_PIN='pixeltable\[serve\] @ git/,
