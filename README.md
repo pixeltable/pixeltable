@@ -30,7 +30,7 @@
 
 Pixeltable is a database and orchestration system for AI applications. Declare your tables as Python classes, and
 your model calls and media transformations as computed columns. Pixeltable computes those columns when you insert
-rows, stores the results, and serves them over HTTP.
+rows, stores the results, and serves them to your application through API endpoints.
 
 Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
@@ -40,7 +40,7 @@ hosted service.
 
 ## What can I do with Pixeltable
 
-**Build backends for AI apps**, each served over HTTP from a single source file:
+**Build backends for AI apps**, each served as an API from a single source file:
 
 - [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
 - [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
@@ -62,7 +62,7 @@ hosted service.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-python-dark.svg">
-  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity, and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents, and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate, or iterator (the summarize UDF)." src="docs/readme-images/what-is-pixeltable-python-light.svg">
+  <img alt="What is Pixeltable: four numbered points, with the same numbers on the matching code in app.py and udfs.py. 1. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class in app.py). 2. Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). 3. Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). 4. Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF in udfs.py, which app.py imports)." src="docs/readme-images/what-is-pixeltable-python-light.svg">
 </picture>
 
 </details>
@@ -71,7 +71,7 @@ hosted service.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme-images/what-is-pixeltable-typescript-dark.svg">
-  <img alt="What is Pixeltable. Multi-user, transactional database management system: tables, transactions, atomicity, and queries, just like Postgres (the Videos class). Media and document column types: video, audio, images, documents, and arrays; Pixeltable handles the files, locally or in object stores (the video column). Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate, or iterator (summarize: pxt.fn('udfs.summarize') calls a project UDF by its path)." src="docs/readme-images/what-is-pixeltable-typescript-light.svg">
+  <img alt="What is Pixeltable: four numbered points, with the same numbers on the matching code in app.ts and udfs.py. 1. Multi-user, transactional database management system: tables, transactions, atomicity and queries, just like Postgres (the Videos class in app.ts). 2. Media and document column types: video, audio, images, documents and arrays; Pixeltable handles the files, locally or in object stores (the video column). 3. Complex orchestration logic via computed columns: model inference and media transformations are part of your data schema (the first_frame and summary columns). 4. Fully extensible with custom logic: add any transformation or API call as a user-defined function, aggregate or iterator (the summarize UDF in udfs.py, which app.ts calls through pxt.fn('udfs.summarize'))." src="docs/readme-images/what-is-pixeltable-typescript-light.svg">
 </picture>
 
 </details>

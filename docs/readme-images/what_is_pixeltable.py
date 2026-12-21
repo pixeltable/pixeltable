@@ -1,5 +1,5 @@
-"""Write what-is-pixeltable-{python,typescript}-{light,dark}.svg: four points about Pixeltable, with arrows to a code
-example in each language.
+"""Write what-is-pixeltable-{python,typescript}-arrows-{light,dark}.svg: four points about Pixeltable, with arrows to
+a code example in each language.
 
 The SVGs draw all text as glyph outlines: an SVG in an <img> tag cannot load web fonts, and system fonts differ
 between platforms. All four SVGs share one layout: only the code and the arrowheads differ between the languages.
@@ -325,4 +325,4 @@ if __name__ == '__main__':
     out_dir = Path(__file__).parent
     for lang in EXAMPLES:
         for theme in THEMES:
-            (out_dir / f'what-is-pixeltable-{lang}-{theme}.svg').write_text(render(lang, theme))
+            (out_dir / f'what-is-pixeltable-{lang}-arrows-{theme}.svg').write_text(render(lang, theme))
