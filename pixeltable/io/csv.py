@@ -30,12 +30,15 @@ def import_csv(
     See the Pandas documentation for [`read_csv`](https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html)
     for more details.
 
+    The file is always read as CSV, regardless of its filename suffix (or lack thereof).
+
     Returns:
         A handle to the newly created [`Table`][pixeltable.Table].
     """
     return pxt.create_table(
         tbl_name,
         source=filepath_or_buffer,
+        source_format='csv',
         schema_overrides=schema_overrides,
         primary_key=primary_key,
         comment=comment,

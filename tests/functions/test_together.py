@@ -1,3 +1,10 @@
+import asyncio
+import io
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import PIL.Image
 import pytest
 
 import pixeltable as pxt
@@ -5,6 +12,35 @@ import pixeltable as pxt
 from ..utils import rerun_on_network_error, skip_test_if_no_client, skip_test_if_not_installed, validate_update_status
 
 pytestmark = pytest.mark.db_roots('local', reason='UDF/integration test')
+
+
+def test_image_download_leaves_event_loop_responsive(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pixeltable.functions import together
+
+    url = 'https://example.com/generated.png'
+    with io.BytesIO() as image_bytes:
+        PIL.Image.new('RGB', (2, 3)).save(image_bytes, format='PNG')
+        response = SimpleNamespace(content=image_bytes.getvalue(), raise_for_status=lambda: None)
+    generate = AsyncMock(return_value=SimpleNamespace(data=[SimpleNamespace(url=url)]))
+    monkeypatch.setattr(
+        together, '_together_client', lambda: SimpleNamespace(images=SimpleNamespace(generate=generate))
+    )
+
+    async def generate_image() -> PIL.Image.Image:
+        loop = asyncio.get_running_loop()
+        callback_ran = threading.Event()
+
+        def download(download_url: str, *, timeout: float) -> SimpleNamespace:
+            assert download_url == url
+            assert timeout == 60.0
+            loop.call_soon_threadsafe(callback_ran.set)
+            assert callback_ran.wait(timeout=2), 'The event loop was blocked during the image download'
+            return response
+
+        monkeypatch.setattr(together.requests, 'get', download)
+        return await together.image_generations.aexec('a prompt', model='a model')
+
+    assert asyncio.run(generate_image()).size == (2, 3)
 
 
 @pytest.mark.expensive

@@ -237,8 +237,18 @@ def retrying_read(op: Callable[[], T], *, tbl_keys: Collection[TableVersionKey] 
     return retry_md_read_loop(tbl_keys=tbl_keys)(op)()
 
 
+def _match_existing(
+    obj: SchemaObject, expected_obj_type: type[SchemaObject], expected_snapshot: bool, base: TableVersionPath | None
+) -> tuple[bool, bool]:
+    """Returns (is_expected_type, has_other_base) for an existing object at the path of a create operation."""
+    is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
+    is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
+    has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
+    return is_expected_type, has_other_base
+
+
 class ProhibitedWriteError(Exception):
-    """Raised by _begin_xact() when _frozen == True."""
+    """Raised when a write is attempted while _frozen == True."""
 
 
 class PendingTableOpsError(Exception):
@@ -403,6 +413,10 @@ class Catalog(CatalogBase):
     @contextmanager
     def freeze(cls) -> Iterator[None]:
         """Prevent catalog write transactions in this thread.
+
+        Operations that can write are refused even when they would find nothing to write, such as
+        create_table(if_exists='ignore') for an existing table, so that loading an app module doesn't depend on what
+        the catalog contains.
 
         Unaffected: reads, writes from other threads, finishing a crashed schema change, and writes through
         Runtime.begin_xact(), such as database setup and create_user().
@@ -1822,6 +1836,12 @@ class Catalog(CatalogBase):
             self._create_store_tbl(md.tbl_md)
             return tbl_id, True
 
+        if if_exists == IfExistsParam.IGNORE:
+            # shortcut for an existing table that avoids locking its directory in create_fn()
+            existing = self._find_existing(path, InsertableTable, False)
+            if existing is not None:
+                return existing, False
+
         tbl_id, is_created = create_fn()
         self._roll_forward()
 
@@ -1935,6 +1955,12 @@ class Catalog(CatalogBase):
                 self._create_store_tbl(md.tbl_md)
             fault_injection.process_fault(FaultLocation.CATALOG_CREATE_VIEW_BEFORE_MD_COMMITTED)
             return tbl_id, True
+
+        if if_exists == IfExistsParam.IGNORE:
+            # shortcut for an existing view that avoids locking its directory and base in create_fn()
+            existing = self._find_existing(path, View, is_snapshot, base)
+            if existing is not None:
+                return existing, False
 
         view_id, is_created = create_fn()
         if not is_snapshot and base.is_mutable():
@@ -3326,6 +3352,40 @@ class Catalog(CatalogBase):
                 _logger.debug(f'Retrying ({num_retries}) after {type(e.orig)}: {e.orig}')
                 time.sleep(random.uniform(0.1, 0.5))
 
+    def _find_existing(
+        self,
+        path: Path,
+        expected_obj_type: type[SchemaObject],
+        expected_snapshot: bool,
+        base: TableVersionPath | None = None,
+    ) -> LocalTable | None:
+        """Shortcut for a create with if_exists='ignore': returns the object at path if it has the expected type and
+        base, otherwise None.
+
+        Runs in a metadata read transaction, without the directory lock. Like the create, it is refused in a frozen
+        catalog (see freeze()), even if the object exists.
+
+        Raises:
+            ProhibitedWriteError: the catalog is frozen in this thread.
+        """
+        if _frozen.get():
+            raise ProhibitedWriteError()
+
+        @retry_md_read_loop()
+        def find_fn() -> LocalTable | None:
+            obj = self._get_schema_object(path)
+            if obj is None:
+                return None
+            is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
+            if not is_expected_type or has_other_base:
+                return None
+            assert isinstance(obj, LocalTable)
+            # another process may have changed the schema since the metadata was cached
+            obj._tbl_version_path.clear_cached_md()
+            return obj
+
+        return find_fn()
+
     def _handle_path_collision(
         self,
         path: Path,
@@ -3340,9 +3400,7 @@ class Catalog(CatalogBase):
         if obj is None:
             return None
 
-        is_existing_snapshot = isinstance(obj, View) and obj._tbl_version_path.is_snapshot()
-        is_expected_type = isinstance(obj, expected_obj_type) and (not expected_snapshot or is_existing_snapshot)
-        has_other_base = isinstance(obj, View) and obj._base_tbl_id != (base.tbl_id if base is not None else None)
+        is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
 
         # IfExistsParam.ERROR: Error given there is existing schema object
         if if_exists == IfExistsParam.ERROR:

@@ -20,6 +20,15 @@ from ..utils import (
 
 
 class TestCsv:
+    @pytest.mark.parametrize('filename', ['report.csv', 'report'])
+    def test_import_csv_filename(self, db_root: DatabaseRoot, tmp_path: pathlib.Path, filename: str) -> None:
+        csv_path = tmp_path / filename
+        csv_path.write_text('item,quantity\napple,3\n', encoding='utf-8')
+
+        table = pxt.io.import_csv(db_root.make_catalog_path('csv_report'), csv_path)
+
+        assert list(table.collect()) == [{'item': 'apple', 'quantity': 3}]
+
     def test_export_all_types(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         """Export a table with every supported type and verify the CSV output."""
         p = db_root.make_catalog_path

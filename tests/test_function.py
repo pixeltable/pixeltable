@@ -104,6 +104,12 @@ def count_items(items: pxt.Json) -> int:
 
 
 @pxt.udf
+def documented_tool(x: str) -> str:
+    """Echo x."""
+    return x
+
+
+@pxt.udf
 def show_optional_args(
     s: str | None = None,
     i: int | None = None,
@@ -2524,6 +2530,12 @@ class TestFunction:
             pxt.PixeltableWarning, match="could not be imported: No module named 'this_module_does_not_exist'"
         ):
             pxt.get_table('test')
+
+    def test_tool_description_fallback(self) -> None:
+        tools = pxt.tools(count_items, documented_tool, pxt.tool(count_items, name='renamed'))
+        serialized = tools.model_dump()
+        assert isinstance(serialized, list)
+        assert [t['description'] for t in serialized] == ['count_items', 'Echo x.', 'renamed']
 
     def test_tool_errors(self) -> None:
         # pxt.tool(), pxt.tools() and direct pxt.Tool() construction all get the same checks

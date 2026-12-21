@@ -79,6 +79,35 @@ class TestVision:
             bboxes_draw(v.frame_s, boxes=v.detections_a.bboxes, labels=v.detections_a.labels, fill=True)
         ).collect()
 
+    def test_eval_detections_score_order(self, uses_db: None) -> None:
+        # tp, fp and scores of an eval entry all refer to the predictions in the order they were given
+        t = pxt.create_table(
+            'det_tbl', {'pb': pxt.Json, 'pl': pxt.Json, 'ps': pxt.Json, 'gb': pxt.Json, 'gl': pxt.Json}
+        )
+        # the low-scoring box is a miss and listed first; the high-scoring box is the hit
+        validate_update_status(
+            t.insert(
+                [
+                    {
+                        'pb': [[100, 100, 150, 150], [0, 0, 50, 50]],
+                        'pl': [1, 1],
+                        'ps': [0.1, 0.9],
+                        'gb': [[0, 0, 50, 50]],
+                        'gl': [1],
+                    }
+                ]
+            ),
+            expected_rows=1,
+        )
+        t.add_computed_column(ev=eval_detections(t.pb, t.pl, t.ps, t.gb, t.gl))
+        ev = t.select(t.ev).collect()[0, 0]
+        assert len(ev) == 1
+        assert ev[0]['tp'] == [0, 1]
+        assert ev[0]['fp'] == [1, 0]
+        assert ev[0]['scores'] == [0.1, 0.9]
+        # the top-scoring prediction is the only true positive
+        assert t.select(mean_ap(t.ev)).collect()[0, 0] == {1: pytest.approx(1.0)}
+
     @pytest.mark.xdist_group('yolox')
     @pytest.mark.skip_merge_queue
     @rerun_on_network_error()
