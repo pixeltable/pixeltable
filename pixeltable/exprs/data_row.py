@@ -155,6 +155,8 @@ class DataRow:
     # - for operational tables, pk[1:] are component view positions (ints)
     # - for data-versioned tables, pk[1:-1] are component view positions (ints)
     # - for data-versioned tables, pk[-1] is v_min
+    # TODO: keep v_min out of pk, so that code that builds rowids (ComponentIterationNode, StoreBase.insert_rows())
+    # doesn't branch on versioning
     pk: tuple[int | UUID, ...] | None
     # for nested rows (ie, those produced by JsonMapperDispatcher)
     parent_row: DataRow | None

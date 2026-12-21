@@ -1861,6 +1861,9 @@ class TableVersion:
         )
         has_plans = plans.update_plan is not None or plans.load_plan is not None or plans.insert_plan is not None
 
+        # TODO: move the choice between replacing rows (data-versioned) and updating them in place (operational) into
+        # the store, e.g. as a copy-on-write StoreBase.update_rows(), so that propagation and _update_rows() don't
+        # branch on versioning
         if self.is_data_versioned:
             update_root = None if plans.update_plan is None else plans.update_plan.root
             replace_plans = [plan for plan in (update_root, plans.load_plan) if plan is not None]
