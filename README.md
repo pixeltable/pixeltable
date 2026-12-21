@@ -1,42 +1,59 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-dark.svg">
-  <img alt="Pixeltable" src="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-light.svg" width="40%">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-dark.svg">
+    <img alt="Pixeltable" src="https://raw.githubusercontent.com/pixeltable/pixeltable/main/docs/_hero/logo-p-light.svg" height="170">
+  </picture>
+</p>
 
-# Pixeltable: a database and orchestration system for generative AI and ML
+<h1 align="center">Pixeltable</h1>
 
-[**Quickstart**](https://docs.pixeltable.com/overview/quick-start) |
-[**Documentation**](https://docs.pixeltable.com/) |
-[**CLI**](https://docs.pixeltable.com/platform/cli) |
-[**Cloud**](https://docs.pixeltable.com/cloud) |
-[**Discord**](https://discord.gg/QPyqFYx2UN) |
-[**For agents**](https://www.pixeltable.com/get-started.md)
+<p align="center">
+  <a href="https://opensource.org/licenses/Apache-2.0"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-0530AD.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml?query=branch%3Amain"><img alt="tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml/badge.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml?query=branch%3Amain"><img alt="pip-install-tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml/badge.svg"></a>
+  <a href="https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml?query=branch%3Amain"><img alt="stress-tests status" src="https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml/badge.svg"></a>
+  <a href="https://pypi.org/project/pixeltable/"><img alt="PyPI Package" src="https://img.shields.io/pypi/v/pixeltable?color=4D148C"></a>
+  <a href="https://pypi.org/project/pixeltable/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/pixeltable"></a>
+</p>
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-0530AD.svg)](https://opensource.org/licenses/Apache-2.0)
-[![tests status](https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/pytest.yml?query=branch%3Amain)
-[![pip-install-tests status](https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/pip-install-tests.yml?query=branch%3Amain)
-[![stress-tests status](https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml/badge.svg)](https://github.com/pixeltable/pixeltable/actions/workflows/stress-tests.yml?query=branch%3Amain)
-[![PyPI Package](https://img.shields.io/pypi/v/pixeltable?color=4D148C)](https://pypi.org/project/pixeltable/)
-[![Python](https://img.shields.io/pypi/pyversions/pixeltable)](https://pypi.org/project/pixeltable/)
+<div align="center">
+  <a href="https://docs.pixeltable.com/">Documentation</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://discord.gg/QPyqFYx2UN">Discord</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://docs.pixeltable.com/platform/cli">CLI</a>
+  <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>
+  <a href="https://docs.pixeltable.com/cloud">Cloud</a>
+</div>
 
-Declare your tables as Python classes, with model calls and media transformations as computed columns. Pixeltable
-runs them as data arrives, stores the results and serves them to your application through API endpoints.
+<br>
+
+Pixeltable is a database and orchestration system for AI applications. Declare your tables as Python classes, and
+your model calls and media transformations as computed columns. Pixeltable computes those columns when you insert
+rows, stores the results, and serves them to your application through API endpoints.
 
 Pixeltable is open source, built by the co-creators of Apache Parquet and Apache Impala. It runs locally on its
 own PostgreSQL instance, and [Pixeltable Cloud](https://docs.pixeltable.com/cloud) runs the same code as a
 hosted service.
 
+[Quickstart →](https://docs.pixeltable.com/overview/quick-start)
+
 ## What can I do with Pixeltable
 
-**Backends for generative AI apps**\
-[Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend),
-[agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows), AI image and
-video generation, complex orchestration pipelines involving media files and documents, structured data from PDFs and scans, each served as an API from a single source file.
+**Build backends for AI apps**, each served as an API from a single source file:
 
-**Dataset curation and evals for ML**\
-Model and prompt evals with LLM judges, golden sets from production traces,
-synthetic fine-tuning data,
-[versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch).
+- [Chat with your documents](https://docs.pixeltable.com/use-cases/multimodal-backend)
+- [Agents with tools and memory](https://docs.pixeltable.com/use-cases/agentic-workflows)
+- AI image and video generation
+- Complex orchestration pipelines involving media files and documents
+- Structured data from PDFs and scans
+
+**Curate ML datasets**, each versioned, shareable, and ready to export for training and evals:
+
+- Model and prompt evals with LLM judges
+- Golden sets from production traces
+- Synthetic fine-tuning data
+- [Versioned training sets for PyTorch](https://docs.pixeltable.com/howto/cookbooks/data/data-export-pytorch)
 
 ## What is Pixeltable
 
@@ -74,20 +91,16 @@ Pixeltable includes integrations of the most popular Python packages for media-r
 ([PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video),
 [pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection)).
 
-It also comes with built-in [document chunking](https://docs.pixeltable.com/sdk/latest/document#iterator-document_splitter),
-[video](https://docs.pixeltable.com/sdk/latest/video#iterator-video_splitter) and
-[audio](https://docs.pixeltable.com/sdk/latest/audio#iterator-audio_splitter) segmentation,
-[video frame extraction](https://docs.pixeltable.com/sdk/latest/video#iterator-frame_iterator).
+It also comes with [built-in functions](https://docs.pixeltable.com/sdk/latest/functions) to chunk documents, audio,
+and video, and to extract frames and audio from video.
 
 **AI-optimal developer experience**
 
-- the [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
-Antigravity, Codex and Cursor to write Pixeltable apps
+- The [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
+Antigravity, Codex, and Cursor to write Pixeltable apps
 - Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
-- low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
-- all [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
-
-</dd></dl>
+- Low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
+- All [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
 
 **Native Python SDK**\
 Similar to SQLAlchemy and Pydantic, Pixeltable's
@@ -99,12 +112,13 @@ to SQLAlchemy.
 Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
 
 
-## Gen AI application examples
+## Building backends for AI apps
 
-Pixeltable lets you create serving backends for online applications that deal with media data and/or have
+Pixeltable lets you build backends for online applications that deal with media data and/or have
 complex orchestration logic:
-- Create table structures, custom logic, and HTTP services programmatically, in Python source files.
-- Use the CLI to create tables in your database and start and stop services, from the source files.
+
+- **Create table structures, custom logic, and HTTP services** programmatically, in Python source files
+- **Use the CLI** to create tables in your database and start and stop services, from the source files
 
 Pixeltable syntax is very compact, and we can implement each of the sample applications in a single source file
 that ties together the data schema, custom logic, and services.
@@ -126,7 +140,7 @@ search them with text queries, which match both the transcript and the video fra
 
 We create a table `Videos` with computed columns for audio extraction and Whisper transcription:
 - When inserting a row into the `Videos` table, you only pass in the video (as a local file path or URI).
-- Pixeltable then extracts its audio, runs Whisper on the audio and stores both results in the row.
+- Pixeltable then extracts its audio, runs Whisper on the audio, and stores both results in the row.
 
 ```python
 import pixeltable as pxt
@@ -154,7 +168,7 @@ We do sentence splitting of the transcript and frame extraction on the original 
 that are automatically kept in sync with their base table):
 - `Sentences` has one row per sentence of each transcript
 - `Frames` has one row per second of video
-- When inserting, updating or deleting rows in the `Videos` table, Pixeltable automatically keeps the `Sentences`
+- When inserting, updating, or deleting rows in the `Videos` table, Pixeltable automatically keeps the `Sentences`
   and `Frames` views in sync.
 - This includes updating the embedding indexes created in the views, so there is no need for a separate vector db.
 
@@ -243,7 +257,7 @@ run locally, so there's no API key to set. From the folder with `video_app.py`, 
 pip install -U 'pixeltable[serve]' openai-whisper transformers spacy
 python -m spacy download en_core_web_sm     # string_splitter() splits sentences with this model
 pxt init                                    # makes this folder a project
-pxt schema update video_app.py video_app    # creates the table, the two views and their indexes
+pxt schema update video_app.py video_app    # creates the table, the two views, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `talk.mp4` with your video:
@@ -282,7 +296,7 @@ materialized views are tables that are automatically kept in sync with their bas
 - `Chunks` has one row per sentence, with its page number
 - `Pages` has one row per page, rendered as an image
 - Pixeltable keeps both views and their embedding indexes in sync with the `Documents` table.
-- `pxt.Document` columns also accept HTML, Markdown, Office and text files. This example accepts only PDFs, because
+- `pxt.Document` columns also accept HTML, Markdown, Office, and text files. This example accepts only PDFs, because
   `document_splitter()` renders page images only for PDFs: any other format fails the insert.
 
 ```python
@@ -382,7 +396,7 @@ run:
 pip install -U 'pixeltable[serve]' torch transformers spacy
 python -m spacy download en_core_web_sm     # document_splitter() splits sentences with this model
 pxt init                                    # makes this folder a project
-pxt schema update pdf_app.py pdf_app        # creates the table, the two views and their indexes
+pxt schema update pdf_app.py pdf_app        # creates the table, the two views, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `report.pdf` with your PDF:
@@ -408,7 +422,7 @@ Complete source file: [pdf_app.py](https://github.com/pixeltable/pixeltable/blob
 
 We're creating a serving system for an application that allows users to upload images and search them with text
 queries, including queries for small details. The steps:
-- Create a table to store user images, caption them and index them
+- Create a table to store user images, caption them, and index them
 - Add a view on top of that table that splits each image into tiles and indexes them
 - Add a service with endpoints for image upload and search
 - Use the CLI to create physical tables in the db and start the service
@@ -517,7 +531,7 @@ You need Python 3.11 or later. BLIP and CLIP run locally, so there's no API key 
 ```bash
 pip install -U 'pixeltable[serve]' torch transformers
 pxt init                                    # makes this folder a project
-pxt schema update image_app.py image_app    # creates the table, the view and their indexes
+pxt schema update image_app.py image_app    # creates the table, the view, and their indexes
 ```
 
 Then start the service. Replace `PORT` with the printed port and `photo.jpg` with your image:
@@ -540,10 +554,9 @@ Complete source file: [image_app.py](https://github.com/pixeltable/pixeltable/bl
 and query, and calls from TypeScript. For larger applications, browse
 [complete apps](https://github.com/pierrebrunelle/awesome-pixeltable-apps).
 
-## Why use Pixeltable to build Gen AI application services
+## Why use Pixeltable to build backends for AI apps
 
-**A minimal stack to own**
-
+**A minimal stack to own**\
 Just like Postgres hides the complexity of transactional index updates and a write-ahead log from its users,
 Pixeltable ties together all the data infrastructure needed to run application backends (and that you don't want to
 deal with anyway): transactional
@@ -553,26 +566,28 @@ The alternative is to have your coding agent generate a large amount of glue cod
 infrastructure pieces. Generating that code is easy, but making sure it actually works and maintaining it is not.
 
 
-**Pixeltable gives you minimal request latency through optimal parallelism.**
-
+**Minimal request latency through optimal parallelism**\
 The Pixeltable runtime understands your request's computational graph and all its dependencies, and is able to
 orchestrate all steps in an optimal manner, with maximal overlap and pipelining.
 
 
 
-## ML examples
+## Curating ML datasets
 
 Pixeltable lets you build multimodal datasets and curate them for training and evals:
-- **Ingest** samples from CSV, Parquet, pandas or Hugging Face datasets, with media referenced by URL or path
-- **Preprocess** in computed columns: resize and crop images, extract video frames and audio, chunk documents
-- **Pre-label** with models: classifiers, object detectors, segmentation and captioning models, LLMs and VLMs
-- **Curate**: filter on model scores and metadata, find near-duplicates with embedding search, draw stratified samples
-- **Evaluate** models: store predictions next to the ground truth, compute per-sample and aggregate metrics such as mAP
-- **Freeze** a training set as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet or FiftyOne
-- **Incrementally add new samples** to a dataset: computed columns are automatically updated.
+
+- **Ingest samples** from CSV, Parquet, pandas, or Hugging Face datasets, with media referenced by URL or path
+- **Preprocess in computed columns** to resize and crop images, extract video frames and audio, and chunk documents
+- **Pre-label with models** such as classifiers, object detectors, segmentation and captioning models, LLMs, and VLMs
+- **Curate samples** by filtering on model scores and metadata, finding near-duplicates with embedding search, and
+  drawing stratified samples
+- **Evaluate models** by storing predictions next to the ground truth and computing per-sample and aggregate metrics
+  such as mAP
+- **Freeze a training set** as a snapshot, or export it as a PyTorch dataset or to COCO, Parquet, or FiftyOne
+- **Add new samples incrementally**, and computed columns update automatically
 
 
-### Example 1: using a custom model to identify image samples and create a Pytorch dataset
+### Example 1: using a custom model to identify image samples and create a PyTorch dataset
 
 <details>
 <summary><b>Steps</b></summary>
@@ -589,7 +604,7 @@ The steps:
 We create a table `Photos` for labeled photos, with a computed column that scores each photo with our own model:
 - `rate_quality()` is a user-defined function (UDF) that runs your model on batches of 32 images.
 - When inserting a row into the `Photos` table, you pass in the image and its label.
-- Pixeltable then converts the image to RGB, resizes it to 224x224 pixels, scores it with `rate_quality()` and stores
+- Pixeltable then converts the image to RGB, resizes it to 224x224 pixels, scores it with `rate_quality()`, and stores
   the score in the row.
 
 ```python
@@ -698,10 +713,9 @@ Complete source files:
 
 </details>
 
-## Why use Pixeltable for ML
+## Why use Pixeltable to curate ML datasets
 
-**Automatic data lineage and observability**
-
+**Automatic data lineage and observability**\
 Computed columns in Pixeltable record the recipe for how a piece of derived data (eg, the score of a model's output
 or a particular image transformation) is created, and also where it lives.
 
@@ -709,8 +723,7 @@ The alternative, a bunch of scripts and pile of data files with suggestive names
 out of hand.
 
 
-**Easy data sharing within a team**
-
+**Easy data sharing within a team**\
 A Pixeltable table comprises all structured/tabular data, all unstructured/media data, and, crucially, all of the
 metadata needed to make sense of a data set. It can be shared with anyone on your team by turning it into a hosted
 table in Pixeltable Cloud (available in the free tier; [sign up here](https://www.pixeltable.com/signup)).
@@ -719,8 +732,7 @@ The alternative, a gzipped archive of a CSV plus a bunch of media/text files plu
 into a working system, is messy and error-prone.
 
 
-**Automatic data and schema versioning**
-
+**Automatic data and schema versioning**\
 Pixeltable automatically keeps track of all data changes - adding more derived data and also adding more data samples -
 and lets you inspect the version history and also revert your most recent changes.
 
@@ -736,15 +748,15 @@ Postgres service.
 Pixeltable runs models over large datasets, but TPC-DS-style queries that scan and aggregate billions of rows belong
 in a data warehouse.
 
-**You need to control the exact path of every byte through your system**\
+**You need to control the exact path of every byte through your system.**\
 Pixeltable gives you complete control over your application/domain logic, but comes with its own set of components for
 storing and indexing table data and creating serving endpoints.
 
-**You need custom UDFs with exactly-once semantics**\
+**You need custom UDFs with exactly-once semantics.**\
 An example would be a UDF that makes a deposit to a user's bank account. This is best handled by a workflow system
 such as Temporal.
 
-If you use Pinecone, Postgres, LangGraph or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
+If you use Pinecone, Postgres, LangGraph, or Airflow today, [Migrate to Pixeltable](https://docs.pixeltable.com/howto/coming-from) shows how
 the same work looks in Pixeltable.
 
 
@@ -754,8 +766,8 @@ the same work looks in Pixeltable.
 <summary>Do I have to replace my Postgres database?</summary>
 
 No. Pixeltable runs next to your existing database, and the two aren't connected: you move data between them as
-between any two databases. `pxt.io` imports SQL query results, CSV, Parquet and other formats, and `export_sql()`,
-`export_parquet()` and `to_pytorch_dataset()` copy a table or query out.
+between any two databases. `pxt.io` imports SQL query results, CSV, Parquet, and other formats, and `export_sql()`,
+`export_parquet()`, and `to_pytorch_dataset()` copy a table or query out.
 
 </details>
 
@@ -763,7 +775,7 @@ between any two databases. `pxt.io` imports SQL query results, CSV, Parquet and 
 <summary>Where is my data stored?</summary>
 
 Locally, the first `pxt` command starts a background process with Pixeltable's own PostgreSQL. Media files go to local
-disk or to [your own S3, GCS or Azure bucket](https://docs.pixeltable.com/integrations/cloud-storage). Media columns
+disk or to [your own S3, GCS, or Azure bucket](https://docs.pixeltable.com/integrations/cloud-storage). Media columns
 also accept URLs, such as `s3://` URLs: Pixeltable keeps the reference and downloads the file into a local cache when
 it needs it.
 [How it works](https://docs.pixeltable.com/overview/how-it-works#the-catalog)
