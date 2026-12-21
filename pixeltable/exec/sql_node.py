@@ -573,9 +573,9 @@ class SqlScanNode(SqlNode):
     """
 
     # tables for which we only want to see rows created at the current version
-    created_at_current_version: list[catalog.TableVersionHandle]
+    created_at_current_version: set[UUID]
     # tables for which we only want to see rows deleted at the current version
-    deleted_at_current_version: list[catalog.TableVersionHandle]
+    deleted_at_current_version: set[UUID]
     # if not None, the limits of the base table rowid: min_rowid is inclusive, max_rowid is exclusive
     min_rowid: int | None
     max_rowid: int | None
@@ -588,8 +588,8 @@ class SqlScanNode(SqlNode):
         columns: list[catalog.Column],
         cell_md_col_refs: list[exprs.ColumnRef] | None = None,
         set_pk: bool = False,
-        created_at_current_version: list[catalog.TableVersionHandle] | None = None,
-        deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        created_at_current_version: set[UUID] | None = None,
+        deleted_at_current_version: set[UUID] | None = None,
         exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
@@ -606,9 +606,9 @@ class SqlScanNode(SqlNode):
         )
         # create Select stmt
         if created_at_current_version is None:
-            created_at_current_version = []
+            created_at_current_version = set()
         if deleted_at_current_version is None:
-            deleted_at_current_version = []
+            deleted_at_current_version = set()
 
         self.created_at_current_version = created_at_current_version
         self.deleted_at_current_version = deleted_at_current_version
@@ -624,8 +624,8 @@ class SqlScanNode(SqlNode):
             self.tbl,
             stmt,
             refd_tbl_ids,
-            created_at_current_version={t.id for t in self.created_at_current_version},
-            deleted_at_current_version={t.id for t in self.deleted_at_current_version},
+            created_at_current_version=self.created_at_current_version,
+            deleted_at_current_version=self.deleted_at_current_version,
             exclude_deleted_at_current_version=self.exclude_deleted_at_current_version,
             min_rowid=self.min_rowid,
             max_rowid=self.max_rowid,
@@ -644,7 +644,7 @@ class SqlLookupNode(SqlNode):
     """
 
     # tables for which we only want to see rows deleted at the current version
-    deleted_at_current_version: list[catalog.TableVersionHandle]
+    deleted_at_current_version: set[UUID]
 
     def __init__(
         self,
@@ -655,7 +655,7 @@ class SqlLookupNode(SqlNode):
         sa_key_cols: list[sql.Column],
         key_vals: list[tuple],
         cell_md_col_refs: list[exprs.ColumnRef] | None = None,
-        deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        deleted_at_current_version: set[UUID] | None = None,
     ):
         sql_elements = exprs.SqlElementCache()
         super().__init__(
@@ -670,14 +670,14 @@ class SqlLookupNode(SqlNode):
         # Where clause: (key-col-1, key-col-2, ...) IN ((val-1, val-2, ...), ...)
         self.where_clause_element = sql.tuple_(*sa_key_cols).in_(key_vals)
         if deleted_at_current_version is None:
-            deleted_at_current_version = []
+            deleted_at_current_version = set()
         self.deleted_at_current_version = deleted_at_current_version
 
     def _create_stmt(self) -> sql.Select:
         stmt = super()._create_stmt()
         refd_tbl_ids = exprs.Expr.list_tbl_ids(self.select_list) | self._ordering_tbl_ids()
         stmt = self.create_from_clause(
-            self.tbl, stmt, refd_tbl_ids, deleted_at_current_version={t.id for t in self.deleted_at_current_version}
+            self.tbl, stmt, refd_tbl_ids, deleted_at_current_version=self.deleted_at_current_version
         )
         return stmt
 

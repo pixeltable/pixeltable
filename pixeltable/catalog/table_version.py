@@ -1387,7 +1387,7 @@ class TableVersion:
                 timestamp=timestamp,
                 has_inserts=True,
             )
-            result += self._propagate_to_views([self.handle], propagate, print_stats=print_stats)
+            result += self._propagate_to_views({self.id}, propagate, print_stats=print_stats)
             if self.is_data_versioned:
                 self._record_version(result)
             if print_stats:
@@ -1492,7 +1492,7 @@ class TableVersion:
         if self.is_data_versioned:
             self.bump_version(propagate.timestamp, bump_schema_version=False)
         result = self._update_rows(update_plan, return_rows=return_rows)
-        result += self._propagate_to_views([self.handle], propagate)
+        result += self._propagate_to_views({self.id}, propagate)
         if self.is_data_versioned:
             self._record_version(result)
         return result + UpdateStatus(
@@ -1567,7 +1567,7 @@ class TableVersion:
                 timestamp=timestamp,
                 has_inserts=insert_plan is not None,
             )
-            result += self._propagate_to_views([self.handle], propagate)
+            result += self._propagate_to_views({self.id}, propagate)
             if self.is_data_versioned:
                 self._record_version(result)
         return result + UpdateStatus(
@@ -1715,7 +1715,7 @@ class TableVersion:
             # created_at: produced by the preceding bump_version() call
             timestamp=self.created_at,
         )
-        result += self._propagate_to_views([self.handle], propagate)
+        result += self._propagate_to_views({self.id}, propagate)
         if self.is_data_versioned:
             self._record_version(result)
         return result + UpdateStatus(
@@ -1732,7 +1732,7 @@ class TableVersion:
 
         assert update_plan.soft_delete_where_clause is not None
         return self._replace_rows(
-            [update_plan.root], update_plan.soft_delete_where_clause, bases_to_filter_by=[], return_rows=return_rows
+            [update_plan.root], update_plan.soft_delete_where_clause, bases_to_filter_by=set(), return_rows=return_rows
         )
 
     def _update_rows_in_place(self, plan: exec.ExecNode, set_cols: list[Column], *, return_rows: bool) -> UpdateStatus:
@@ -1747,14 +1747,14 @@ class TableVersion:
         self,
         plans: list[exec.ExecNode],
         where_clause: sql.ColumnElement | None,
-        bases_to_filter_by: list[TableVersionHandle],
+        bases_to_filter_by: set[UUID],
         return_rows: bool = False,
     ) -> UpdateStatus:
         """Retire the rows that the output of plans replaces, and insert that output at the current version.
 
         Args:
             bases_to_filter_by: If nonempty, retire only rows derived from rows that this write changed in each
-                listed base.
+                base with one of these ids.
         """
         result = UpdateStatus()
         if len(plans) > 0:
@@ -1785,7 +1785,7 @@ class TableVersion:
 
     def _propagate_to_views(
         self,
-        bases_to_filter_by: list[TableVersionHandle],
+        bases_to_filter_by: set[UUID],
         propagate: ViewPropagationInfo,
         *,
         base_membership_change: bool = False,
@@ -1794,7 +1794,8 @@ class TableVersion:
         """Propagate the write to this table's views.
 
         Args:
-            bases_to_filter_by: The bases each child view filters on when matching rows changed by this write.
+            bases_to_filter_by: The ids of the bases each child view filters on when matching rows changed by this
+                write.
         """
         result = UpdateStatus()
         for view in self.mutable_views:
@@ -1814,7 +1815,7 @@ class TableVersion:
 
     def _propagate_from_bases(
         self,
-        bases_to_filter_by: list[TableVersionHandle],
+        bases_to_filter_by: set[UUID],
         propagate: ViewPropagationInfo,
         *,
         base_membership_change: bool,
@@ -1824,8 +1825,8 @@ class TableVersion:
         See docs/design/view-propagation.md.
 
         Args:
-            bases_to_filter_by: For each listed base, restrict the join to rows changed by this write. Join against
-                the live rows of all other bases. The list always includes the write target.
+            bases_to_filter_by: For each base with one of these ids, restrict the join to rows changed by this write.
+                Join against the live rows of all other bases. Always includes the write target.
             base_membership_change: True if the write may have added rows to this view's base; this view needs to load
                 them, whether or not it has a predicate of its own
             print_stats: if True, print the profile of each plan that loads new rows into a view
@@ -1854,9 +1855,7 @@ class TableVersion:
             # retires this view's rows of the changed base rows first; the update plan reads those rows to preserve
             # unchanged stored values.
             result = self._replace_rows(replace_plans, None, bases_to_filter_by)
-            child_bases_to_filter_by = (
-                [self.handle, *bases_to_filter_by] if len(replace_plans) > 0 else bases_to_filter_by
-            )
+            child_bases_to_filter_by = {self.id, *bases_to_filter_by} if len(replace_plans) > 0 else bases_to_filter_by
         else:
             # Operational view changes its rows in place, so it first deletes the rows that the load plans reload or
             # that left the view.
@@ -1895,7 +1894,7 @@ class TableVersion:
 
     def _create_propagation_plans(
         self,
-        bases_to_filter_by: list[TableVersionHandle],
+        bases_to_filter_by: set[UUID],
         propagate: ViewPropagationInfo,
         *,
         membership_change: bool,
@@ -1946,7 +1945,7 @@ class TableVersion:
             )
         return update_plan, load_plan, insert_plan
 
-    def _delete_rows_leaving_view(self, bases_to_filter_by: list[TableVersionHandle]) -> UpdateStatus:
+    def _delete_rows_leaving_view(self, bases_to_filter_by: set[UUID]) -> UpdateStatus:
         """Delete the rows of this operational view whose changed base rows no longer satisfy its predicate, along with
         the rows derived from them in its views.
         """
@@ -2059,11 +2058,11 @@ class TableVersion:
         assert self.is_insertable
         if where is not None:
             self._validate_where_clause(where, error_prefix='`where` argument')
-        status = self.propagate_delete(where, bases_to_filter_by=[], timestamp=time.time())
+        status = self.propagate_delete(where, bases_to_filter_by=set(), timestamp=time.time())
         return status
 
     def propagate_delete(
-        self, where: exprs.Expr | None, bases_to_filter_by: list[TableVersionHandle], timestamp: float
+        self, where: exprs.Expr | None, bases_to_filter_by: set[UUID], timestamp: float
     ) -> UpdateStatus:
         """Delete rows in this table and propagate to views"""
         sql_where_clause = where.sql_expr(exprs.SqlElementCache()) if where is not None else None
@@ -2083,7 +2082,7 @@ class TableVersion:
         self.bump_version(timestamp, bump_schema_version=False)
         for view in self.mutable_views:
             status = view.get().propagate_delete(
-                where=None, bases_to_filter_by=[self.handle, *bases_to_filter_by], timestamp=timestamp
+                where=None, bases_to_filter_by={self.id, *bases_to_filter_by}, timestamp=timestamp
             )
             result += status.to_cascade()
         self._record_version(result)

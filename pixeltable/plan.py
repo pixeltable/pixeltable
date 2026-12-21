@@ -844,7 +844,7 @@ class Planner:
             columns=identity_cols,
             where_clause=None if target.is_data_versioned else where,
             ignore_errors=True,
-            deleted_at_current_version=[tbl.tbl_version] if target.is_data_versioned else None,
+            deleted_at_current_version={tbl.tbl_version.id} if target.is_data_versioned else None,
         )
 
         # Register output columns with the row builder
@@ -1100,7 +1100,7 @@ class Planner:
             sa_key_cols=sa_key_cols,
             key_vals=key_vals,
             cell_md_col_refs=cell_md_col_refs,
-            deleted_at_current_version=[tbl.tbl_version] if target.is_data_versioned else None,
+            deleted_at_current_version={tbl.tbl_version.id} if target.is_data_versioned else None,
         )
         col_vals = [{col: row[col].val for col in assigned_cols} for row in batch]
         row_update_node = exec.RowUpdateNode(tbl, key_vals, len(rowids) > 0, col_vals, row_builder, sql_lookup_node)
@@ -1138,7 +1138,7 @@ class Planner:
         cls,
         view: catalog.TableVersionPath,
         recomputed_cols: list[catalog.Column],
-        created_at_current_version: list[catalog.TableVersionHandle],
+        created_at_current_version: set[UUID],
     ) -> tuple[exec.ExecNode, list[catalog.Column]]:
         """Creates a plan to materialize updated rows for a view, given that the base table has been updated.
         The plan:
@@ -1150,8 +1150,8 @@ class Planner:
         TODO: unify with create_view_load_plan()
 
         Args:
-            created_at_current_version: the bases that the current write changed; of these, the plan reads only the
-                rows that the write inserted or updated; of the other bases, it reads all current rows
+            created_at_current_version: the ids of the bases that the current write changed; of these, the plan
+                reads only the rows that the write inserted or updated; of the other bases, it reads all current rows
 
         Returns:
             root node of the plan, and the columns it computes
@@ -1170,7 +1170,7 @@ class Planner:
             where_clause=target.predicate if target.is_data_versioned else None,
             ignore_errors=True,
             created_at_current_version=created_at_current_version,
-            deleted_at_current_version=[view.tbl_version] if target.is_data_versioned else None,
+            deleted_at_current_version={view.tbl_version.id} if target.is_data_versioned else None,
         )
         # Register output columns with the row builder
         plan.row_builder.set_table_output(
@@ -1187,7 +1187,7 @@ class Planner:
     def create_view_load_plan(
         cls,
         view: catalog.TableVersionPath,
-        created_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        created_at_current_version: set[UUID] | None = None,
         exclude_existing_rows: bool = False,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
@@ -1196,8 +1196,8 @@ class Planner:
 
         Args:
             view: the view to populate
-            created_at_current_version: the bases that the current write changed; of these, the plan reads only the
-                rows that the write inserted or updated, of the other bases, it reads all current rows
+            created_at_current_version: the ids of the bases that the current write changed; of these, the plan
+                reads only the rows that the write inserted or updated; of the other bases, it reads all current rows
             exclude_existing_rows: if True, skip base rows for which the view already has a row that was deleted at
                 the view's current version; for an operational view, any row
             min_rowid: if not None, read only rows whose base table rowid is at least min_rowid
@@ -1399,8 +1399,8 @@ class Planner:
         offset: exprs.Expr | None = None,
         sample_clause: SampleClause | None = None,
         ignore_errors: bool = False,
-        created_at_current_version: list[catalog.TableVersionHandle] | None = None,
-        deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        created_at_current_version: set[UUID] | None = None,
+        deleted_at_current_version: set[UUID] | None = None,
     ) -> exec.ExecNode:
         """
         Return plan for executing a query.
@@ -1418,9 +1418,9 @@ class Planner:
         if order_by_clause is None:
             order_by_clause = []
         if created_at_current_version is None:
-            created_at_current_version = []
+            created_at_current_version = set()
         if deleted_at_current_version is None:
-            deleted_at_current_version = []
+            deleted_at_current_version = set()
 
         # Plan compilation mutates expr state (slot_idx, bind_rel_paths). Deepcopy the inputs
         # so the planner mutates copies, not the caller's state. TVHs/TVPs nested inside are
@@ -1486,8 +1486,8 @@ class Planner:
         limit: exprs.Expr | None = None,
         offset: exprs.Expr | None = None,
         with_pk: bool = False,
-        created_at_current_version: list[catalog.TableVersionHandle] | None = None,
-        deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        created_at_current_version: set[UUID] | None = None,
+        deleted_at_current_version: set[UUID] | None = None,
         exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
@@ -1502,9 +1502,9 @@ class Planner:
         if columns is None:
             columns = []
         if created_at_current_version is None:
-            created_at_current_version = []
+            created_at_current_version = set()
         if deleted_at_current_version is None:
-            deleted_at_current_version = []
+            deleted_at_current_version = set()
         sql_elements = analyzer.sql_elements
         ctx = exec.ExecContext(row_builder)
 

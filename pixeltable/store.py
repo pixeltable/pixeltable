@@ -897,20 +897,20 @@ class StoreBase:
                 raise self._index_row_size_error(idx_info) from e
 
     def changed_rows_clause(
-        self, bases_to_filter_by: list[catalog.TableVersionHandle], *, match_on_vmin: bool = True
+        self, bases_to_filter_by: set[UUID], *, match_on_vmin: bool = True
     ) -> sql.ColumnElement[bool]:
         """Match the rows that the current write changed in each listed table, which is this table or one of its
         bases. Join through the live rows of any intervening bases.
 
         Args:
-            bases_to_filter_by: the tables to match changed rows of; nonempty
+            bases_to_filter_by: the ids of the tables to match changed rows of; nonempty
             match_on_vmin: for a data-versioned table, if True, match the rows created at its current version,
                 otherwise the rows retired at it. An operational table has no retired rows and matches the rows
                 written by the current transaction.
         """
         assert len(bases_to_filter_by) > 0
         clauses: list[sql.ColumnElement[bool]] = []
-        remaining_ids = {b.id for b in bases_to_filter_by}
+        remaining_ids = set(bases_to_filter_by)
         store: StoreBase | None = self
         while len(remaining_ids) > 0:
             assert store is not None
@@ -944,7 +944,7 @@ class StoreBase:
     def soft_delete_rows(
         self,
         current_version: int,
-        bases_to_filter_by: list[catalog.TableVersionHandle],
+        bases_to_filter_by: set[UUID],
         match_on_vmin: bool,
         where_clause: sql.ColumnElement[bool] | None,
     ) -> int:
@@ -954,8 +954,8 @@ class StoreBase:
         Also: populate the undo columns
         Args:
             bases_to_filter_by: If nonempty, only delete rows derived from rows created (match_on_vmin) or
-                retired at the current version of each listed base. If empty (this table is the write target),
-                where_clause alone selects the rows.
+                retired at the current version of each base with one of these ids. If empty (this table is the write
+                target), where_clause alone selects the rows.
             where_clause: if not None, also apply where_clause
         Returns:
             number of deleted rows

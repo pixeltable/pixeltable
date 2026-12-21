@@ -44,9 +44,10 @@ a new row with `v_min` set to the new version. So after a write at version `V`, 
 the rows with `v_min = V`, and the retired rows are the rows with `v_max = V`.
 
 The view load and update plans filter on these columns through the `created_at_current_version` and
-`deleted_at_current_version` arguments. For each base in `bases_to_filter_by`, the plan matches only rows created
-or retired by this write, depending on the operation. It joins against the live rows of all other bases. The list
-starts with the write target. When an intermediate view replaces rows, it adds itself to the list for its child views.
+`deleted_at_current_version` arguments. For each base in `bases_to_filter_by`, a set of table ids, the plan matches
+only rows created or retired by this write, depending on the operation. It joins against the live rows of all other
+bases. The set initially contains the write target. When an intermediate view replaces rows, it adds itself to the
+set for its child views.
 
 Inserted rows get rowids from the table's `next_row_id` onwards, so every inserted rowid is at least
 `first_inserted_rowid`. This tells inserted rows apart from updated rows of the same version, which
