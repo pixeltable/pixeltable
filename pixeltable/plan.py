@@ -232,6 +232,7 @@ class Analyzer:
                 'rows that pass where(); select the window function and filter the collected rows instead.',
                 guide='queries',
             )
+
         for join_clause in self.from_clause.join_clauses:
             if join_clause.join_predicate is not None and join_clause.join_predicate.contains_(
                 filter=is_window_fn_call
@@ -252,6 +253,7 @@ class Analyzer:
                 )
             )
         )
+
         partition_fn_calls = list(
             exprs.ExprSet(
                 exprs.Expr.list_subexprs(
@@ -261,6 +263,7 @@ class Analyzer:
         )
         if len(partition_fn_calls) == 0:
             return
+
         first_call = partition_fn_calls[0]
         if self.group_by_clause is not None:
             raise excs.RequestError(
@@ -269,6 +272,7 @@ class Analyzer:
                 f'{first_call!s}. Compute the window function in a separate query.',
                 guide='queries',
             )
+
         if self.sample_clause is not None:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
@@ -276,6 +280,7 @@ class Analyzer:
                 'Compute the window function in a query without sample().',
                 guide='queries',
             )
+
         for fn_call in partition_fn_calls:
             if not self.sql_elements.contains(fn_call):
                 if self.sql_elements.contains_all(fn_call.components):
@@ -283,6 +288,7 @@ class Analyzer:
                     reason = f'{fn_call.fn.display_name}() has no SQL translation for arguments of type {arg_types}.'
                 else:
                     reason = f'No SQL translation: {", ".join(self._no_sql_subexprs(fn_call))}.'
+
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Window function without order_by needs to be expressible in SQL: {fn_call!s}. {reason} '
@@ -291,11 +297,13 @@ class Analyzer:
                     'and look up its rows by key.',
                     guide='queries',
                 )
+
         if self.filter is not None:
             if all(tbl.is_mutable() for tbl in self.from_clause.tbls):
                 next_step = 'Add the condition as a stored computed column and use that column in where().'
             else:
                 next_step = 'Select the window function without this condition and filter the collected rows.'
+
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 f'Window functions without order_by are not supported with this where() condition: {first_call!s}. '
