@@ -171,6 +171,12 @@ class DeleteTableMdOp(TableOp):
         raise AssertionError()
 
 
+def _view_base(view_md: schema.ViewMd) -> tuple[uuid.UUID, bool]:
+    """Return the id of the view's base, and whether the base is itself a view."""
+    base_versions = view_md.base_versions
+    return uuid.UUID(base_versions[0][0]), len(base_versions) > 1
+
+
 def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
     """Delete the table's metadata and store table.
 
@@ -184,8 +190,7 @@ def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
 
     # If it was an operational view, consider if its base's xact_id column can be dropped
     if tbl_md.view_md is not None and not tbl_md.is_data_versioned:
-        base_versions = tbl_md.view_md.base_versions
-        base_id = uuid.UUID(base_versions[0][0])
+        base_id, base_is_view = _view_base(tbl_md.view_md)
         # Determine if the base has other views that are not being dropped
         try:
             other_views_remain = len(cat.get_view_ids(base_id)) > 0
@@ -193,7 +198,7 @@ def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
             # The base table itself is being dropped, too, there's no point in dropping its xact_id column separately
             return
         if not other_views_remain:
-            StoreBase.drop_xact_id_col(base_id, is_view=len(base_versions) > 1)
+            StoreBase.drop_xact_id_col(base_id, is_view=base_is_view)
 
 
 @dataclasses.dataclass
@@ -207,10 +212,9 @@ class AddBaseXactIdColOp(TableOp):
         from pixeltable.store import StoreBase
 
         assert not get_runtime().in_xact
-        base_versions = tv.view_md.base_versions
-        base_id = uuid.UUID(base_versions[0][0])
+        base_id, base_is_view = _view_base(tv.view_md)
         with get_runtime().catalog.begin_finalize_xact(base_id):
-            StoreBase.add_xact_id_col(base_id, is_view=len(base_versions) > 1)
+            StoreBase.add_xact_id_col(base_id, is_view=base_is_view)
 
     def undo(self, tv: TableVersion | None) -> None:
         # CreateTableMdOp.undo() drops xact_id column when possible
