@@ -79,37 +79,11 @@ hosted service.
 
 ## What's included
 
-**Integrations for all popular inference providers and Hugging Face models**\
-Pixeltable comes pre-packaged with integrations for [Anthropic](https://docs.pixeltable.com/sdk/latest/anthropic),
-[OpenAI](https://docs.pixeltable.com/sdk/latest/openai),
-[Together.ai](https://docs.pixeltable.com/sdk/latest/together), [FAL](https://docs.pixeltable.com/sdk/latest/fal),
-... ([and 21 more](https://docs.pixeltable.com/integrations/frameworks)) as well as a large number of
-[Hugging Face model classes](https://docs.pixeltable.com/sdk/latest/huggingface).
-
-**Comprehensive functionality for images, videos, audio, and documents**\
-Pixeltable includes integrations of the most popular Python packages for media-related functionality
-([PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video),
-[pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection)).
-
-It also comes with [built-in functions](https://docs.pixeltable.com/sdk/latest/functions) to chunk documents, audio,
-and video, and to extract frames and audio from video.
-
-**AI-optimal developer experience**
-
-- The [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) teaches coding agents such as Claude Code,
-Antigravity, Codex, and Cursor to write Pixeltable apps
-- Pixeltable's [type safety](https://docs.pixeltable.com/platform/type-system) provides guardrails that prevent the most common operational failures
-- Low-latency [CLI](https://docs.pixeltable.com/platform/cli) for fast [agentic iteration](https://docs.pixeltable.com/overview/building-pixeltable-with-llms)
-- All [UDFs/UDAs](https://docs.pixeltable.com/platform/udfs-in-pixeltable) are [discoverable via the CLI](https://docs.pixeltable.com/platform/cli#functions)
-
-**Native Python SDK**\
-Similar to SQLAlchemy and Pydantic, Pixeltable's
-[class-based table declarations](https://docs.pixeltable.com/platform/cli#the-file) are compact and intuitive.
-[Queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) are constructed programmatically, similar
-to SQLAlchemy.
-
-**Native TypeScript SDK (experimental)**\
-Pixeltable's TypeScript SDK offers the full functionality of the Python SDK, also with class-based schemas.
+- **25+ inference providers & Hugging Face:** Pre-packaged integrations for [Anthropic](https://docs.pixeltable.com/sdk/latest/anthropic), [OpenAI](https://docs.pixeltable.com/sdk/latest/openai), [Together.ai](https://docs.pixeltable.com/sdk/latest/together), [FAL](https://docs.pixeltable.com/sdk/latest/fal), [21 more](https://docs.pixeltable.com/integrations/frameworks), and [Hugging Face model classes](https://docs.pixeltable.com/sdk/latest/huggingface).
+- **Built-in media ops:** Native integrations for [PIL](https://docs.pixeltable.com/sdk/latest/image), [ffmpeg/pyav](https://docs.pixeltable.com/sdk/latest/video), and [pyscenedetect](https://docs.pixeltable.com/howto/cookbooks/video/video-scene-detection), plus [built-in functions](https://docs.pixeltable.com/sdk/latest/functions) for chunking, segmentation, and extracting frames and audio from video.
+- **Queryable error recovery:** Store inference failures as queryable data and recompute only the failed rows.
+- **Native Python & TypeScript SDKs:** Compact, SQLAlchemy/Pydantic-style [class-based schemas](https://docs.pixeltable.com/platform/cli#the-file) and [programmatic queries](https://docs.pixeltable.com/tutorials/queries-and-expressions) in Python, plus an experimental TypeScript SDK that offers the full functionality of the Python SDK, also with class-based schemas.
+- **Agentic DX:** [Type-safe guardrails](https://docs.pixeltable.com/platform/type-system), a low-latency [CLI](https://docs.pixeltable.com/platform/cli) with [discoverable UDFs/UDAs](https://docs.pixeltable.com/platform/cli#functions), and a [Pixeltable skill](https://github.com/pixeltable/pixeltable-skill) for Claude Code, Antigravity, Codex, and Cursor.
 
 
 ## Building backends for AI apps
