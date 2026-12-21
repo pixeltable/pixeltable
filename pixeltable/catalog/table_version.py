@@ -1863,9 +1863,7 @@ class TableVersion:
             result = UpdateStatus()
             if needs_iterator_reload:
                 # the changed base rows can produce different components
-                result += self._propagate_delete_in_place(
-                    bases_to_filter_by[0].get().store_tbl.current_xact_id_clause()
-                )
+                result += self._propagate_delete_in_place(self.store_tbl.base.changed_rows_clause(bases_to_filter_by))
             elif predicate_change:
                 result += self._delete_rows_leaving_view(bases_to_filter_by)
             if update_plan is not None:
@@ -1956,7 +1954,7 @@ class TableVersion:
         from pixeltable.plan import FromClause, Planner
 
         assert self.predicate is not None
-        changed_rows_clause = bases_to_filter_by[0].get().store_tbl.current_xact_id_clause()
+        changed_rows_clause = self.store_tbl.base.changed_rows_clause(bases_to_filter_by)
         predicate_sql = self.predicate.sql_expr(exprs.SqlElementCache())
         if predicate_sql is not None:
             # a base row is in the view only if the predicate is true; null doesn't qualify

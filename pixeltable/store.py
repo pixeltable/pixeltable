@@ -896,22 +896,33 @@ class StoreBase:
             if re.search(rf'\b{re.escape(store_idx_name)}\b', msg):
                 raise self._index_row_size_error(idx_info) from e
 
-    def _changed_rows_clause(self, tbl_ids_to_filter_by: set[UUID], match_on_vmin: bool) -> sql.ColumnElement[bool]:
-        """Match rows created (match_on_vmin) or retired at the current version of each listed table.
-        Join through the live rows of any intervening bases.
+    def changed_rows_clause(
+        self, bases_to_filter_by: list[catalog.TableVersionHandle], *, match_on_vmin: bool = True
+    ) -> sql.ColumnElement[bool]:
+        """Match the rows that the current write changed in each listed table, which is this table or one of its
+        bases. Join through the live rows of any intervening bases.
+
+        Args:
+            bases_to_filter_by: the tables to match changed rows of; nonempty
+            match_on_vmin: for a data-versioned table, if True, match the rows created at its current version,
+                otherwise the rows retired at it. An operational table has no retired rows and matches the rows
+                written by the current transaction.
         """
-        assert len(tbl_ids_to_filter_by) > 0
+        assert len(bases_to_filter_by) > 0
         clauses: list[sql.ColumnElement[bool]] = []
-        remaining_ids = set(tbl_ids_to_filter_by)
+        remaining_ids = {b.id for b in bases_to_filter_by}
         store: StoreBase | None = self
         while len(remaining_ids) > 0:
             assert store is not None
             tv = store.tbl_version.get()
-            assert tv.is_data_versioned
             if tv.id in remaining_ids:
-                clauses.append(store.v_min_col == tv.version if match_on_vmin else store.v_max_col == tv.version)
+                if tv.is_data_versioned:
+                    clauses.append(store.v_min_col == tv.version if match_on_vmin else store.v_max_col == tv.version)
+                else:
+                    assert match_on_vmin
+                    clauses.append(store.current_xact_id_clause())
                 remaining_ids.remove(tv.id)
-            else:
+            elif tv.is_data_versioned:
                 clauses.append(sql.and_(store.v_min_col <= tv.version, store.v_max_col == schema.Table.MAX_VERSION))
             store = store.base
         return sql.and_(*clauses)
@@ -959,7 +970,7 @@ class StoreBase:
         base_rows_clause = (
             sql.true()
             if len(bases_to_filter_by) == 0
-            else self.base._changed_rows_clause({b.id for b in bases_to_filter_by}, match_on_vmin)
+            else self.base.changed_rows_clause(bases_to_filter_by, match_on_vmin=match_on_vmin)
         )
         set_clause: dict[sql.Column, int | sql.Column] = {self.v_max_col: current_version}
         for index_info in self.tbl_version.get().idxs_by_name.values():
