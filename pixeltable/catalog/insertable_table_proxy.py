@@ -14,7 +14,7 @@ from pixeltable.utils import arrow, parse_local_file_path
 
 from .globals import NULLABLE_HINT, is_hf_dataset
 from .table_path import TableMdPath
-from .table_proxy import TableProxy
+from .table_proxy import TableProxy, retries_on_stale_md
 from .update_status import UpdateStatus
 
 if TYPE_CHECKING:
@@ -43,6 +43,7 @@ class InsertableTableProxy(TableProxy):
     def _get_base_table(self) -> 'Table' | None:
         return None
 
+    @retries_on_stale_md
     def insert(
         self,
         source: TableDataSource | None = None,
@@ -192,6 +193,7 @@ class InsertableTableProxy(TableProxy):
         bound_args['query'] = query.as_dict()
         return self._dispatch('insert_query', bound_args)
 
+    @retries_on_stale_md
     def _insert_sql_source(
         self,
         sql_source: 'SqlDataSource',
@@ -387,6 +389,7 @@ class InsertableTableProxy(TableProxy):
             for name, t in schema_overrides.items()
         }
 
+    @retries_on_stale_md
     def delete(self, where: 'exprs.Expr' | None = None) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._validate_where(where)

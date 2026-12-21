@@ -37,6 +37,7 @@ from tenacity import (
 from pixeltable import exceptions as excs
 from pixeltable.catalog.catalog import Catalog, ProhibitedWriteError
 from pixeltable.catalog.path import Path as CatalogPath
+from pixeltable.catalog.table_proxy import StaleMdError
 from pixeltable.catalog.update_status import UpdateStatus
 from pixeltable.row import RowBatch
 from pixeltable.utils.cloud_utils import (
@@ -634,7 +635,7 @@ class ProxyClient:
         parts: list[bytes],
         *,
         path_key: TablePathKey | None = None,
-        snapshot_key: TablePathKey | None = None,
+        tbl_schema_versions: dict[UUID, int] | None = None,
     ) -> tuple[ProxyResponse, list[bytes]]:
         """POST one attempt of a prepared request and return the response head with its binary parts."""
         request = ProxyRequest(
@@ -642,7 +643,9 @@ class ProxyClient:
             method=method,
             args=wire_args,
             path_key=None if path_key is None else path_key.as_dict(),
-            snapshot_path_key=None if snapshot_key is None else snapshot_key.as_dict(),
+            tbl_schema_versions=None
+            if tbl_schema_versions is None
+            else {str(tbl_id): v for tbl_id, v in tbl_schema_versions.items()},
             catalog_frozen=Catalog.is_frozen(),
         )
         body = encode_body(request.model_dump_json().encode(), parts)
@@ -656,11 +659,13 @@ class ProxyClient:
         args: dict[str, Any],
         *,
         path_key: TablePathKey | None = None,
-        snapshot_key: TablePathKey | None = None,
+        tbl_schema_versions: dict[UUID, int] | None = None,
     ) -> tuple[ProxyResponse, list[bytes]]:
         """Run class_name.method(**args) on the server and return its head with its binary parts."""
         wire_args, parts = self._prepare(args)
-        return self._post(class_name, method, wire_args, parts, path_key=path_key, snapshot_key=snapshot_key)
+        return self._post(
+            class_name, method, wire_args, parts, path_key=path_key, tbl_schema_versions=tbl_schema_versions
+        )
 
     def _validate_response(self, response: ProxyResponse) -> None:
         """Raise the server error. Fill in a short protocol-mismatch sentence from the version fields.
@@ -701,23 +706,25 @@ class ProxyClient:
         args: dict[str, Any],
         *,
         path_key: TablePathKey,
-        get_snapshot_key: Callable[[], TablePathKey],
+        tbl_schema_versions: dict[UUID, int],
         refresh: Callable[[list], None],
     ) -> Any:
-        """Run a Table method, refreshing the caller's local md from any current_md the server returns."""
+        """Run a Table method, refreshing the caller's local md from any current_md the server returns.
+
+        args were prepared against tbl_schema_versions. If the server reports that they are not current, refresh the
+        md and raise StaleMdError, so that the caller prepares its args again against the refreshed schema.
+        """
         wire_args, parts = self._prepare(args)
-        while True:
-            snapshot_key = get_snapshot_key()
-            response, resp_parts = self._post(
-                'Table', method, wire_args, parts, path_key=path_key, snapshot_key=snapshot_key
-            )
-            current_md = response.get('current_md')
-            if current_md is not None:
-                refresh(proxy_protocol.deserialize_value(current_md, resp_parts))
-            self._validate_response(response)
-            if response.get('is_stale_md', False):
-                continue  # server withheld a stale mutation; retry against the refreshed schema
-            return self._localize_media(proxy_protocol.deserialize_value(response.get('result'), resp_parts))
+        response, resp_parts = self._post(
+            'Table', method, wire_args, parts, path_key=path_key, tbl_schema_versions=tbl_schema_versions
+        )
+        current_md = response.get('current_md')
+        if current_md is not None:
+            refresh(proxy_protocol.deserialize_value(current_md, resp_parts))
+        self._validate_response(response)
+        if response.get('is_stale_md', False):
+            raise StaleMdError()
+        return self._localize_media(proxy_protocol.deserialize_value(response.get('result'), resp_parts))
 
     def run_query(self, query_dict: dict, **extra: Any) -> Any:
         """Collect the rows of a query against the hosted catalog."""

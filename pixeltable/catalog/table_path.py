@@ -220,14 +220,6 @@ class TablePath(abc.ABC):
         else:
             return self_key
 
-    def snapshot_key(self) -> TablePathKey:
-        """The path's snapshot-version identity."""
-        self_snapshot_key = TablePathKey((TableVersionKey(self.tbl_id, self.version()),))
-        if self.base is not None:
-            return self_snapshot_key.extend(self.base.snapshot_key())
-        else:
-            return self_snapshot_key
-
     def as_schema_path(self) -> schema.TableVersionPath:
         """Serialize to the persisted base_versions form: a flat (tbl_id_hex, effective_version) list."""
         return [(k.tbl_id.hex, k.effective_version) for k in self.key().keys]
