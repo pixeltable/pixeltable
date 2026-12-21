@@ -71,6 +71,15 @@ class UpdatePlan(NamedTuple):
     set_cols: list[Column]
 
 
+class ViewUpdatePlan(NamedTuple):
+    """A plan that produces the new values of a view's rows of the changed base rows."""
+
+    root: exec.ExecNode
+
+    # columns for which the plan produces new values
+    set_cols: list[Column]
+
+
 class Analyzer:
     """
     Performs semantic analysis of a query and stores the analysis state.
@@ -1139,7 +1148,7 @@ class Planner:
         view: catalog.TableVersionPath,
         recomputed_cols: list[catalog.Column],
         created_at_current_version: set[UUID],
-    ) -> tuple[exec.ExecNode, list[catalog.Column]]:
+    ) -> ViewUpdatePlan:
         """Creates a plan to materialize updated rows for a view, given that the base table has been updated.
         The plan:
         - data-versioned view: retrieves the view rows that were deleted at its current version and satisfy the view
@@ -1152,9 +1161,6 @@ class Planner:
         Args:
             created_at_current_version: the ids of the bases that the current write changed; of these, the plan
                 reads only the rows that the write inserted or updated; of the other bases, it reads all current rows
-
-        Returns:
-            root node of the plan, and the columns it computes
         """
         assert isinstance(view, catalog.TableVersionPath)
         assert view.is_view
@@ -1181,7 +1187,7 @@ class Planner:
         plan = cls._add_cell_materialization_node(plan)
         plan = cls._add_save_node(plan)
 
-        return plan, eval_cols
+        return ViewUpdatePlan(root=plan, set_cols=eval_cols)
 
     @classmethod
     def create_view_load_plan(
