@@ -52,7 +52,7 @@ class ConsoleLogger(logging.LoggerAdapter):
 
         runtime = get_runtime_if_exists()
         if runtime is not None and runtime.console_messages is not None:
-            runtime.console_messages.append((str(msg), level))
+            runtime.console_messages.append((level, str(msg)))
         # report the caller's location rather than this method's
         kwargs['stacklevel'] = kwargs.get('stacklevel', 1) + 1
         super().log(level, msg, *args, **kwargs)

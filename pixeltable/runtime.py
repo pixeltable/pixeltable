@@ -72,8 +72,8 @@ class Runtime:
     # garbage-collected.
     plan_cache: WeakKeyDictionary[Query, ExecPlan]
 
-    # (message, level) of the console messages logged while handling the current proxy request; None outside of one
-    console_messages: list[tuple[str, int]] | None
+    # (level, message) of the console messages logged while handling the current proxy request; None outside of one
+    console_messages: list[tuple[int, str]] | None
 
     def __init__(self) -> None:
         # Catalogs are created lazily to avoid circular initialization:
