@@ -36,7 +36,6 @@ from pixeltable.env import Env
 from pixeltable.io.data_sources import SqlDataSource
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
-from pixeltable.utils.console_output import collect_console, get_console_messages
 from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import ObjectOps, home_bucket_uri
 
@@ -56,8 +55,12 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
 
     The response contains the console messages logged while handling the request.
     """
-    with collect_console():
+    runtime = get_runtime()
+    runtime.console_messages = []
+    try:
         return _handle(request_json, request_parts, include_error_detail=include_error_detail)
+    finally:
+        runtime.console_messages = None
 
 
 def _handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool) -> bytes:
@@ -151,7 +154,7 @@ def _handle(request_json: str, request_parts: list[bytes], *, include_error_deta
 
 def _encode_response(response: ProxyResponse) -> bytes:
     """Encode response, adding the console messages collected for the current request."""
-    messages = get_console_messages()
+    messages = get_runtime().console_messages
     assert messages is not None
     return proxy_protocol.encode_response({**response, 'console_out': messages})
 

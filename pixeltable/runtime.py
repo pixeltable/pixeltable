@@ -72,6 +72,9 @@ class Runtime:
     # garbage-collected.
     plan_cache: WeakKeyDictionary[Query, ExecPlan]
 
+    # (message, level) of the console messages logged while handling the current proxy request; None outside of one
+    console_messages: list[tuple[str, int]] | None
+
     def __init__(self) -> None:
         # Catalogs are created lazily to avoid circular initialization:
         # Catalog.__init__() calls _init_store() which needs begin_xact() which calls get_runtime().
@@ -87,6 +90,7 @@ class Runtime:
         self.context_inherited = False
         self.fault_manager = fault_injection.create_fault_manager()
         self.plan_cache = WeakKeyDictionary()
+        self.console_messages = None
 
     def copy_db_context(self, other: Runtime) -> None:
         """Copy the db-related state from another Runtime instance."""
@@ -99,6 +103,7 @@ class Runtime:
         self._progress = other._progress
         self.context_inherited = True
         self.fault_manager = other.fault_manager
+        self.console_messages = other.console_messages
 
     @property
     def in_xact(self) -> bool:
@@ -391,6 +396,11 @@ def get_runtime() -> Runtime:
         runtime = Runtime()
         _thread_local.runtime = runtime
     return runtime
+
+
+def get_runtime_if_exists() -> Runtime | None:
+    """Get the current thread's Runtime instance, or None if the thread has none."""
+    return getattr(_thread_local, 'runtime', None)
 
 
 def close_threadpool_runtimes(executor: concurrent.futures.ThreadPoolExecutor, n_workers: int) -> None:
