@@ -68,9 +68,12 @@ class TestImport:
             in str(exc_info.value)
         )
 
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r"Invalid names: __unusable_name\. .*'c__unusable_name' for '__unusable_name'\.",
+        ):
             pxt.io.import_rows(p('example7'), [{'__unusable_name': 'abc'}])
-        assert 'Column names must be valid pixeltable identifiers' in str(exc_info.value)
+        assert pxt.io.import_rows(p('example7'), [{'c__unusable_name': 'abc'}]).columns() == ['c__unusable_name']
 
     def test_insert_rows(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path

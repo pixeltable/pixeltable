@@ -91,7 +91,9 @@ class TestView:
         ]
         for query, clause in rejected_clauses:
             with pxt_raises(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'`{clause}` cannot be used in a view definition\.'
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf'`{clause}` cannot be used in a view definition\.',
+                guide='views',
             ):
                 _ = pxt.create_view(p('bad_view'), query)
 
@@ -280,7 +282,7 @@ class TestView:
 
         # scenario 2: a view exists at the path, but has dependency
         _v_on_v = pxt.create_view(p('test_view_on_view'), v2)
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view', guide='tables'):
             pxt.create_view(p('test_view'), t)
         # if_exists='ignore' should return the existing view
         v3 = pxt.create_view(p('test_view'), t, if_exists='ignore')
@@ -1001,7 +1003,7 @@ class TestView:
         s = pxt.create_snapshot(p('test_snap'), t)
         assert s.select(s.c2).order_by(s.c2).collect()['c2'] == t.select(t.c2).order_by(t.c2).collect()['c2']
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='views') as exc_info:
             v = pxt.create_view(p('test_view'), s, additional_columns={'v1': t.c3 * 2.0})
         assert "Column 'v1': Value expression cannot be computed in the context of the base table 'test_tbl'" in str(
             exc_info.value

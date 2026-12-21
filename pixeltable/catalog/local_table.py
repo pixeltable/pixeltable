@@ -33,6 +33,7 @@ from ..utils.filecache import FileCache
 from .column import Column
 from .globals import (
     _ROWID_COLUMN_NAME,
+    COLUMN_NAME_HINT,
     IfExistsParam,
     IfNotExistsParam,
     MediaValidation,
@@ -40,6 +41,7 @@ from .globals import (
     fold_identifier,
     fold_mapping_keys,
     is_valid_identifier,
+    unbound_column_hint,
 )
 from .path import ROOT_PATH
 from .table import Table
@@ -209,7 +211,7 @@ class LocalTable(Table):
     def __getattr__(self, name: str) -> 'exprs.ColumnRef':
         col_md = self._tbl_version_path.get_column_md_by_name(name)
         if col_md is None:
-            raise AttributeError(f'Unknown column: {name}')
+            raise AttributeError(self._tbl_version_path.unknown_column_msg(name))
         return ColumnRef(col_md, self._tbl_version_path.is_validate_on_read(col_md))
 
     def __getitem__(self, name: str) -> 'exprs.ColumnRef':
@@ -533,11 +535,17 @@ class LocalTable(Table):
                     # replace directive if column has dependents.
                     dependent_user_cols = self._get_dependent_user_cols(col)
                     if len(dependent_user_cols) > 0:
+                        hint = 'To replace it, drop those columns first.'
+                        if col.is_computed:
+                            hint = (
+                                'To change its expression and keep those columns, call '
+                                f'`alter_computed_column({new_col_name}=...)`; to replace it, drop those columns first.'
+                            )
                         raise excs.AlreadyExistsError(
                             excs.ErrorCode.COLUMN_ALREADY_EXISTS,
                             f'Column {new_col_name!r} already exists and the following columns depend on it: '
                             f'{", ".join(c.name for c in dependent_user_cols)}. '
-                            f'Cannot {if_exists.name.lower()} it.',
+                            f'Cannot {if_exists.name.lower()} it. {hint}',
                         )
                     self.drop_column(new_col_name)
                     assert new_col_name not in self._tbl_version.get().cols_by_name
@@ -616,7 +624,9 @@ class LocalTable(Table):
             )
             col_name, spec = next(iter(kwargs.items()))
             if not is_valid_identifier(col_name):
-                raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {col_name}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {col_name}. {COLUMN_NAME_HINT}'
+                )
             col_name = fold_identifier(col_name)
 
             col_schema: ColumnSpec = {'value': spec}
@@ -658,11 +668,14 @@ class LocalTable(Table):
         # alter_computed_column() checks for dependency cycles before Column.check_value_expr() runs
         check_no_cellmd_refs(value_expr)
         if not value_expr.is_bound_by([self._tbl_version_path]):
+            msg = f'The value expression of column {col_name!r} ({value_expr!s}) is not bound by {self._display_str()}'
+            hint = unbound_column_hint(value_expr, [self._tbl_version_path])
+            if hint is not None:
+                raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'{msg}. {hint}')
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'The value expression of column {col_name!r} ({value_expr!s}) is not bound by {self._display_str()}: '
-                'it references a column of another table. To read another table, call a `@pxt.query` function in '
-                'the column.',
+                f'{msg}: it references a column of another table. To read another table, call a `@pxt.query` function '
+                'in the column.',
                 guide='queries',
             )
 
@@ -696,7 +709,9 @@ class LocalTable(Table):
                 col = self._tbl_version_path.get_column(column)
                 if col is None:
                     if if_not_exists_ == IfNotExistsParam.ERROR:
-                        raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column}')
+                        raise excs.NotFoundError(
+                            excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_version_path.unknown_column_msg(column)
+                        )
                     assert if_not_exists_ == IfNotExistsParam.IGNORE
                     return
                 if col.get_tbl().id != self._tbl_version_path.tbl_id:
@@ -709,7 +724,8 @@ class LocalTable(Table):
                 if not exists:
                     if if_not_exists_ == IfNotExistsParam.ERROR:
                         raise excs.NotFoundError(
-                            excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column.col.qualified_name}'
+                            excs.ErrorCode.COLUMN_NOT_FOUND,
+                            self._tbl_version_path.unknown_column_msg(column.col.qualified_name),
                         )
                     assert if_not_exists_ == IfNotExistsParam.IGNORE
                     return
@@ -781,11 +797,14 @@ class LocalTable(Table):
             if isinstance(column, str):
                 col = self._tbl_version_path.get_column(column)
                 if col is None:
-                    raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column}')
+                    raise excs.NotFoundError(
+                        excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_version_path.unknown_column_msg(column)
+                    )
             else:
                 if not self._tbl_version_path.has_column(column.col_md.qcolid):
                     raise excs.NotFoundError(
-                        excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column.col.qualified_name}'
+                        excs.ErrorCode.COLUMN_NOT_FOUND,
+                        self._tbl_version_path.unknown_column_msg(column.col.qualified_name),
                     )
                 col = column.col
             if col.get_tbl().id != self._tbl_version_path.tbl_id:
@@ -794,7 +813,10 @@ class LocalTable(Table):
                 )
             if col.is_computed:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot alter the type of computed column {col.name!r}'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Cannot alter the type of computed column {col.name!r}: its type follows from its expression. To '
+                    f"change it, replace the column with `add_computed_column({col.name}=..., if_exists='replace')`, "
+                    'which recomputes every row.',
                 )
             if col.is_pk:
                 raise excs.RequestError(
@@ -814,7 +836,8 @@ class LocalTable(Table):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {col.name!r} cannot become nullable: non-nullable columns depend on it: '
-                    f'{", ".join(dependents)}',
+                    f'{", ".join(dependents)}. Drop those columns first, and add them again afterwards, which '
+                    'recomputes them.',
                 )
             self._tbl_version.get().alter_column(col, new_col_type)
 
@@ -833,7 +856,9 @@ class LocalTable(Table):
 
             col = self._tbl_version_path.get_column(fold_identifier(col_name))
             if col is None:
-                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {col_name}')
+                raise excs.NotFoundError(
+                    excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_version_path.unknown_column_msg(col_name)
+                )
             if col.get_tbl().id != self._tbl_version_path.tbl_id:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot alter base table column {col.name!r}'
@@ -853,6 +878,14 @@ class LocalTable(Table):
             new_value_expr = new_value_expr.copy()
             new_value_expr.bind_rel_paths()
             self._verify_computed_col_value(col.name, new_value_expr)
+            if new_value_expr.col_type.with_open_dicts() != col.col_type:
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Column {col.name!r}: the new value expression has type `{new_value_expr.col_type}`, but the '
+                    f'column has type `{col.col_type}`. `alter_computed_column()` keeps the column type: pass an '
+                    f'expression of that type, or replace the column with `add_computed_column({col.name}=..., '
+                    "if_exists='replace')`, which recomputes every row.",
+                )
 
             tv = self._tbl_version.get()
             result = tv.alter_computed_column(col, new_value_expr, recompute=recompute)
@@ -1030,12 +1063,15 @@ class LocalTable(Table):
         if isinstance(column, str):
             col = self._tbl_version_path.get_column(column)
             if col is None:
-                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column}')
+                raise excs.NotFoundError(
+                    excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_version_path.unknown_column_msg(column)
+                )
         elif isinstance(column, ColumnRef):
             exists = self._tbl_version_path.has_column(column.col.qid)
             if not exists:
                 raise excs.NotFoundError(
-                    excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column.col.qualified_name}'
+                    excs.ErrorCode.COLUMN_NOT_FOUND,
+                    self._tbl_version_path.unknown_column_msg(column.col.qualified_name),
                 )
             col = column.col
         else:
@@ -1256,9 +1292,15 @@ class LocalTable(Table):
         with cat.begin_data_write_xact(tvps=[self._tbl_version_path]):
             col_names = self._recompute_col_names(columns, errors_only)
             if where is not None and not where.is_bound_by([self._tbl_version_path]):
+                msg = f'`where` predicate ({where!s}) is not bound by {self._display_str()}'
+                hint = unbound_column_hint(where, [self._tbl_version_path])
+                if hint is not None:
+                    raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'{msg}. {hint}')
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'`where` predicate ({where!s}) is not bound by {self._display_str()}',
+                    f'{msg}: it references a column of another table. To choose rows by another table, collect their '
+                    'keys from a join query and pass them to `where`.',
+                    guide='tables',
                 )
 
             tv = self._tbl_version.get()
@@ -1292,12 +1334,17 @@ class LocalTable(Table):
             if isinstance(column, str):
                 resolved_column = self._tbl_version_path.get_column(column)
                 if resolved_column is None:
-                    raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {column}')
+                    raise excs.NotFoundError(
+                        excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_version_path.unknown_column_msg(column)
+                    )
             else:
                 assert isinstance(column, ColumnRef)
                 resolved_column = column.col
                 if not self._tbl_version_path.has_column(resolved_column.qid):
-                    raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {resolved_column.name}')
+                    raise excs.NotFoundError(
+                        excs.ErrorCode.COLUMN_NOT_FOUND,
+                        self._tbl_version_path.unknown_column_msg(resolved_column.qualified_name),
+                    )
             if not resolved_column.is_computed:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {resolved_column.name!r} is not a computed column'

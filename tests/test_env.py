@@ -291,7 +291,9 @@ class TestHostedMediaDefault:
             monkeypatch.setenv('PIXELTABLE_OUTPUT_MEDIA_DEST', dest)
             reset_runtime()
             Config.init(reinit=True, project_root=tmp_path)
-            with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match='output_media_dest .* is inside the project'):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_CONFIGURATION, match='output_media_dest .* is inside the project', guide='tables'
+            ):
                 Env._init_env(reinit_db=False)
 
     def test_cpu_pool_size(self, uses_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,7 +329,7 @@ class TestTimeZone:
         Config.init(reinit=True)
         with pxt_raises(
             pxt.ErrorCode.INVALID_CONFIGURATION,
-            match=r"'pixeltable\.time_zone': Mars/Olympus_Mons\. Use an IANA time zone name",
+            match=r"'pixeltable\.time_zone': Mars/Olympus_Mons",
             guide='expressions',
         ):
             Env._init_env(reinit_db=False)

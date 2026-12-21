@@ -103,13 +103,15 @@ class TestDestination:
         # destination type and scheme are checked regardless of the catalog kind
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match='must be a string, a path, or a ConfigVar'):
             t.add_computed_column(img_rot=t.img.rotate(90), destination=27)
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='must be a valid reference to a supported'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT, match='must be a valid reference to a supported', guide='tables'
+        ):
             t.add_computed_column(img_rot=t.img.rotate(90), destination='https://anything/')
 
         if db_root.id != 'local':
             # a hosted table has no client-accessible local store, so any local-filesystem destination is rejected
             # (before the more specific local-path checks below would apply)
-            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='not supported for a hosted table'):
+            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='not supported for a hosted table', guide='tables'):
                 t.add_computed_column(img_rot=t.img.rotate(90), destination='tests/data/')
             return
 
@@ -129,7 +131,7 @@ class TestDestination:
         in_project = project_root / 'media'
         in_project.mkdir()
         for dest in (str(in_project), in_project.as_uri(), project_root.as_uri(), str(project_root / 'missing')):
-            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='is inside the project directory'):
+            with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='is inside the project directory', guide='tables'):
                 t.add_computed_column(img_rot=t.img.rotate(90), destination=dest)
         # Yet a sibling directory to the project root is acceptable
         sibling = project_root.parent / f'{project_root.name}-media'
@@ -138,14 +140,28 @@ class TestDestination:
         t.add_computed_column(img_dotdot=t.img.rotate(90), destination=str(project_root / '..' / sibling.name))
 
         # Test destination with a non-existent directory
-        with pxt_raises(pxt.ErrorCode.STORAGE_NOT_FOUND, match='does not exist'):
+        with pxt_raises(
+            pxt.ErrorCode.STORAGE_NOT_FOUND,
+            match=r"column 'img_rot': `destination` directory 'non_existent_dir/img_rot' does not exist\.",
+            guide='tables',
+        ):
             t.add_computed_column(img_rot=t.img.rotate(90), destination='non_existent_dir/img_rot')
 
         # Test destination with a file path instead of a directory
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='must be a directory, not a file'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT, match=r"column 'img_rot': `destination` must be a directory, not a file: "
+        ):
             t.add_computed_column(
                 img_rot=t.img.rotate(90), destination='tests/data/imagenette2-160/ILSVRC2012_val_00000557.JPEG'
             )
+
+        # a plain HTTP URL cannot receive files
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r"`destination` must be a valid reference to a supported destination, got 'https://example\.com/media'",
+            guide='tables',
+        ):
+            t.add_computed_column(img_rot=t.img.rotate(90), destination='https://example.com/media')
 
     @pytest.mark.skip_merge_queue
     def test_invalid_bucket(self, db_root: DatabaseRoot) -> None:

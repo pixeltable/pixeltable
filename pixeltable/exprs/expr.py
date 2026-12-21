@@ -317,6 +317,12 @@ class Expr(abc.ABC):
 
     def is_bound_by(self, tbls: list[catalog.TablePath], siblings: list[catalog.Column] | None = None) -> bool:
         """Returns True if this expr can be evaluated in the context of tbls."""
+        return len(self.unbound_columns(tbls, siblings)) == 0
+
+    def unbound_columns(
+        self, tbls: list[catalog.TablePath], siblings: list[catalog.Column] | None = None
+    ) -> list[catalog.ColumnVersionMd]:
+        """Return the columns of this expr that are missing from tbls and siblings."""
         from .column_ref import ColumnRef
 
         if siblings is None:
@@ -329,11 +335,12 @@ class Expr(abc.ABC):
                 return False
             return tbl.get_column_md(col_md.qcolid).col_effective_version == col_md.col_effective_version
 
-        col_refs = self.subexprs(ColumnRef)
-        return all(
-            any(is_in(col_ref.col_md, tbl) for tbl in tbls) or any(col_ref.col_md.qcolid == col.qid for col in siblings)
-            for col_ref in col_refs
-        )
+        return [
+            col_ref.col_md
+            for col_ref in self.subexprs(ColumnRef)
+            if not any(is_in(col_ref.col_md, tbl) for tbl in tbls)
+            and not any(col_ref.col_md.qcolid == col.qid for col in siblings)
+        ]
 
     def retarget(self, tbl_versions: dict[UUID, catalog.TableVersion]) -> Self:
         """Retarget ColumnRefs in this expr to the given TableVersion instances (keyed by table id)."""

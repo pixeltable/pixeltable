@@ -114,7 +114,7 @@ class TestPath:
     def test_hosted_path_errors(self) -> None:
         # pxt:// with no org.
         for bad in ('pxt://', 'pxt:///tbl'):
-            with pxt_raises(excs.ErrorCode.INVALID_PATH):
+            with pxt_raises(excs.ErrorCode.INVALID_PATH, guide='cloud'):
                 Path.parse(bad)
         # Negative version.
         with pxt_raises(excs.ErrorCode.INVALID_PATH):

@@ -13,6 +13,7 @@ from .catalog_proxy import CatalogProxy
 from .column import Column
 from .dir import Dir
 from .globals import (
+    DROPPED_COLUMN_HINT,
     DirEntry,
     IfExistsParam,
     IfNotExistsParam,
@@ -22,6 +23,7 @@ from .globals import (
     fold_mapping_keys,
     is_valid_identifier,
     normalize_schema,
+    unbound_column_hint,
 )
 from .insertable_table import InsertableTable
 from .insertable_table_proxy import InsertableTableProxy

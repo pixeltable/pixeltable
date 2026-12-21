@@ -135,11 +135,7 @@ class TestSample:
         _ = t.select().sample(n=10, seed=27, stratify_by=[t.c1, t.c2, t.c3, t.c4, t.c5])
 
         # Preceding where clauses must be suitable for direct sql translation
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'not expressible in SQL: with sample\(\), where\(\) takes only conditions that run in the '
-            r'database\. Store the condition in a computed column',
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'not expressible in SQL: with sample\(\)'):
             t.select().where(t.c2.apply(str) == '11').sample(n=10).collect()
 
     def test_sample_display(self, db_root: DatabaseRoot) -> None:

@@ -37,16 +37,16 @@ class TestPrimaryKeyIndex:
 
         # A schema change on a non-PK column rebuilds sa_tbl; the PK must survive it
         t.add_column(extra={'type': pxt.Int | None})
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1, 'name': 'dupe'}])
         t.drop_column('extra')
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1, 'name': 'dupe'}])
 
         # Still enforced after catalog reload
         reload_catalog()
         t = pxt.get_table(p('test_pk'))
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1, 'name': 'dupe'}])
         validate_update_status(t.insert([{'id': 3, 'name': 'dave'}]), expected_rows=1)
         assert t.count() == 3
@@ -80,7 +80,7 @@ class TestPrimaryKeyIndex:
         )
         assert t.get_metadata()['columns']['id']['is_primary_key']
         validate_update_status(t.insert([{'id': 1}]), expected_rows=1)
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1}])
 
     def test_composite_pk(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
@@ -98,7 +98,9 @@ class TestPrimaryKeyIndex:
 
         # Same 'a' with different 'b' is fine — only exact composite match is rejected
         with pxt_raises(
-            pxt.ErrorCode.CONSTRAINT_VIOLATION, match=r'Duplicate primary key value: \(a, b\)=\(1, x\) already exists\.'
+            pxt.ErrorCode.CONSTRAINT_VIOLATION,
+            match=r'Duplicate primary key value: \(a, b\)=\(1, x\) already exists\.',
+            guide='tables',
         ):
             t.insert([{'a': 1, 'b': 'x', 'val': 30}])
         assert t.count() == 2
@@ -121,6 +123,7 @@ class TestPrimaryKeyIndex:
         with pxt_raises(
             pxt.ErrorCode.CONSTRAINT_VIOLATION,
             match=rf'Duplicate primary key value: \(key\)=\({base}\) already exists\.',
+            guide='tables',
         ):
             t.insert([{'key': base + '_suffix2', 'val': 2}])
 
@@ -140,7 +143,7 @@ class TestPrimaryKeyIndex:
         )
         validate_update_status(t.insert([{'id': 1, 'v': 'a'}]), expected_rows=1)
 
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 2, 'v': 'b'}, {'id': 1, 'v': 'c'}])
 
         # Original data is unchanged
@@ -182,7 +185,7 @@ class TestPrimaryKeyIndex:
         assert t.count() == 2
 
         # The PK is still taken by the live row
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'id': 1, 'val': 50}])
 
     def test_prohibited_pk_col_ops(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
@@ -193,8 +196,13 @@ class TestPrimaryKeyIndex:
             primary_key=['id0', 'id1'],
             _is_data_versioned=is_data_versioned,
         )
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot drop primary key column'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot drop primary key column 'id0'"):
             t.drop_column(t.id0)
+        # a new table from the rows has no primary key
+        t.insert([{'id0': 1, 'id1': 2}])
+        unkeyed = pxt.create_table(p('unkeyed'), source=t.select(t.id0, t.id1))
+        unkeyed.drop_column('id0')
+        assert unkeyed.collect()['id1'] == [2]
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot add primary key column'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot add primary key column', guide='tables'):
             t.add_column(new={'type': pxt.Int, 'primary_key': True})

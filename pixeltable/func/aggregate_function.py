@@ -204,7 +204,8 @@ class AggregateFunction(Function):
             if not self.allows_window:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{self.display_name}() is not a window function and does not allow `order_by`.{self._order_by_hint()}',
+                    f'{self.display_name}() is not a window function and does not allow `order_by`.'
+                    f'{self._order_by_hint()}',
                 )
             order_by_clause = kwargs.pop(self.ORDER_BY_PARAM)
         elif self.requires_order_by:
@@ -229,8 +230,9 @@ class AggregateFunction(Function):
             if not self.allows_window:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{self.display_name}() is not a window function and does not allow `group_by`. For one value per group, '
-                    'call `group_by()` on the query instead, as in `t.group_by(t.region).select(t.region, ...)`.',
+                    f'{self.display_name}() is not a window function and does not allow `group_by`. For one value '
+                    'per group, call `group_by()` on the query instead, as in '
+                    '`t.group_by(t.region).select(t.region, ...)`.',
                 )
             group_by_clause = kwargs.pop(self.GROUP_BY_PARAM)
 

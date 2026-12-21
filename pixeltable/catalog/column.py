@@ -21,6 +21,7 @@ from pixeltable.utils.object_stores import ObjectOps, warn_if_pxtfs_destination
 
 from .globals import (
     AGGREGATE_IN_COLUMN_HINT,
+    COLUMN_NAME_HINT,
     COLUMN_SPEC_HINT,
     MediaValidation,
     fold_identifier,
@@ -104,7 +105,9 @@ class Column:
         custom_metadata: Any = None,
     ):
         if name is not None and not is_valid_identifier(name):
-            raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}. {COLUMN_NAME_HINT}'
+            )
         self.name = name
         self.tbl_handle = tbl_handle
         if col_type is None and computed_with is None:
@@ -298,7 +301,11 @@ class Column:
         valid_keys = ColumnSpec.__annotations__.keys()
         for k in spec:
             if k not in valid_keys:
-                raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, f'Column {name!r}: invalid key {k!r}')
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_ARGUMENT,
+                    f'Column {name!r}: invalid key {k!r}. The keys of a column spec are '
+                    f'{", ".join(repr(key) for key in valid_keys)}.',
+                )
 
         if 'type' not in spec and 'value' not in spec:
             raise excs.RequestError(
@@ -362,7 +369,9 @@ class Column:
                 f'{name!r} is a reserved name in Pixeltable; please choose a different column name.',
             )
         if not is_valid_identifier(name):
-            raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}. {COLUMN_NAME_HINT}'
+            )
 
     def to_md(self, pos: int | None) -> tuple[schema.ColumnMd, schema.SchemaColumn]:
         """
@@ -441,8 +450,8 @@ class Column:
         if self.stored is False and self.has_window_fn_call():
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column {self.name!r}: `stored={self.stored}` is not valid for image columns computed with a'
-                f' streaming function',
+                f'Column {self.name!r}: `stored=False` is not supported for a column computed with a window '
+                'function, such as an aggregate with `order_by`. Leave out `stored=False`.',
             )
         if self._explicit_destination is not None and not (self.stored and self.is_computed):
             raise excs.RequestError(

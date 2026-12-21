@@ -914,8 +914,6 @@ class Query(QueryBase):
             >>> person.where(t.age < 18).delete()
         """
         self._validate_mutable('delete')
-        if self._from_clause.tbls[0].is_view():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'Cannot use `delete` on a view.')
         return self._mutation_target().delete(where=self.where_clause)
 
     def _validate_mutable(self, op_name: str) -> None:
@@ -924,16 +922,39 @@ class Query(QueryBase):
         Args:
             op_name: The name of the operation for which the test is being performed.
         """
+        verb, call = {'update': ('update', 'update({...})'), 'delete': ('delete', 'delete()')}.get(
+            op_name, ('recompute', f'{op_name}(...)')
+        )
+        where_hint = f'`where()` chooses the rows to {verb}, as in `t.where(...).{call}`.'
+        clause: str | None = None
+        hint = where_hint
+        guide: excs.GuideTopic | None = None
         if self.group_by_clause is not None or self.grouping_tbl_key is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `group_by`.')
-        if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `order_by`.')
-        if self.select_list is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `select`.')
-        if self.limit_val is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `limit`.')
-        if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `join`.')
+            clause = 'group_by'
+        elif self.limit_val is not None:
+            clause = 'order_by' if self.order_by_clause is not None else 'limit'
+            hint = (
+                f'{where_hint} To {verb} only the first n rows of `t.order_by(...)`, collect their keys from '
+                '`t.order_by(...).limit(n)` and pass them to `where()`.'
+            )
+            guide = 'tables'
+        elif self.order_by_clause is not None:
+            clause = 'order_by'
+            hint = f'Leave out `order_by()`: {where_hint}'
+        elif self.select_list is not None:
+            clause = 'select'
+            hint = f'Leave out `select()`: {where_hint}'
+        elif self._has_joins():
+            clause = 'join'
+            hint = (
+                f'{where_hint} To choose rows by another table, collect their keys from the join query and pass them '
+                'to `where()`.'
+            )
+            guide = 'tables'
+        if clause is not None:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `{clause}`. {hint}', guide=guide
+            )
 
         # TODO: Reconcile these with Table.__check_mutable()
         assert len(self._from_clause.tbls) == 1
@@ -941,7 +962,11 @@ class Query(QueryBase):
         # pinned at the snapshot version, which reports is_snapshot() == False but a non-None effective_version().
         from_tbl = self._from_clause.tbls[0]
         if from_tbl.is_snapshot() or from_tbl.effective_version() is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` on a snapshot.')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Cannot use `{op_name}` on a snapshot: snapshots and earlier versions of a table are read-only. Call '
+                f'`{op_name}()` on the current table.',
+            )
 
     @classmethod
     def _from_clause_from_dict(cls, d: dict[str, Any]) -> FromClause:

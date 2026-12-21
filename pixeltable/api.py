@@ -21,7 +21,12 @@ from pixeltable.catalog.model.query import ModelQuery
 from pixeltable.catalog.model.resolution import resolve_query_calls
 from pixeltable.config import Config
 from pixeltable.env import Env
-from pixeltable.io.table_data_conduit import QueryTableDataConduit, RowDataTableDataConduit, TableDataConduit
+from pixeltable.io.table_data_conduit import (
+    NO_COLUMNS_HINT,
+    QueryTableDataConduit,
+    RowDataTableDataConduit,
+    TableDataConduit,
+)
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec, DirContents, DirectoryNode, FunctionList, TableKind, TableNode, TreeNode
 from pixeltable.utils.http import fetch_url
@@ -229,7 +234,7 @@ def create_table(
     if len(schema) == 0 or not isinstance(schema, dict):
         raise excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
-            'Unable to create a proper schema from supplied `source`. Please use appropriate `schema_overrides`.',
+            f'Unable to create a proper schema from supplied `source`: it has no columns. {NO_COLUMNS_HINT}',
         )
 
     if comment is not None and not isinstance(comment, str):

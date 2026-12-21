@@ -944,8 +944,7 @@ class TestComponentView:
         for col in (orders.id, items.id):
             with pxt_raises(
                 pxt.ErrorCode.INVALID_EXPRESSION,
-                match=r'non-aggregate expression in aggregate query: id\. After group_by\(\) over a table, select\(\) '
-                r'takes only aggregates\.',
+                match=r'non-aggregate expression in aggregate query: id\. After group_by\(\) over a table',
                 guide='views',
             ):
                 items.group_by(orders).select(col, n=pxtf.count(items.pos)).collect()

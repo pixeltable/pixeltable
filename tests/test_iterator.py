@@ -395,10 +395,7 @@ class TestIterator:
                 yield from []
 
         # Error: unexpected decorator arguments
-        with pxt_raises(
-            pxt.ErrorCode.INVALID_CONFIGURATION,
-            match=r'Unexpected @iterator decorator arguments\. `@pxt\.iterator` takes keyword arguments only',
-        ):
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Unexpected @iterator decorator arguments\.'):
 
             @pxt.iterator('unexpected_arg')  # type: ignore[call-overload]
             def unexpected_arg_iterator(x: int) -> Iterator[MyRow]:

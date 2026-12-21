@@ -304,11 +304,16 @@ class QueryBase(ABC):
 
     def _unbound_expr_error(self, expr: exprs.Expr) -> excs.RequestError:
         tbl_names = ', '.join(tbl.tbl_name() for tbl in self._from_clause.tbls)
+        hint = catalog.unbound_column_hint(expr, self._from_clause.tbls)
+        if hint is None:
+            hint = (
+                'To use the columns of another table, add it with `join()`; for the columns of a view, query the '
+                'view, which also has the columns of its base table.'
+            )
         return excs.RequestError(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             f"That expression cannot be evaluated in the context of this query's tables ({tbl_names}): {expr!s}. "
-            'To use the columns of another table, add it with `join()`; for the columns of a view, query the view, '
-            'which also has the columns of its base table.',
+            f'{hint}',
         )
 
     @property

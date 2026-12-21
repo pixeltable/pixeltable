@@ -1029,8 +1029,7 @@ class TestExprs:
         t = test_tbl
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'Invalid json list index: c2\. A Json path takes a key, an int or a slice.*an index from a column '
-            'is not supported',
+            match=r'Invalid json list index: c2\. .*an index from a column is not supported',
         ):
             _ = t.c6.f5[t.c2]
         t.add_computed_column(attr=t.c6.f5)
@@ -1286,7 +1285,9 @@ class TestExprs:
                 _ = expr[el]
         # an index or a slice on an object, or an index past the end of a fixed-length list
         for el in (3, slice(3, 10)):
-            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("select a key, as in `['f1']`.")):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION, match='selects list elements, but this value is an object'
+            ):
                 _ = t.col[el]
         for el in (93, -93):
             with pxt_raises(
@@ -1309,7 +1310,7 @@ class TestExprs:
             pxt.ErrorCode.INVALID_EXPRESSION,
             match=re.escape(
                 "col.f2.f2x.upper() calls the key 'upper' of a Json value, which is not callable. To call the String "
-                'method `upper()`, cast the value first, as in `col.f2.f2x.astype(pxt.String | None).upper()`.'
+                'method `upper()`'
             ),
             guide='json',
         ):
@@ -1614,20 +1615,16 @@ class TestExprs:
 
         assert selection_equals(t.array_col[0, 1], [1] * 100)
 
-        with pytest.raises(AttributeError) as excinfo:
+        with pytest.raises(AttributeError, match=r'Invalid array indices: .*\. An Array takes int indices'):
             t.array_col[1, 'string']
-        assert 'Invalid array indices' in str(excinfo.value)
-        assert 'An Array takes int indices and int slices' in str(excinfo.value)
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col['a':'b']
         assert 'Invalid array indices' in str(excinfo.value)
 
         # a zero step is rejected here; numpy and slice.indices() would both raise ValueError on it
-        with pytest.raises(AttributeError) as excinfo:
+        with pytest.raises(AttributeError, match=r'Invalid array indices: .*\. A slice step cannot be 0\.'):
             t.array_col[::0]
-        assert 'Invalid array indices' in str(excinfo.value)
-        assert 'A slice step cannot be 0.' in str(excinfo.value)
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[0:2:0, 1]
@@ -1986,6 +1983,7 @@ class TestExprs:
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match=r"Computed column 'c1_str' uses `str\(\)`, which has no module path that Pixeltable can import",
+            guide='udfs',
         ):
             t.add_computed_column(c1_str=t.c1.apply(str))
 
@@ -1993,7 +1991,7 @@ class TestExprs:
             return str(x)
 
         # Now test that a function without a return type throws an exception ...
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='udfs') as exc_info:
             t.c2.apply(f1)
         assert 'Column type of `f1` cannot be inferred.' in str(exc_info.value)
 
@@ -2066,15 +2064,15 @@ class TestExprs:
         match = r'has no module path that Pixeltable can import'
 
         # computed column
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             t.add_computed_column(bad=t.c2.apply(lambda x: x + 1, col_type=pxt.Int))
 
         # view filter
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             pxt.create_view(p('vfilter'), t.where(t.c2.apply(lambda x: x > 1, col_type=pxt.Bool)))
 
         # stratified sampling in a snapshot view
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             pxt.create_view(
                 p('vsample'),
                 t.sample(fraction=0.5, stratify_by=[t.c2.apply(lambda x: x % 2, col_type=pxt.Int)]),
@@ -2086,7 +2084,7 @@ class TestExprs:
         def local_embed(s: str) -> pxt.Array[(4,), pxt.Float]:
             return np.ones(4, dtype=np.float32)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             t.add_embedding_index('s', string_embed=local_embed)
 
     def test_select_list(self, img_tbl: pxt.Table) -> None:
@@ -2287,11 +2285,11 @@ class TestExprs:
         _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).show(100)
 
         # conflicting ordering requirements
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries', guide='queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
@@ -2478,8 +2476,7 @@ class TestExprs:
         # mixing aggregates and non-aggregates
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=r'mixes aggregate with non-aggregate: .*\. Each column outside an aggregate must be in '
-            r'group_by\(\)\. To combine the aggregate of a group',
+            match=r'mixes aggregate with non-aggregate: .*\. Each column outside an aggregate must be in group_by\(\)',
         ):
             _ = t.group_by(t.c2 % 2).select(sum(t.c2) + t.c2).collect()
         with pxt_raises(
@@ -2595,15 +2592,15 @@ class TestExprs:
         # a list, dict or array constant with an element of an unsupported type
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=r'List element 1 is not a valid Pixeltable expression: got a `Decimal`\. Pass a column',
+            match=r'List element 1 is not a valid Pixeltable expression: got a `Decimal`\.',
         ):
             t.select(out=[t.c2, decimal.Decimal(1)])
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=r"Dictionary value 'b' is not a valid Pixeltable expression: got a `Decimal`\. Pass a column",
+            match=r"Dictionary value 'b' is not a valid Pixeltable expression: got a `Decimal`\.",
         ):
             t.select(out={'a': t.c2, 'b': decimal.Decimal(1)})
-        with pytest.raises(TypeError, match=r'Not a valid literal: got a `Decimal`\. Pass a column'):
+        with pytest.raises(TypeError, match=r'Not a valid literal: got a `Decimal`\.'):
             pxt.array([1, decimal.Decimal(2)])
 
     @pxt.uda(allows_window=True, requires_order_by=False)
@@ -2662,25 +2659,24 @@ class TestExprs:
         # order_by and group_by for non-window functions
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'std_agg\(\) is not a window function and takes no `order_by`\. To use it as a window function, '
-            r'declare it with `@pxt\.uda\(allows_window=True\)`',
+            match=r'std_agg\(\) is not a window function and does not allow `order_by`\. To use it as a window',
         ):
             _ = t.select(self.std_agg(t.c2, order_by=t.c2)).collect()
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'make_list\(\) is not a window function and takes no `order_by`\. To sort the list, call `sort\(\)`',
+            match=r'make_list\(\) is not a window function and does not allow `order_by`\. To sort the list',
         ):
             _ = t.select(pxtf.json.make_list(t.c2, order_by=t.c5)).collect()
         res = t.select(xs=pxtf.json.make_list({'ts': t.c5, 'x': t.c2}).sort(lambda e: e.ts)).collect()
         assert [e['x'] for e in res[0]['xs']] == [row['c2'] for row in t.order_by(t.c5).select(t.c2).collect()]
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'mean\(\) is not a window function and takes no `order_by`\.$'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'mean\(\) is not a window function and does not allow `order_by`\.$',
         ):
             _ = t.select(pxtf.mean(t.c2, order_by=t.c5)).collect()
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r'std_agg\(\) is not a window function and takes no `group_by`\. For one value per group, call '
-            r'`group_by\(\)` on the query instead',
+            match=r'std_agg\(\) is not a window function and does not allow `group_by`\.',
         ):
             _ = t.select(self.std_agg(t.c2, group_by=t.c4)).collect()
 

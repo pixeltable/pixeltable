@@ -18,6 +18,16 @@ if TYPE_CHECKING:
     from .definition import IndexDefinition
 
 
+def _out_of_scope_error(name: str, display_name: str, ref_names: list[str]) -> excs.RequestError:
+    return excs.RequestError(
+        excs.ErrorCode.INVALID_SCHEMA,
+        f"Column {name!r} in {display_name} references columns that are not in the model's scope: {ref_names}. A "
+        'computed column can reference the columns declared above it in its model and the columns of its `base`; to refer to '
+        'another table, call a `@pxt.query` function in the column.',
+        guide='queries',
+    )
+
+
 def prepare_model(
     tbl_handle: TableVersionHandle,
     columns: dict[str, ColumnSpec],
@@ -128,11 +138,7 @@ def prepare_model(
                 ref for ref in subst_spec['value'].subexprs(exprs.ColumnRefByName) if ref.name not in preceding_names
             ]
             if len(unresolved) > 0:
-                raise excs.RequestError(
-                    excs.ErrorCode.INVALID_SCHEMA,
-                    f'Column {name!r} in {display_name} references columns that are not in '
-                    f"the model's scope: {[ref.name for ref in unresolved]}",
-                )
+                raise _out_of_scope_error(name, display_name, [ref.name for ref in unresolved])
 
         # subst_dict holds exactly the inherited base columns, we don't allow an explicitly named column to shadow one
         if exprs.ColumnRefByName(name) in subst_dict:
@@ -381,11 +387,7 @@ def prepare_model_updates(
                 ref for ref in resolved_spec['value'].subexprs(exprs.ColumnRefByName) if ref.name not in preceding_names
             ]
             if len(unresolved) > 0:
-                raise excs.RequestError(
-                    excs.ErrorCode.INVALID_SCHEMA,
-                    f'Column {name!r} in {display_name} references columns that are not in '
-                    f"the model's scope: {[ref.name for ref in unresolved]}",
-                )
+                raise _out_of_scope_error(name, display_name, [ref.name for ref in unresolved])
 
         # a new column can only collide with an inherited one: a name already among this table's own columns
         # wouldn't have been diffed as new
@@ -420,11 +422,7 @@ def prepare_model_updates(
             ref.name for ref in resolved.subexprs(exprs.ColumnRefByName) if ref.name not in new_columns
         ]
         if len(unresolved_names) > 0:
-            raise excs.RequestError(
-                excs.ErrorCode.INVALID_SCHEMA,
-                f'Column {name!r} in {display_name} references columns that are not in '
-                f"the model's scope: {unresolved_names}",
-            )
+            raise _out_of_scope_error(name, display_name, unresolved_names)
         altered_exprs[name] = resolved
 
     return ModelUpdates(resolved_cols, resolved_idxs, altered_exprs)

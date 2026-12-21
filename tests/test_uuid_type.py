@@ -100,7 +100,7 @@ class TestUUIDType:
         validate_update_status(t5.insert([{'uuid_col': uuid.uuid4()}]), expected_rows=1)
 
         # Should raise error for None
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables'):
             t5.insert([{'uuid_col': None}])
 
         # Verify queries work after reload

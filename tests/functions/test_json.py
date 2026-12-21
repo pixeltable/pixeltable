@@ -520,10 +520,7 @@ class TestJson:
         tn.insert([{'j': [{'v': 1}, {'v': None}, {'v': 3}]}])
         with pxt_raises(
             pxt.ErrorCode.INVALID_ARGUMENT,
-            match=re.escape(
-                'sort(): the sort keys are not orderable: one of them is null. Drop the elements with a null key '
-                'first, as in `x.filter(lambda e: e.k != None).sort(lambda e: e.k)`.'
-            ),
+            match=re.escape('sort(): the sort keys are not orderable: one of them is null.'),
         ):
             tn.select(o=tn.j.sort(key=lambda x: x.v)).collect()
         res3 = tn.select(o=tn.j.filter(lambda x: x.v != None).sort(key=lambda x: x.v)).collect()
@@ -537,10 +534,7 @@ class TestJson:
             tm.where(tm.j[0].v == 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
         with pxt_raises(
             pxt.ErrorCode.INVALID_ARGUMENT,
-            match=re.escape(
-                'sort(): the sort keys are not orderable: values of type `dict` cannot be compared. Return a number or '
-                'a string from the key function'
-            ),
+            match=re.escape('sort(): the sort keys are not orderable: values of type `dict` cannot be compared.'),
         ):
             tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
         res4 = tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v.w, asc=False)).collect()

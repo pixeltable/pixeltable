@@ -338,16 +338,18 @@ class TestIndex:
                 with pxt_raises(code, match=rf'similarity\(.*\): expected {expected}; got `list`'):
                     _ = t.order_by(t.img.similarity(**{param: ['red truck']})).limit(1).collect()  # type: ignore[arg-type]
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='indexes') as exc_info:
             _ = t.order_by(t.img.similarity(string=t.split)).limit(1).collect()  # type: ignore[arg-type]
         assert 'not an expression' in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.INDEX_NOT_FOUND, match="No embedding index found for column 'split'"):
+        with pxt_raises(
+            pxt.ErrorCode.INDEX_NOT_FOUND, match="No embedding index found for column 'split'", guide='indexes'
+        ):
             _ = t.order_by(t.split.similarity(string='red truck')).limit(1).collect()
 
         t = small_img_tbl
         t.add_embedding_index('img', idx_name='img_idx', image_embed=local_embed)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='indexes') as exc_info:
             _ = t.order_by(t.img.similarity(string='red truck')).limit(1).collect()
         assert 'does not have a string embedding' in str(exc_info.value).lower()
 
@@ -368,7 +370,7 @@ class TestIndex:
         t.drop_embedding_index(idx_name='img_idx2')
         t.add_embedding_index('split', string_embed=local_embed)
         sample_img = t.select(t.img).head(1)[0, 'img']
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='indexes') as exc_info:
             _ = t.order_by(t.split.similarity(image=sample_img)).limit(1).collect()
         assert 'does not have an image embedding' in str(exc_info.value).lower()
 
@@ -619,10 +621,14 @@ class TestIndex:
         img_t.insert(new_rows)
         print(img_t.head())
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='property of another column is not allowed'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='property of another column is not allowed', guide='tables'
+        ):
             img_t.add_computed_column(emsg=img_t.img.errormsg)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='property of another column is not allowed'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='property of another column is not allowed', guide='tables'
+        ):
             img_t.add_computed_column(etype=img_t.img.errortype)
 
         with pytest.raises(AttributeError, match='Unknown method '):
@@ -676,7 +682,9 @@ class TestIndex:
             img_t.drop_embedding_index(column=img_t.category)
 
         img_t.add_computed_column(sim=img_t.category.similarity(string='red_truck', idx='cat_idx'))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot be used in a computed column'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='cannot be used in a computed column', guide='indexes'
+        ):
             img_t.insert([rows[7]])
 
         img_t.drop_column('sim')
@@ -899,11 +907,12 @@ class TestIndex:
         with pxt_raises(
             pxt.ErrorCode.TYPE_MISMATCH,
             match=r"The specified embedding function does not support the type `Image` of column 'img'.",
+            guide='indexes',
         ):
             # missing embedding function
             img_t.add_embedding_index('img', string_embed=local_embed)
 
-        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, guide='indexes') as exc_info:
             # wrong signature
             img_t.add_embedding_index('img', image_embed=clip)
         assert 'must take a single image parameter' in str(exc_info.value).lower()
@@ -911,11 +920,12 @@ class TestIndex:
         with pxt_raises(
             pxt.ErrorCode.TYPE_MISMATCH,
             match=r"The specified embedding function does not support the type `String` of column 'category'.",
+            guide='indexes',
         ):
             # missing embedding function
             img_t.add_embedding_index('category', image_embed=local_embed)
 
-        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, guide='indexes') as exc_info:
             # wrong signature
             img_t.add_embedding_index('category', string_embed=clip)
         assert 'must take a single string parameter' in str(exc_info.value).lower()
@@ -924,6 +934,7 @@ class TestIndex:
             pxt.ErrorCode.INVALID_CONFIGURATION,
             match=r'The function `clip` is not a valid embedding: '
             'it must take a single string, image, audio, video, or document parameter',
+            guide='indexes',
         ):
             # no matching signature
             img_t.add_embedding_index('img', embedding=clip)
@@ -932,7 +943,7 @@ class TestIndex:
             img_t.add_embedding_index('category', string_embed=self.bad_embed)
         assert 'must return an array' in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, guide='providers') as exc_info:
             img_t.add_embedding_index('category', string_embed=self.bad_embed2)
         assert 'must return a 1-dimensional array of a specific length' in str(exc_info.value).lower()
 
@@ -1553,7 +1564,9 @@ class TestIndex:
 
         # drop index: query should fail with a clear error
         t.drop_embedding_index(idx_name='emb_idx')
-        with pxt_raises(pxt.ErrorCode.INDEX_NOT_FOUND, match=r"(?i).*No embedding index found for column 'text'.*"):
+        with pxt_raises(
+            pxt.ErrorCode.INDEX_NOT_FOUND, match=r"(?i).*No embedding index found for column 'text'.*", guide='indexes'
+        ):
             query.collect()
 
         # the column is still writable with its index gone
