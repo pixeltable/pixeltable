@@ -142,11 +142,11 @@ a view needs:
    (`create_view_update_plan()`). On a membership change, a load plan also loads the changed base rows that have no
    view rows yet (`exclude_existing_rows`). An operational view needs the update plan only if it has recomputed
    columns; a data-versioned view always needs it, see below.
-3. If the write inserted rows, a load plan loads them. On a data-versioned table, the plans of steps 1 and 2 read only
-   base rows with `rowid < first_inserted_rowid` (`max_rowid`), and this plan reads the others (`min_rowid`). An
-   operational table has no such boundary, so the load plan of step 1 or 2 also loads the inserted rows, and this
-   plan is needed only if there is no such load plan. If the write also updated rows, it skips base rows that
-   already have rows in the view (`exclude_existing_rows`).
+3. If the write inserted rows, they need view rows too. On a data-versioned table, the plans of steps 1 and 2 read
+   only base rows with `rowid < first_inserted_rowid` (`max_rowid`), and an insert plan reads the others
+   (`min_rowid`). An operational table has no such boundary, so a single load plan loads the inserted and the updated
+   base rows. If the write also updated rows, it skips base rows that already have rows in the view
+   (`exclude_existing_rows`).
 
 The view then applies the plans. This is where the two kinds of tables differ:
 
