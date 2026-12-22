@@ -18,6 +18,7 @@ fixed seed, the same rowids qualify on every load because the sample compares `m
 Without a seed, each execution draws a new one.
 
 Pixeltable locks the mutable view tree for the write as described in [catalog-locking.md](catalog-locking.md).
+
 Each view identifies the affected base rows (sections 2 and 3) and determines how to process them.
 
 - `membership_change` indicates whether a filter or a change in the base view could add or remove rows.
@@ -70,25 +71,20 @@ writer takes its snapshot.
 
 ### 3.1 Adding and dropping `xact_id`
 
-`StoreBase.create_sa_tbl()` includes `xact_id` only for operational tables with mutable views.
+An operational table or view gets `xact_id` when its first mutable view is created, and loses it when its last
+mutable view is dropped.
 
-- Before `LoadViewOp` runs, `AddBaseXactIdColOp` adds the column and its index if needed. It runs in a separate
-  transaction that holds `ACCESS EXCLUSIVE` on the base. Adding the column without a default leaves existing rows
-  at NULL and avoids rewriting the table. A second statement sets the default for future inserts.
-- When the last mutable view goes away, `DeleteTableMdOp` drops the column. If view creation fails,
-  `CreateTableMdOp.undo()` performs the same cleanup. Both hold `ACCESS EXCLUSIVE` on the base while deleting
-  the view's metadata.
+Propagation needs an index on `xact_id` to find the rows that a transaction wrote without scanning the whole table.
+The choice of index is a tradeoff:
 
-Before writing to a table, Pixeltable finalizes pending operations for every view in its mutable tree. This
-ensures that `xact_id` exists even if a writer arrives just after the view's metadata commits.
+- A B-tree index finds the rows directly. But every update sets `xact_id`, so no update can be heap-only (HOT).
+  For each updated row, Postgres adds an entry to every index on the table, which is costly with embedding indexes.
+- On Postgres 16 and later, a BRIN index allows HOT updates, which keeps inserts and small updates cheap. Postgres
+  skips page ranges whose minimum and maximum exclude the transaction id and checks the rows in the remaining
+  ranges. If an update changes rows scattered across a large table, many ranges remain, up to the entire table.
 
-An operational view also gets `xact_id` when its first child view is created. This lets it propagate changes
-from `update()` and `recompute_columns()` on its own columns.
-
-Every update sets `xact_id`. A B-tree index on that column would prevent heap-only tuple (HOT) updates, forcing
-Postgres to add entries to every index, including embedding indexes. On Postgres 16 and later, a BRIN index
-allows HOT updates. It lets Postgres skip page ranges whose minimum and maximum exclude the transaction id.
-Postgres checks individual rows in the remaining ranges.
+Pixeltable uses BRIN because small inserts and updates are the common case. The index is an internal detail, so a
+future change can switch to B-tree or tune BRIN without affecting users.
 
 ### 3.2 Only the write target's rows are matched
 
@@ -108,7 +104,10 @@ nothing to join against.
 A user's `delete()` supplies the same `where` condition to each view. During propagation, the condition selects
 changed base rows, rows that no longer satisfy a SQL filter, or specific rowids identified in Python (section 4).
 
-Explicit deletes let Pixeltable report how many rows it deleted from each view.
+A view's store table could instead reference its base's store table with a foreign key on the rowid, declared
+`ON DELETE CASCADE`. Postgres would then delete the view rows along with their base rows, which is more efficient
+than a separate join for each view. But a cascade doesn't report how many rows it deleted from each view, and the
+update status needs those counts (section 3.4).
 
 ### 3.4 Row counts
 
