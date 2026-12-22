@@ -55,11 +55,11 @@ class TestDirs:
             pxt.create_dir(p('dir1:120'))
 
         # existing dirs raise error by default
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_dir(p('dir1'))
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_dir(p('dir1/sub1'))
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_dir(p('dir1/sub1/subsub1'))
 
         # existing table
@@ -327,7 +327,7 @@ class TestDirs:
         assert pxt.list_tables(p('MYDIR')) == [p('mydir/mytbl')]
         assert pxt.get_table(p('MyDir/MYTBL')) == pxt.get_table(p('mydir/mytbl'))
 
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"mydir' is an existing directory"):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"mydir' is an existing directory", guide='tables'):
             pxt.create_dir(p('MYDIR'))
 
         # a destination that differs only in case denotes the same path, so move() rejects it
@@ -440,7 +440,7 @@ class TestDirs:
         pxt.move('buckets/t2', 'buckets/t3')
         assert sorted(pxt.list_tables('buckets')) == ['buckets/t1', 'buckets/t3']
         pxt.create_dir('buckets', if_exists='ignore')
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing directory'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing directory', guide='tables'):
             pxt.create_dir('Buckets')
         pxt.drop_dir('buckets', force=True)
         with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
@@ -464,7 +464,7 @@ class TestDirs:
         make_tbl('buckets').insert(c1='x')
         _serve_as_hosted(monkeypatch, True)
         base = pxt.get_table('base')
-        tbl_id = pxt.get_table('buckets')._id
+        tbl_id = pxt.get_table('buckets').get_metadata()['id']
         for if_exists in ('replace', 'replace_force'):
             for name in ('buckets', 'Buckets'):
                 with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
@@ -475,11 +475,24 @@ class TestDirs:
                     pxt.create_snapshot(name, base, if_exists=if_exists)
                 with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
                     pxt.create_dir(name, if_exists=if_exists)
-        assert pxt.get_table('buckets')._id == tbl_id
+        assert pxt.get_table('buckets').get_metadata()['id'] == tbl_id
         assert pxt.get_table('buckets').count() == 1
-        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='ignore')._id == tbl_id
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table'):
+        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='ignore').get_metadata()['id'] == tbl_id
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing table', guide='tables'):
             pxt.create_table('buckets', {'x': pxt.Int})
+        # a path of another type
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"Path 'buckets' is an existing table\. .*`pxt\.drop_table\(\)`"
+        ):
+            pxt.create_dir('buckets')
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"Path 'buckets' already exists and is not a directory\."
+        ):
+            pxt.create_dir('buckets', if_exists='ignore')
+        with pxt_raises(
+            pxt.ErrorCode.PATH_ALREADY_EXISTS, match=r"Path 'buckets' is an existing table\. .*`if_exists='replace'`"
+        ):
+            pxt.create_view('buckets', pxt.get_table('buckets'))
         pxt.drop_table('buckets')
 
         _serve_as_hosted(monkeypatch, False)
@@ -501,11 +514,11 @@ class TestDirs:
         with pxt_raises(pxt.ErrorCode.INVALID_PATH, match=reserved):
             pxt.create_dir('buckets', if_exists='replace')
         assert pxt.create_dir('buckets', if_exists='ignore')._id == dir_id
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing directory'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing directory', guide='tables'):
             pxt.create_dir('buckets')
 
         _serve_as_hosted(monkeypatch, False)
         assert pxt.create_dir('buckets', if_exists='replace')._id != dir_id
         pxt.drop_dir('buckets')
         make_tbl('buckets')
-        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='replace')._id != tbl_id
+        assert pxt.create_table('buckets', {'x': pxt.Int}, if_exists='replace').get_metadata()['id'] != tbl_id

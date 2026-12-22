@@ -25,6 +25,16 @@ from typing_extensions import TypeForm, TypeIs
 import pixeltable.exceptions as excs
 from pixeltable.utils import parse_local_file_path
 
+_TYPE_HINTS_STR = 'such as `str`, `int`, `float`, `bool`, `datetime.datetime`, `list[str]` or a TypedDict'
+
+
+def unsupported_value_hint(val: Any) -> str:
+    """Name the type of val, which is not a valid literal type, and list the valid ones."""
+    return (
+        f'got a `{type(val).__name__}`. Pass a column, an expression, or a constant of a supported type: `str`, '
+        '`int`, `float`, `bool`, `datetime`, `date`, `UUID`, `bytes`, a NumPy array, a PIL image, a list or a dict.'
+    )
+
 
 def is_type_form(x: object) -> TypeIs[TypeForm]:
     """
@@ -481,7 +491,10 @@ class ColumnType:
         col_type = cls.from_python_type(t)
         if col_type is None:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_TYPE, f'Python type found in type argument is not a valid Pixeltable type: {t!r}'
+                excs.ErrorCode.INVALID_TYPE,
+                f'Python type found in type argument is not a valid Pixeltable type: {t!r}. Use a supported type, '
+                f'{_TYPE_HINTS_STR}.',
+                guide='udfs',
             )
         return col_type
 
@@ -507,7 +520,9 @@ class ColumnType:
             if col_type is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_TYPE,
-                    f'Field {key!r} in TypedDict `{t.__name__}` is not a valid Pixeltable type: {value!r}',
+                    f'Field {key!r} in TypedDict `{t.__name__}` is not a valid Pixeltable type: {value!r}. Declare it '
+                    f'with a supported type, {_TYPE_HINTS_STR}.',
+                    guide='udfs',
                 )
             type_spec[key] = col_type
         return JsonType(
@@ -524,8 +539,9 @@ class ColumnType:
             if col_type is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_TYPE,
-                    f'Field {name!r} in Pydantic model `{t.__name__}` '
-                    f'is not a valid Pixeltable type: {info.annotation!r}',
+                    f'Field {name!r} in Pydantic model `{t.__name__}` is not a valid Pixeltable type: '
+                    f'{info.annotation!r}. Declare it with a supported type, {_TYPE_HINTS_STR}.',
+                    guide='udfs',
                 )
             fields[name] = col_type
         optional_keys = frozenset(name for name, info in t.model_fields.items() if not info.is_required())
@@ -1113,7 +1129,10 @@ class JsonType(ColumnType):
         # Anything else: Convert it to a ColumnType instance in the usual fashion.
         result = ColumnType.from_python_type(json_type_arg)
         if result is None:
-            raise ValueError(f'Invalid type schema: type argument contains an invalid Pixeltable type: {json_type_arg}')
+            raise ValueError(
+                f'Invalid type schema: type argument contains an invalid Pixeltable type: {json_type_arg}. Use a '
+                f'supported type, {_TYPE_HINTS_STR}.'
+            )
         return result
 
     def copy(self, nullable: bool) -> ColumnType:
@@ -1522,6 +1541,11 @@ ARRAY_SUPPORTED_NUMPY_DTYPES = [
     np.str_,
 ]
 
+_ARRAY_DTYPES_HINT = (
+    'An array takes the NumPy dtypes `bool_`, `int8` to `int64`, `uint8` to `uint64`, `float16`, `float32`, `float64` '
+    'and `str_`, or `pxt.Int`, `pxt.Float`, `pxt.Bool` and `pxt.String`.'
+)
+
 
 class ArrayType(ColumnType):
     pxt_dtype_to_numpy_dtype: ClassVar[dict[ColumnType.Type, np.dtype]] = {
@@ -1552,15 +1576,15 @@ class ArrayType(ColumnType):
                 self.dtype = np.dtype(np.str_)
             else:
                 if dtype not in ARRAY_SUPPORTED_NUMPY_DTYPES:
-                    raise ValueError(f'Unsupported dtype: {dtype}')
+                    raise ValueError(f'Unsupported dtype: {dtype}. {_ARRAY_DTYPES_HINT}')
                 self.dtype = dtype
         elif isinstance(dtype, ColumnType):
             self.dtype = self.pxt_dtype_to_numpy_dtype.get(dtype._type, None)
             if self.dtype is None:
-                raise ValueError(f'Unsupported dtype: {dtype}')
+                raise ValueError(f'Unsupported dtype: {dtype}. {_ARRAY_DTYPES_HINT}')
             assert self.dtype in ARRAY_SUPPORTED_NUMPY_DTYPES
         else:
-            raise ValueError(f'Unsupported dtype: {dtype}')
+            raise ValueError(f'Unsupported dtype: {dtype}. {_ARRAY_DTYPES_HINT}')
 
     def copy(self, nullable: bool) -> ColumnType:
         return ArrayType(self.shape, self.dtype, nullable=nullable)
@@ -1686,7 +1710,10 @@ class ArrayType(ColumnType):
 
         # Check that the dtype is one of the supported types
         if val.dtype.type != np.str_ and val.dtype not in ARRAY_SUPPORTED_NUMPY_DTYPES:
-            raise TypeError(f'Unsupported dtype {val.dtype}')
+            raise TypeError(
+                f'Unsupported dtype {val.dtype}. {_ARRAY_DTYPES_HINT} Convert the array first, as in '
+                '`arr.astype(np.float32)`.'
+            )
 
         # If a shape is specified, check that there's a match
         if self.shape is not None:
@@ -1836,7 +1863,11 @@ class VideoType(ColumnType):
         try:
             with av.open(val, 'r') as fh:
                 if len(fh.streams.video) == 0:
-                    raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid video: {val}')
+                    raise excs.RequestError(
+                        excs.ErrorCode.INVALID_DATA_FORMAT,
+                        f'Not a valid video: {val}: the file has no video stream. For an audio file, use a `pxt.Audio` '
+                        'column.',
+                    )
                 # decode a few frames to make sure it's playable
                 # TODO: decode all frames? but that's very slow
                 num_decoded = 0
@@ -1847,9 +1878,17 @@ class VideoType(ColumnType):
                         break
                 if num_decoded < 2:
                     # this is most likely an image file
-                    raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid video: {val}')
-        except av.FFmpegError:
-            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid video: {val}') from None
+                    raise excs.RequestError(
+                        excs.ErrorCode.INVALID_DATA_FORMAT,
+                        f'Not a valid video: {val}: it has fewer than 2 frames. For an image, use a `pxt.Image` '
+                        'column.',
+                    )
+        except av.FFmpegError as e:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_DATA_FORMAT,
+                f'Not a valid video: {val}: the decoder failed: {e.strerror}. Check that the file is complete, or '
+                're-encode it.',
+            ) from None
 
 
 class AudioType(ColumnType):
@@ -2028,6 +2067,12 @@ class Array(np.ndarray, _PxtType):
         return ArrayType(nullable=nullable)
 
 
+_IMAGE_PARAMS_HINT = (
+    "Pass a size `(width, height)`, a PIL mode such as 'RGB', 'RGBA' or 'L', or both, as in "
+    "`pxt.Image[(224, 224), 'RGB']`."
+)
+
+
 class Image(PIL.Image.Image, _PxtType):
     def __class_getitem__(cls, item: Any) -> TypeForm:
         """
@@ -2054,18 +2099,18 @@ class Image(PIL.Image.Image, _PxtType):
                     or not isinstance(param[0], (int, type(None)))
                     or not isinstance(param[1], (int, type(None)))
                 ):
-                    raise TypeError(f'Invalid Image type parameter: {param}')
+                    raise TypeError(f'Invalid Image type parameter: {param}. {_IMAGE_PARAMS_HINT}')
                 if size is not None:
                     raise TypeError(f'Duplicate Image type parameter: {param}')
                 size = param
             elif isinstance(param, str):
                 if param not in PIL.Image.MODES:
-                    raise TypeError(f'Invalid Image type parameter: {param!r}')
+                    raise TypeError(f'Invalid Image type parameter: {param!r}. {_IMAGE_PARAMS_HINT}')
                 if mode is not None:
                     raise TypeError(f'Duplicate Image type parameter: {param!r}')
                 mode = param
             else:
-                raise TypeError(f'Invalid Image type parameter: {param}')
+                raise TypeError(f'Invalid Image type parameter: {param}. {_IMAGE_PARAMS_HINT}')
         return typing.Annotated[PIL.Image.Image, ImageType(size=size, mode=mode, nullable=False)]
 
     @classmethod

@@ -247,6 +247,14 @@ def _match_existing(
     return is_expected_type, has_other_base
 
 
+def _other_type_hint(obj: SchemaObject, expected_obj_type: type[SchemaObject]) -> str:
+    # if_exists='replace' replaces a table, view or snapshot with another one, but not a directory with a table
+    if isinstance(obj, Dir) == (expected_obj_type is Dir):
+        return "Choose another path, or pass `if_exists='replace'` to drop it and create a new one."
+    drop_fn = 'pxt.drop_dir()' if isinstance(obj, Dir) else 'pxt.drop_table()'
+    return f'Choose another path, or drop the {obj._display_name()} first with `{drop_fn}`, which deletes it.'
+
+
 class ProhibitedWriteError(Exception):
     """Raised when a write is attempted while _frozen == True."""
 
@@ -2947,7 +2955,8 @@ class Catalog(CatalogBase):
             if key.effective_version is not None:
                 raise excs.NotFoundError(
                     excs.ErrorCode.TABLE_NOT_FOUND,
-                    f'Version {key.effective_version} of table {key.tbl_id} does not exist',
+                    f'Version {key.effective_version} of table {key.tbl_id} does not exist: `revert()` removed it. '
+                    'Get the current version with `pxt.get_table()`, without a version in the path.',
                 )
             raise excs.table_was_dropped(key.tbl_id)
         tbl_record, version_record, schema_version_record = _unpack_row(
@@ -3406,7 +3415,9 @@ class Catalog(CatalogBase):
         if if_exists == IfExistsParam.ERROR:
             msg = f'Path {path!r} is an existing {obj._display_name()}.'
             if not is_expected_type:
-                raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg)
+                raise excs.AlreadyExistsError(
+                    excs.ErrorCode.PATH_ALREADY_EXISTS, f'{msg} {_other_type_hint(obj, expected_obj_type)}'
+                )
             if has_other_base:
                 msg += " It has a different base table; pass `if_exists='replace'` to drop it and create a new one."
             else:
@@ -3426,13 +3437,16 @@ class Catalog(CatalogBase):
                 else:
                     obj_type_str = expected_obj_type.__name__
                 raise excs.AlreadyExistsError(
-                    excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} already exists and is not a {obj_type_str}'
+                    excs.ErrorCode.PATH_ALREADY_EXISTS,
+                    f'Path {path!r} already exists and is not a {obj_type_str}. '
+                    f'{_other_type_hint(obj, expected_obj_type)}',
                 )
             if has_other_base:
                 obj_type_str = 'snapshot' if expected_snapshot else 'view'
                 raise excs.AlreadyExistsError(
                     excs.ErrorCode.PATH_ALREADY_EXISTS,
-                    f'Path {path!r} already exists as a {obj_type_str} with a different base table',
+                    f'Path {path!r} already exists as a {obj_type_str} with a different base table. Choose another '
+                    "path, or pass `if_exists='replace'` to drop it and create a new one.",
                 )
             return obj
 
@@ -3445,12 +3459,14 @@ class Catalog(CatalogBase):
         if expected_obj_type == Dir and not isinstance(obj, Dir):
             raise excs.AlreadyExistsError(
                 excs.ErrorCode.PATH_ALREADY_EXISTS,
-                f'Path {path!r} already exists as a {obj._display_name()}; expected a directory',
+                f'Path {path!r} already exists as a {obj._display_name()}; expected a directory. '
+                f'{_other_type_hint(obj, expected_obj_type)}',
             )
         if expected_obj_type != Dir and isinstance(obj, Dir):
             raise excs.AlreadyExistsError(
                 excs.ErrorCode.PATH_ALREADY_EXISTS,
-                f'Path {path!r} already exists as a directory; expected a table, view or snapshot',
+                f'Path {path!r} already exists as a directory; expected a table, view or snapshot. '
+                f'{_other_type_hint(obj, expected_obj_type)}',
             )
 
         # Check for circularity

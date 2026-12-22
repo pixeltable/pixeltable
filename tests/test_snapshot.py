@@ -141,7 +141,7 @@ class TestSnapshot:
         ):
             pxt.create_snapshot(sname, t, if_exists='invalid')  # type: ignore[arg-type]
         # scenario 1: a snapshot exists at the path already
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_snapshot(sname, t)
         # if_exists='ignore' should return the existing snapshot
         s12 = pxt.create_snapshot(sname, t, if_exists='ignore')
@@ -158,7 +158,7 @@ class TestSnapshot:
         # dependent of the snapshot iff the snapshot has additional columns
         # not present in the base table/view of that snapshot.
         _v_on_s1 = pxt.create_view(p('test_view_on_snapshot1'), s12)
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_snapshot(sname, t)
         # if_exists='ignore' should return the existing snapshot
         s13 = pxt.create_snapshot(sname, t, if_exists='ignore')
@@ -468,7 +468,7 @@ class TestSnapshot:
                 query = tbl.select(tbl.c4)
             except AttributeError:
                 return
-            with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Column was dropped'):
+            with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match=r'Column was dropped'):
                 query.collect()
 
         def validate(t: pxt.Table, v: pxt.Table, s1: pxt.Table, s2: pxt.Table, s3: pxt.Table, s4: pxt.Table) -> None:

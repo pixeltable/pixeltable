@@ -314,6 +314,8 @@ class TestString:
         res = t.select(t.s, out=t.s.pad(width=100, side='both')).collect()
         for row in res:
             assert row['out'] == row['s'].center(100)
+        with pytest.raises(pxt.Error, match=r'Invalid side: center'):
+            t.select(out=t.s.pad(width=100, side='center')).collect()
 
     def test_normalize(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})

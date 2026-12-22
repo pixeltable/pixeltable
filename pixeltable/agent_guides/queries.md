@@ -142,6 +142,9 @@ totals = regions.select(regions.region, total=region_total(regions.region)).coll
   an `update()` value.
 - `where()` and `join()` `on=` cannot contain a window function: they raise `where() cannot contain window functions`
   and ``join() `on=` cannot contain window functions``. Select the window function and filter the collected rows.
+- Known issue (PXT-1776): a window function in a computed column covers only the rows of the current `insert()`.
+  After `t.add_computed_column(run=pxtf.sum(t.n, order_by=t.n))` over rows with `n` 1 and 2, inserting `n=3` stores 3
+  instead of 6. Select the window function in a query instead.
 - A query with a window function with `order_by=` returns its rows sorted by the function's `group_by=` expressions,
   then by its `order_by=` expressions in ascending order.
 - `order_by()` has to agree with that sort order, so one of the two has to start with the other; only a `group_by=`

@@ -118,10 +118,14 @@ class TestSample:
         # test stratify_by list
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='must be a list of scalar expressions'):
             _ = t.select().sample(n=10, stratify_by=47)
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Invalid expression'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION, match=r'`stratify_by` takes columns and expressions, .* not `None`'
+        ):
             _ = t.select().sample(n=10, stratify_by=[None])
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Invalid expression'):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'not a value of type `int`'):
             _ = t.select().sample(n=10, stratify_by=[123])
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'not a column name'):
+            _ = t.select().sample(n=10, stratify_by=['c1'])
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='Invalid type'):
             _ = t.select().sample(n=10, stratify_by=[t.c6])
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
@@ -131,7 +135,7 @@ class TestSample:
         _ = t.select().sample(n=10, seed=27, stratify_by=[t.c1, t.c2, t.c3, t.c4, t.c5])
 
         # Preceding where clauses must be suitable for direct sql translation
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible in SQL'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'not expressible in SQL: with sample\(\)'):
             t.select().where(t.c2.apply(str) == '11').sample(n=10).collect()
 
     def test_sample_display(self, db_root: DatabaseRoot) -> None:

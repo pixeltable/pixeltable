@@ -398,7 +398,9 @@ class Env:
             except (ZoneInfoNotFoundError, ValueError) as e:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_CONFIGURATION,
-                    f"Invalid value for configuration parameter 'pixeltable.time_zone': {tz_name}",
+                    f"Invalid value for configuration parameter 'pixeltable.time_zone': {tz_name}. Use an IANA time "
+                    'zone name, such as `UTC` or `America/New_York`.',
+                    guide='expressions',
                 ) from e
         else:
             tz_name = tzlocal.get_localzone_name()

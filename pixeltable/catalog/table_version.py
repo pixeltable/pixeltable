@@ -916,7 +916,10 @@ class TableVersion:
         """
         if col.is_pk:
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot drop primary key column {col.name!r}'
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Cannot drop primary key column {col.name!r}: a primary key is declared when the table is created. To '
+                "remove it, create a new table from this table's rows, as in "
+                '`pxt.create_table(path, source=t.select(...))`.',
             )
 
         # drop this column and all dependent index columns and indices
@@ -1147,7 +1150,7 @@ class TableVersion:
             )
         col = self.path.get_column(old_name)
         if col is None:
-            raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {old_name}')
+            raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, self.path.unknown_column_msg(old_name))
         if col.get_tbl().id != self.id:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot rename base table column {col.name!r}'
@@ -1197,20 +1200,10 @@ class TableVersion:
         assert self.is_mutable
         assert col.is_computed
         assert col.get_tbl().id == self.id
-        self._validate_altered_value_expr(col, new_value_expr)
+        assert new_value_expr.col_type.with_open_dicts() == col.col_type
         col.set_value_expr(new_value_expr)
         col.check_value_expr()
         self._schema_version_md.columns[col.id].value_expr = col.value_expr_dict
-
-    def _validate_altered_value_expr(self, col: Column, new_value_expr: exprs.Expr) -> None:
-        """Verify that new_value_expr can replace col's current value expression."""
-        assert col.is_computed
-        if new_value_expr.col_type.with_open_dicts() != col.col_type:
-            raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION,
-                f'Column {col.name!r}: the new value expression has type `{new_value_expr.col_type}`, but the '
-                f'column has type `{col.col_type}`. Changing the type of a computed column is not supported.',
-            )
 
     def validate_column_dependencies(self) -> None:
         """Verify that this version's value expressions and predicates reference columns that exist. It also checks for
@@ -1593,7 +1586,7 @@ class TableVersion:
                 continue
             col = self.path.get_column(col_name)
             if col is None:
-                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {col_name}')
+                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, self.path.unknown_column_msg(col_name))
             if col.get_tbl().id != self.id:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
@@ -1602,7 +1595,9 @@ class TableVersion:
             is_match_col = col.is_pk and allow_pk  # batch_update() provides a pk value
             if col.is_computed and not is_match_col:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r} is computed and cannot be updated'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Column {col_name!r} is computed and cannot be updated: its value follows from its expression. '
+                    f'Update the columns in the expression, or call `recompute_columns({col_name!r})`.',
                 )
             if col.is_pk and not allow_pk:
                 raise excs.RequestError(
@@ -2018,7 +2013,8 @@ class TableVersion:
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 f'Current version is needed for {len(result)} snapshot{"s" if len(result) > 1 else ""}: '
-                f'({", ".join(names)})',
+                f'({", ".join(names)}). To revert, drop the snapshots first with `pxt.drop_table()`, which deletes '
+                'them.',
             )
 
         conn.execute(sql.delete(self.store_tbl.sa_tbl).where(self.store_tbl.sa_tbl.c.v_min == self.version))

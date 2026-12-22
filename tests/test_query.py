@@ -118,12 +118,16 @@ class TestQuery:
         _ = t.where(t.c2 < 10).select(t.c2, t.c2).collect()  # repeated name no error
 
         # where clause needs to be a predicate
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'needs to return `Bool`, but instead returns `String`\.'
+        ):
             _ = t.where(t.c1).select(t.c2).collect()
-        assert 'needs to return `Bool`' in str(exc_info.value)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'instead returns `Json \| None`\.'):
+            _ = t.where(t.c6.f1).collect()
+        assert len(t.where(t.c6.f1 == True).collect()) == 0
 
         # where clause needs to be a predicate
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, guide='expressions') as exc_info:
             _ = t.where(15).select(t.c2).collect()  # type: ignore[arg-type]
         assert 'where() expects a Pixeltable expression; got: 15' in str(exc_info.value)
 
@@ -133,9 +137,19 @@ class TestQuery:
         assert 'already specified' in str(exc_info.value)
 
         # invalid expr in select list: Callable is not a valid literal
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'Invalid expression in select\(\): got a `builtin_function_or_method`',
+        ):
             _ = t.select(datetime.datetime.now).collect()
-        assert 'Invalid expression' in str(exc_info.value)
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r"not the table '.*test_tbl'\."):
+            _ = t.select(t).collect()
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'not a query\.', guide='queries'):
+            _ = t.select(t.select(t.c1)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION, match=r'group_by\(\) takes columns and expressions, .* not a column name'
+        ):
+            _ = t.group_by('c1').select(n=pxt.functions.count(t.c2)).collect()  # type: ignore[call-overload]
 
         # catch invalid name in select list from user input
         # only check stuff that's not caught by python kwargs checker
@@ -151,9 +165,8 @@ class TestQuery:
             _ = t.select(t.c1, **{'foo.bar': t.c2}).collect()
         assert 'Invalid name' in str(exc_info.value)
 
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'Invalid name: _c3\.'):
             _ = t.select(t.c1, _c3=t.c2).collect()
-        assert 'Invalid name' in str(exc_info.value)
 
         # catch repeated name from user input
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
@@ -165,10 +178,12 @@ class TestQuery:
         assert 'Repeated column name' in str(exc_info.value)
 
         # select list contains invalid references
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t2 = pxt.create_table(p('t2'), {'c1': pxt.Int | None})
+        t2 = pxt.create_table(p('t2'), {'c1': pxt.Int | None})
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"cannot be evaluated in the context of this query's tables .* add it with `join\(\)`",
+        ):
             _ = t.select(t.c1, t2.c1 + t.c2).collect()
-        assert 'cannot be evaluated in the context' in str(exc_info.value)
 
         with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=r'where\(\) clause already specified'):
             _ = t.select(t.c2).where(t.c2 <= 10).where(t.c2 <= 20).count()
@@ -281,21 +296,20 @@ class TestQuery:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'f\.floor is the method floor\(\)'):
             _ = t1.join(t2, on=t2.f.floor == t1.i).collect()
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"ambiguous column reference: 'id' is a column of several joined tables\.",
+        ):
             _ = t1.join(t2, on=t2.id).join(t3, on=t3.id).collect()
-        assert "ambiguous column reference: 'id'" in str(exc_info.value)
 
         with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND) as exc_info:
             _ = t1.join(t2, on=t1.i).collect()
         assert "column 'i' not found in joined table" in str(exc_info.value)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'head\(\) cannot be used with join\(\)\.'):
             _ = t1.join(t2, on=t1.id, how='inner').head()
-        assert 'head() not supported for joins' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'tail\(\) cannot be used with join\(\)\.'):
             _ = t1.join(t2, on=t1.id, how='inner').tail()
-        assert 'tail() not supported for joins' in str(exc_info.value)
 
     def test_result_set_iterator(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
@@ -327,13 +341,13 @@ class TestQuery:
         assert res[0, 'c2'] == pd_df['c2'][0]
         assert res[0, 'c2'] == res[0, 1]
 
-        with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_COLUMN_NAME,
+            match=r'Invalid column name: does_not_exist\. The result has the columns `c1`, `c2`, `c3`\.',
+        ):
             _ = res['does_not_exist']
-        assert 'Invalid column name' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME, match=r'The result has the columns `c1`, `c2`, `c3`\.'):
             _ = res[0, 'does_not_exist']
-        assert 'Invalid column name' in str(exc_info.value)
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
             _ = res[0, 0, 0]
@@ -727,22 +741,31 @@ class TestQuery:
             _ = t.order_by(t.c2).head(10)
         assert 'cannot be used with order_by' in str(exc_info.value)
         # group_by() is an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'head\(\) cannot be used with group_by\(\) or distinct\(\)\.'
+        ):
             _ = t.group_by(t.c2).head(10)
-        assert 'cannot be used with group_by' in str(exc_info.value)
 
         res = t.tail().to_pandas()
         assert np.all(res.c2 == list(range(90, 100)))
         res = t.where(t.c2 < 90).tail().to_pandas()
         assert np.all(res.c2 == list(range(80, 90)))
         # order_by() is an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'tail\(\) cannot be used with order_by\(\)'):
             _ = t.order_by(t.c2).tail(10)
-        assert 'cannot be used with order_by' in str(exc_info.value)
         # group_by() is an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'tail\(\) cannot be used with group_by\(\) or distinct\(\)\.'
+        ):
             _ = t.group_by(t.c2).tail(10)
-        assert 'cannot be used with group_by' in str(exc_info.value)
+        res = t.order_by(t.c2, asc=False).limit(3).collect()
+        assert res['c2'] == [99, 98, 97]
+
+        # sample() is an error
+        for method in ('show', 'head', 'tail'):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'{method}\(\) cannot be used with sample\(\)'):
+                _ = getattr(t.sample(n=3), method)()
+        assert len(t.sample(n=3).collect()) == 3
 
     def test_repr(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
@@ -1091,100 +1114,49 @@ class TestQuery:
     def test_mutation_op_restrictions(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         t = test_tbl
-
-        # select_list
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.select(t.c2).update({'c3': 0.0})
-        assert 'Cannot use `update` after `select`' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.select(t.c2).delete()
-        assert 'Cannot use `delete` after `select`' in str(exc_info.value)
-
-        # group_by
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.group_by(t.c2).update({'c3': 0.0})
-        assert 'Cannot use `update` after `group_by`' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.group_by(t.c2).delete()
-        assert 'Cannot use `delete` after `group_by`' in str(exc_info.value)
-
-        # order_by
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.order_by(t.c2).update({'c3': 0.0})
-        assert 'Cannot use `update` after `order_by`' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.order_by(t.c2).delete()
-        assert 'Cannot use `delete` after `order_by`' in str(exc_info.value)
-
-        # limit
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.limit(10).update({'c3': 0.0})
-        assert 'Cannot use `update` after `limit`' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            t.limit(10).delete()
-        assert 'Cannot use `delete` after `limit`' in str(exc_info.value)
-
-        # grouping_tbl
-
         t2 = pxt.create_table(p('test_tbl_2'), {'name': pxt.String | None, 'video': pxt.Video | None})
         v2 = pxt.create_view(p('test_view_2'), t2, iterator=frame_iterator(t2.video, fps=1))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2).update({'name': 'test'})
-        assert 'Cannot use `update` after `group_by`' in str(exc_info.value)
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2).delete()
-        assert 'Cannot use `delete` after `group_by`' in str(exc_info.value)
-
-        # delete from view
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            v2.where(t.c2 < 10).delete()
-        assert 'Cannot use `delete` on a view.' in str(exc_info.value)
-
-        # update snapshot
         snap = pxt.create_snapshot(p('test_snapshot'), t)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            snap.where(t.c2 < 10).update({'c3': 0.0})
-        assert 'Cannot use `update` on a snapshot.' in str(exc_info.value)
+        ops: list[tuple[str, Callable[[pxt.Query], Any]]] = [
+            ('update', lambda q: q.update({'c3': 0.0})),
+            ('delete', lambda q: q.delete()),
+            ('recompute_columns', lambda q: q.recompute_columns(t.c8)),
+        ]
+        for op_name, op in ops:
+            verb = {'update': 'update', 'delete': 'delete'}.get(op_name, 'recompute')
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` after `select`\.'):
+                op(t.select(t.c2))
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` after `group_by`\.'):
+                op(t.group_by(t.c2))
+            # a group_by() over a base table
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` after `group_by`\.'):
+                op(v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2))
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` after `order_by`\.'):
+                op(t.order_by(t.c2))
+            for q, clause in ((t.limit(10), 'limit'), (t.order_by(t.c2).limit(10), 'order_by')):
+                with pxt_raises(
+                    pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                    match=rf'Cannot use `{op_name}` after `{clause}`\. .*To {verb} only the first n rows',
+                    guide='tables',
+                ):
+                    op(q)
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf'Cannot use `{op_name}` after `join`\. .*collect their keys from the join query',
+                guide='tables',
+            ):
+                op(t.join(t2, how='cross'))
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` on a snapshot'):
+                op(snap.where(t.c2 < 10))
 
-        # delete from snapshot
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            snap.where(t.c2 < 10).delete()
-        assert 'Cannot use `delete` on a snapshot.' in str(exc_info.value)
+        # the rows of a view follow from its base table
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Cannot delete from a view\.', guide='views'):
+            v2.where(v2.pos < 10).delete()
 
-        # join+update
-        with pytest.raises(pxt.Error, match='Cannot use `update` after `join`'):
-            t.join(t2, how='cross').update({'c3': 0.0})
-
-        # join+delete
-        with pytest.raises(pxt.Error, match='Cannot use `delete` after `join`'):
-            t.join(t2, how='cross').delete()
-
-        # recompute_columns: op-sequence restrictions
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` after `select`'):
-            t.select(t.c2).recompute_columns(t.c8)
-
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` after `group_by`'):
-            t.group_by(t.c2).recompute_columns(t.c8)
-
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` after `order_by`'):
-            t.order_by(t.c2).recompute_columns(t.c8)
-
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` after `limit`'):
-            t.limit(10).recompute_columns(t.c8)
-
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` after `join`'):
-            t.join(t2, how='cross').recompute_columns(t.c8)
-
-        with pytest.raises(pxt.Error, match='Cannot use `recompute_columns` on a snapshot'):
-            snap.where(t.c2 < 10).recompute_columns(t.c8)
+        # the 3 rows with the largest c2, chosen by their keys
+        keys = t.order_by(t.c2, asc=False).limit(3).select(t.c2).collect()['c2']
+        assert t.where(t.c2.isin(keys)).update({'c3': -1.0}).num_rows == 3
+        assert sorted(t.where(t.c3 == -1.0).select(t.c2).collect()['c2']) == sorted(keys)
 
     def __check_constant_query(self, query: pxt.Query, v: Any) -> None:
         r = query.limit(5).collect()
@@ -1502,12 +1474,14 @@ class TestQuery:
         assert len(results) == 5
 
         # Test head, tail, group by - which will not work
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'head\(\) cannot be used with group_by\(\) or distinct\(\)'
+        ):
             _ = t.select(t.c1, t.c3).distinct().head(2)
-        assert 'head() cannot be used with group_by' in str(exc_info.value)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'tail\(\) cannot be used with group_by\(\) or distinct\(\)'
+        ):
             _ = t.select(t.c1, t.c3).distinct().tail(2)
-        assert 'tail() cannot be used with group_by' in str(exc_info.value)
         with pxt_raises(pxt.ErrorCode.INVALID_STATE) as exc_info:
             t.select(t.c1, t.c3).group_by(t.c2).distinct()
         assert 'group_by() already specified' in str(exc_info.value)
@@ -1750,7 +1724,11 @@ class TestQuery:
                 assert 'nonexistent' not in row
                 assert len(row) == 3
                 # missing key
-                with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='does not exist'):
+                with pxt_raises(
+                    pxt.ErrorCode.COLUMN_NOT_FOUND,
+                    match=r"Column 'nonexistent' does not exist in the row\. The row has the columns `c1`, `c2`, "
+                    r'`c3`\.',
+                ):
                     row['nonexistent']
 
     def test_table_cursor(self, db_root: DatabaseRoot) -> None:

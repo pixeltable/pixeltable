@@ -1780,6 +1780,7 @@ class TestGatewayRetries:
                 excs.ErrorCode.PROVIDER_AUTH_ERROR,
                 match=r'The API key from the PIXELTABLE_API_KEY environment variable was rejected: Missing or invalid '
                 r'API key\. Replace it ',
+                guide='cloud',
             ),
         ):
             transport.post(b'body')
@@ -1793,6 +1794,7 @@ class TestGatewayRetries:
             pxt_raises(
                 excs.ErrorCode.INSUFFICIENT_PRIVILEGES,
                 match='is valid but is not permitted to connect to pxt://org1:db1',
+                guide='cloud',
             ),
         ):
             transport.post(b'body')

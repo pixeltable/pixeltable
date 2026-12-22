@@ -301,7 +301,8 @@ def query(*args: Any, **kwargs: Any) -> Any:
         param_types = kwargs.pop('param_types', None)
         if len(kwargs) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_CONFIGURATION, f'@pxt.query(): unknown argument(s): {", ".join(kwargs)}'
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'@pxt.query(): unknown argument(s): {", ".join(kwargs)}. Its only argument is `param_types`.',
             )
         return lambda py_fn: make_query_template(py_fn, param_types)
 
@@ -359,7 +360,11 @@ def retrieval_udf(
         col_refs = [getattr(table, param) if isinstance(param, str) else param for param in parameters]
 
     if len(col_refs) == 0:
-        raise excs.RequestError(excs.ErrorCode.MISSING_REQUIRED, 'Parameter list cannot be empty.')
+        raise excs.RequestError(
+            excs.ErrorCode.MISSING_REQUIRED,
+            'retrieval_udf(): Parameter list cannot be empty. Pass `parameters` with at least one column name, as in '
+            "`parameters=['sku']`.",
+        )
 
     # Construct the Query
     predicates = [col_ref == exprs.Variable(col_ref.default_column_name(), col_ref.col_type) for col_ref in col_refs]

@@ -15,7 +15,7 @@ class TestAlterColumn:
         validate_update_status(t.insert(c1='a'), 1)
 
         # before type widening, inserting a null into the non-nullable column is rejected
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
             t.insert(c1=None)
 
         t.alter_column('c1', type_=pxt.String | None)
@@ -30,7 +30,7 @@ class TestAlterColumn:
             t.revert()
             t.revert()
             reload_catalog(do_reload_catalog)
-            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None'):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
                 t.insert(c1=None)
 
     @pytest.mark.db_roots(
@@ -42,7 +42,7 @@ class TestAlterColumn:
         path = db_root.make_catalog_path('test_tbl')
         t = pxt.create_table(path, {'c1': pxt.String}, _is_data_versioned=is_data_versioned)
         validate_update_status(t.insert(c1='a'), 1)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
             t.insert(c1=None)
 
         errors = run_workers(lambda _tid: pxt.get_table(path).alter_column('c1', type_=pxt.String | None), n_threads=1)
@@ -76,9 +76,14 @@ class TestAlterColumn:
         assert t.order_by(t.id).select(t.a).collect()['a'] == [1, None]
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
-            match=r"'id' cannot become nullable: non-nullable columns depend on it: test_tbl\.next_id",
+            match=r"'id' cannot become nullable: non-nullable columns depend on it: test_tbl\.next_id\. Drop those "
+            r'columns first, and add them again afterwards, which recomputes them\.',
         ):
             t.alter_column('id', type_=pxt.Int | None)
+        t.drop_column('next_id')
+        t.alter_column('id', type_=pxt.Int | None)
+        t.add_computed_column(next_id=t.id + 1)
+        assert t.order_by(t.id).select(t.next_id).collect()['next_id'] == [2, 3]
 
     # views of an operational table are not supported yet (PXT-1101)
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
@@ -99,10 +104,10 @@ class TestAlterColumn:
         snap_view.add_computed_column(next_id=snap_view.id + 1)
         pxt.create_snapshot(p('snap_with_col'), t, additional_columns={'next_id': t.id + 1})
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"'id' cannot become nullable: non-nullable columns depend on it"
-        ) as info:
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"'id' cannot become nullable: non-nullable columns depend on it: test_view\.next_id\.",
+        ):
             t.alter_column('id', type_=pxt.Int | None)
-        assert info.value.message.endswith('depend on it: test_view.next_id')
 
         # an iterator emits no rows for a null argument, so the columns of a component view don't block it
         videos = pxt.create_table(p('videos'), {'video': pxt.Video})
@@ -210,16 +215,35 @@ class TestAlterColumn:
             t.alter_computed_column(c4=t.c3 + t.c6)
 
         # a reference to a cell metadata property
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'errortype' property"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'errortype' property", guide='tables'):
             t.alter_computed_column(c4=t.c3 + (t.c4.errortype != None).astype(pxt.Float))
 
         # a ColumnRef of a snapshot
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is not bound by'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"is not bound by .*\. Column 'c3' is from a different version of the table, such as a snapshot\.",
+        ):
             t.alter_computed_column(c4=s.c3 + 1)
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot alter columns of a snapshot'):
             s.alter_computed_column(c4=s.c3 + 1)
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot alter base table column'):
             v.alter_computed_column(c4=v.c3 + 1)
+
+        # a computed column changes its type only when it is replaced
+        t3 = pxt.create_table(db_root.make_catalog_path('test_tbl3'), {'n': pxt.Int})
+        t3.insert([{'n': 1}])
+        t3.add_computed_column(scaled=t3.n * 2)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Cannot alter the type of computed column 'scaled'"
+        ):
+            t3.alter_column('scaled', type_=pxt.Float)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'scaled': the new value expression has type `Float`, but the column has type `Int`\.",
+        ):
+            t3.alter_computed_column(scaled=t3.n * 2.5)
+        t3.add_computed_column(scaled=t3.n * 2.5, if_exists='replace')
+        assert t3.collect()['scaled'] == [2.5]
 
         # a column produced by a view's iterator: the view owns it, but it holds no value expression
         component_v = pxt.create_view(
@@ -408,7 +432,11 @@ class TestAlterColumn:
         assert v.select(v.d).collect()['d'] == [12]
 
         # a base table's column cannot be made to depend on one of its views
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is not bound by'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'is not bound by .*: it references a column of another table\.',
+            guide='queries',
+        ):
             t.alter_computed_column(c=v.d + 1)
 
         # a base query's select list are the view's own column and can be altered just as well

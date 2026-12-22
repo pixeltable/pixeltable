@@ -185,6 +185,10 @@ class TablePath(abc.ABC):
         folded_name = fold_identifier(name)
         return next((col_md for col_md in self.column_md() if col_md.name == folded_name), None)
 
+    def unknown_column_msg(self, name: str) -> str:
+        col_names = ', '.join(f'`{col_md.name}`' for col_md in self.column_md() if col_md.name is not None)
+        return f'Unknown column: {name}. The columns of table {self.tbl_name()!r} are {col_names}.'
+
     @abc.abstractmethod
     def column_md(self) -> list[ColumnVersionMd]: ...
 

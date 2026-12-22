@@ -216,7 +216,8 @@ class Function(ABC):
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
-                    f'Argument {i + 1} in call to {self.self_path!r} is not a valid Pixeltable expression',
+                    f'Argument {i + 1} in call to {self.self_path!r} is not a valid Pixeltable expression: '
+                    f'{ts.unsupported_value_hint(arg)}',
                 )
             arg_exprs.append(expr)
         kwarg_exprs: dict[str, exprs.Expr] = {}
@@ -225,7 +226,8 @@ class Function(ABC):
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_EXPRESSION,
-                    f'Argument {param_name!r} in call to {self.self_path!r} is not a valid Pixeltable expression',
+                    f'Argument {param_name!r} in call to {self.self_path!r} is not a valid Pixeltable expression: '
+                    f'{ts.unsupported_value_hint(arg)}',
                 )
             kwarg_exprs[param_name] = expr
         return arg_exprs, kwarg_exprs
@@ -240,8 +242,7 @@ class Function(ABC):
             try:
                 bound_args = self._bind_to_signature(0, args, kwargs)
             except TypeError as e:
-                msg = self._bind_error_msg(self.signatures[0], args, kwargs, e)
-                raise excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, msg) from e
+                raise self._bind_error(args, kwargs, e) from e
         else:
             # Multiple signatures: try each signature in declaration order and trap any errors.
             bind_errors: list[str] = []
@@ -269,9 +270,43 @@ class Function(ABC):
     def _signatures_str(self) -> str:
         return '\n'.join(f'  ({sig.params_str()})' for sig in self.signatures)
 
-    @staticmethod
-    def _bind_error_msg(signature: Signature, args: Sequence[Any], kwargs: dict[str, Any], cause: TypeError) -> str:
-        return f'{cause}; expected ({signature.params_str()}), got ({_arg_types_str(args, kwargs)})'
+    def _bind_error(self, args: Sequence[Any], kwargs: dict[str, Any], cause: TypeError) -> excs.RequestError:
+        """Return the error for cause, the TypeError from binding args and kwargs to the only signature."""
+        params = self.signature.parameters
+        msg = (
+            f'{self.display_name}(): {cause}; expected ({self.signature.params_str()}), '
+            f'got ({_arg_types_str(args, kwargs)})'
+        )
+        if self.is_method and self.name == 'count' and len(args) == 1 and len(kwargs) == 0:
+            # t.col.count() calls the String or Json method count(), not the aggregate
+            return excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f'{msg}. To count values, use the aggregate `pxtf.count(t.col)`; to count rows, call `count()` on '
+                'the table or query.',
+                guide='queries',
+            )
+
+        unknown_kwargs = [name for name in kwargs if name not in params]
+        if len(unknown_kwargs) > 0 and 'model_kwargs' in params:
+            name = unknown_kwargs[0]
+            return excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f"{msg}. Pass `{name}` in `model_kwargs`, as in `model_kwargs={{'{name}': ...}}`.",
+                guide='providers',
+            )
+
+        positional_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        num_positional = sum(1 for p in params.values() if p.kind in positional_kinds)
+        missing_kw_only = [
+            p.name for p in params.values() if p.kind == inspect.Parameter.KEYWORD_ONLY and p.name not in kwargs
+        ]
+        if len(args) > num_positional and len(missing_kw_only) > 0:
+            return excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f'{msg}. The parameters after `*` are keyword-only; pass them by name, as in '
+                f'`{missing_kw_only[0]}=...`.',
+            )
+        return excs.RequestError(excs.ErrorCode.INVALID_ARGUMENT, msg)
 
     def _bind_to_signature(self, signature_idx: int, args: Sequence[Any], kwargs: dict[str, Any]) -> dict[str, Any]:
         from pixeltable import exprs

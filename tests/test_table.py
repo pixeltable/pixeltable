@@ -1,4 +1,5 @@
 import datetime
+import decimal
 import enum
 import errno
 import functools
@@ -270,7 +271,7 @@ class TestTable:
             pxt.create_table(p('test'), schema, if_exists='invalid')  # type: ignore[arg-type]
 
         # scenario 1: a table already exists at the path
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_table(p('test'), schema)
         assert len(tbl.select().collect()) == 5
         # if_exists='ignore' should return the existing table
@@ -300,7 +301,7 @@ class TestTable:
         assert len(view.select().collect()) == 3
 
         # scenario 2: a table exists at the path, but has dependency
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing', guide='tables'):
             pxt.create_table(p('test'), schema)
         assert len(tbl.select().collect()) == 3
         # if_exists='ignore' should return the existing table
@@ -1193,6 +1194,42 @@ class TestTable:
         assert res2['c1'] == [r['c1'] for r in rows]
         assert res2['c2'] == [r['c2'] for r in rows]
 
+        # a source without columns
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'`source` is an empty list'):
+            pxt.create_table(p('from_empty_list'), source=[])
+        sources: list[Any] = [[{}], pd.DataFrame()]
+        for source in sources:
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'`source`: it has no columns\.'):
+                pxt.create_table(p('from_no_columns'), source=source)
+
+        # a value of an unsupported type
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, match=r"unsupported type: <class 'decimal\.Decimal'>\."):
+            pxt.create_table(p('from_decimal'), source=[{'x': decimal.Decimal('1.5')}])
+        assert pxt.create_table(p('from_float'), source=[{'x': float(decimal.Decimal('1.5'))}]).count() == 1
+
+    def test_insert_source_errors(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'id': pxt.Int, 'qty': pxt.Int | None}, _is_data_versioned=is_data_versioned)
+        t.add_computed_column(double=t.qty * 2)
+        src = pxt.create_table(
+            p('src'), {'id': pxt.Int, 'price': pxt.Float, 'x': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
+        src.insert([{'id': 1, 'price': 2.0, 'x': 3}])
+        with pxt_raises(
+            pxt.ErrorCode.COLUMN_NOT_FOUND,
+            match=r"Unknown column name price\. The columns of table 'tbl' are id, qty, double\.",
+            guide='tables',
+        ):
+            t.insert(src.select(src.id, src.price))
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Value for computed column double\.', guide='tables'
+        ):
+            t.insert(src.select(src.id, double=src.x))
+        t.insert(src.select(src.id, qty=src.x))
+        assert t.collect()['qty'] == [3]
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r"Invalid value for on_error: 'skip'\."):
+            t.insert([{'id': 2}], on_error='skip')  # type: ignore[call-overload]
+
     def test_bulk_scalar_collect(self, db_root: DatabaseRoot) -> None:
         t = pxt.create_table(db_root.make_catalog_path('bulk'), {'id': pxt.Int, 'val': pxt.String})
         for i in range(10):
@@ -1376,7 +1413,7 @@ class TestTable:
         assert all(TestModel2(**r) == row for r, row in zip(status.rows, rows2))
 
         # missing required keys in input
-        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match="Missing required column 'en'"):
+        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match="Missing required column 'en'", guide='tables'):
             now = datetime.datetime.now()
             rows3 = [TestModel2(i=i, f=i * 1.0, b=i % 2 == 0, t=now) for i in range(100)]
             _ = t.insert(rows3)
@@ -1495,7 +1532,7 @@ class TestTable:
             r.compute([{'x': 1}], outputs=['y', 'req'])
         # values for columns the outputs don't read are validated and ignored
         assert r.compute([{'x': 1, 'req': 5}], outputs=[r.y, 'x']) == [{'x': 1, 'y': 2}]
-        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name nope'):
+        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name nope', guide='tables'):
             r.compute([{'x': 1, 'nope': 5}], outputs=['y'])
 
         # a pydantic model only needs the fields the outputs read
@@ -1617,7 +1654,7 @@ class TestTable:
         assert out == [{'id': 2, 's': 'b', 'plus1': 3, 'double': 4, 'note': None}]
 
         # input rows must conform to the base table's schema; view columns aren't valid input
-        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name'):
+        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name', guide='tables'):
             v.compute([{'id': 1, 'double': 5}])
 
         # errors in view columns are reported per row under on_error='ignore' and raise under 'abort'
@@ -1824,7 +1861,7 @@ class TestTable:
             _ = t.insert([BadModel4(i=0)])
 
         # missing required field in model instance
-        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match="Missing required column 's' in row 0"):
+        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match="Missing required column 's' in row 0", guide='tables'):
             t = pxt.create_table(p('bad6'), {'i': pxt.Int | None, 's': pxt.String})
 
             class BadModel5(pydantic.BaseModel):
@@ -1930,7 +1967,9 @@ class TestTable:
         # nested model with field that's not json-convertible
         with pxt_raises(
             pxt.ErrorCode.INVALID_TYPE,
-            match=r"Field 's' in Pydantic model `N3` is not a valid Pixeltable type: set\[int\]",
+            match=r"Field 's' in Pydantic model `N3` is not a valid Pixeltable type: set\[int\]\. Declare it with a "
+            'supported type',
+            guide='udfs',
         ):
 
             class N3(pydantic.BaseModel):
@@ -2261,9 +2300,8 @@ class TestTable:
             pxt.create_table(p('test'), {'c1': {}})
         assert "'type' or 'value' must be specified" in str(exc_info.value)
 
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r"Column 'c1': invalid key 'xyz'\."):
             pxt.create_table(p('test'), {'c1': {'xyz': pxt.Int}})  # type: ignore[dict-item]
-        assert "invalid key 'xyz'" in str(exc_info.value)
 
         with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED) as exc_info:
             pxt.create_table(p('test'), {'c1': {'stored': True}})
@@ -2417,35 +2455,45 @@ class TestTable:
             'json_col_5': [1, 'two', 'three', 'four'],
         }
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a list; got `str`: 'not a list'"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a list; got `str`: 'not a list'", guide='json'
+        ):
             t.insert(json_col_3='not a list')  # Wrong type
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected string, got int'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected string, got int', guide='json'):
             t.insert(json_col_3=[1, 2])  # Wrong type of list item
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str', guide='json'):
             t.insert(json_col_4=[1, 2, 3, 'four'])  # Wrong type of variadic list item
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected string, got float'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected string, got float', guide='json'):
             t.insert(json_col_5=[1, 'two', 'three', 4.0])  # Wrong type of variadic list item
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'too few items in list: expected exactly 2; got 1'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'too few items in list: expected exactly 2; got 1', guide='json'
+        ):
             t.insert(json_col_3=[1])  # List is too short
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'too many items in list: expected exactly 2; got 3'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'too many items in list: expected exactly 2; got 3',
+            guide='json',
         ):
             t.insert(json_col_3=[1, 'two', 'three'])  # Non-variadic list is too long
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'too few items in list: expected at least 1; got 0'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'too few items in list: expected at least 1; got 0',
+            guide='json',
         ):
             t.insert(json_col_5=[])  # Variadic list is too short
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a dict; got `str`: 'not a dict'"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a dict; got `str`: 'not a dict'", guide='json'
+        ):
             t.insert(json_col_1='not a dict')  # Wrong type
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str', guide='json'):
             t.insert(json_col_2={'a': 'apples', 'b': 'elephant'})  # Wrong type of dict value
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"missing required key: 'b'", guide='json'):
@@ -2455,9 +2503,9 @@ class TestTable:
             t.insert(json_col_1=datetime.datetime.now())  # Not a Json value
 
         # Dict schemas are closed on insert and update: keys the schema doesn't declare are rejected
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'", guide='json'):
             t.insert(json_col_1={'a': 'apples', 'b': 1, 'c': 3.0, 'd': True, 'e': 'extra'})
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'z'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'z'", guide='json'):
             t.insert(json_col_2={'z': None})
         with pxt_raises(
             pxt.ErrorCode.TYPE_MISMATCH,
@@ -2876,7 +2924,7 @@ class TestTable:
             t.insert([])
 
         # missing column
-        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED) as exc_info:
+        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, guide='tables') as exc_info:
             # drop first column
             col_names = list(rows[0].keys())[1:]
             new_rows = [{col_name: row[col_name] for col_name in col_names} for row in rows]
@@ -2907,7 +2955,7 @@ class TestTable:
             t.insert(c1=None)
         assert 'expected non-None' in str(exc_info.value)
         # a value of another type
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column c1: .*\nRow: \{'c1': 1\}$"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Error in column 'c1' \(row 0\): "):
             t.insert(c1=1)
 
         # The insert source validation should happen before the (potentially expensive) plan is executed.
@@ -2917,7 +2965,9 @@ class TestTable:
         if db_root.id == 'local':
             fault = ExceptionFault(RuntimeError('Insert plan ran before source validation'))
             get_runtime().fault_manager.inject_fault(FaultLocation.EXEC_ROW_DATA_BEFORE_READ, fault)
-        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=r'Missing required column\(s\) \(c1\) in row \{\}'):
+        with pxt_raises(
+            pxt.ErrorCode.MISSING_REQUIRED, match=r'Missing required column\(s\) \(c1\) in row 1500\.', guide='tables'
+        ):
             t.insert(bad_rows)
         assert t.count() == row_count
         if db_root.id == 'local':
@@ -3058,7 +3108,7 @@ class TestTable:
         # table without primary key
         t2 = pxt.create_table(p('no_pk'), schema, _is_data_versioned=is_data_versioned)
         validate_update_status(t2.insert(rows), expected_rows=10)
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, guide='tables') as exc_info:
             _ = t2.batch_update([{'c1': '1', 'c2': 1, 'c3': 2.0}])
         assert 'must have primary key for batch update' in str(exc_info.value).lower()
 
@@ -3192,7 +3242,9 @@ class TestTable:
             t.update({'c2': 1})
 
         # can't update computed column
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='is computed'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"Column 'computed1' is computed and cannot be updated"
+        ):
             t.update({'computed1': 1})
 
         # non-expr
@@ -3218,7 +3270,7 @@ class TestTable:
         img_t = small_img_tbl
 
         # filter not expressible in SQL
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible', guide='tables'):
             img_t.update({'split': 'train'}, where=img_t.img.width > 100)
 
         # with one primary key column, the suggested isin() selects the rows
@@ -3378,7 +3430,7 @@ class TestTable:
         assert t.where(t.id == 10).select(t.img).collect()[0]['img'] is not None
 
         # if_exists='error' (the default) refuses an existing key
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key value'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key value', guide='tables'):
             t.insert([{'id': 1, 'name': 'a'}])
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match="if_exists must be 'error' or 'ignore'"):
             t.insert([{'id': 1, 'name': 'a'}], if_exists='update')  # type: ignore[call-overload]
@@ -3428,8 +3480,14 @@ class TestTable:
 
         # a table without a primary key
         no_pk = pxt.create_table(p('no_pk'), {'id': pxt.Int}, _is_data_versioned=is_data_versioned)
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match="if_exists='ignore' matches rows by primary key"):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r"if_exists='ignore' matches rows by primary key, .* does not have one\.",
+            guide='tables',
+        ):
             no_pk.insert([{'id': 1}], if_exists='ignore')
+        keyed = pxt.create_table(p('keyed'), source=no_pk.select(no_pk.id), primary_key='id')
+        keyed.insert([{'id': 1}], if_exists='ignore')
 
         # a Json key
         json_key = pxt.create_table(
@@ -3739,7 +3797,7 @@ class TestTable:
         _ = t.show()
 
         # not allowed to pass values for computed cols
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables'):
             rows2 = create_table_data(t, ['c1', 'c2', 'c3', 'c4'], num_rows=10)
             t.insert(rows2)
 
@@ -3770,6 +3828,7 @@ class TestTable:
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match=r"Computed column 'c9' uses `sqrt\(\)`, which has no module path that Pixeltable can import",
+            guide='udfs',
         ):
             t.add_computed_column(c9=t.c2.apply(math.sqrt, col_type=pxt.Float))
         # apply() still works as a query expression
@@ -3872,7 +3931,7 @@ class TestTable:
         assert 'division by zero' in str(exc.value)
 
         # on_error='abort' is the default
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc:
             t.add_computed_column(add1=self.f2(self.f1(t.c2)), on_error='abort')
         assert 'division by zero' in str(exc.value)
 
@@ -3987,7 +4046,9 @@ class TestTable:
         assert t.where(t.id == 0).select(img=t.photo.crop(box)).collect()[0]['img'].size == (0, 0)
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Error while saving column 'hero2': cannot write empty image"
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="Error while saving column 'hero2': cannot write empty image",
+            guide='tables',
         ):
             t.add_computed_column(hero2=t.photo.crop(box))
         status = t.add_computed_column(hero2=t.photo.crop(box), on_error='ignore')
@@ -4024,7 +4085,9 @@ class TestTable:
         assert res[1]['j_msg'] is None
 
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Error while saving column 'j2': cannot write empty image"
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="Error while saving column 'j2': cannot write empty image",
+            guide='tables',
         ):
             t.add_computed_column(j2={'hero': t.photo.crop(box)})
         status = t.add_computed_column(j2={'hero': t.photo.crop(box)}, on_error='ignore')
@@ -4268,32 +4331,41 @@ class TestTable:
         # an aggregate function outside a window has no value per row
         match = 'aggregate functions are not supported in computed columns'
         for value, stored in ((pxtf.sum(t.c2), True), (pxtf.sum(t.c2), False), (pxtf.sum(t.c2) + 1, True)):
-            with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match):
+            with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match, guide='queries'):
                 t.add_computed_column(total=value, stored=stored)
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match, guide='queries'):
             t.alter_computed_column(c9=pxtf.sum(t.c2), recompute=False)
 
     def test_revert(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         t1 = make_tbl(p('test1'), ['c1', 'c2'])
-        assert t1._get_version() == 0
+        assert t1.get_metadata()['version'] == 0
         rows1 = create_table_data(t1)
         t1.insert(rows1)
         assert t1.count() == len(rows1)
-        assert t1._get_version() == 1
+        assert t1.get_metadata()['version'] == 1
         rows2 = create_table_data(t1)
         t1.insert(rows2)
         assert t1.count() == len(rows1) + len(rows2)
-        assert t1._get_version() == 2
+        assert t1.get_metadata()['version'] == 2
         t1.revert()
         assert t1.count() == len(rows1)
-        assert t1._get_version() == 1
+        assert t1.get_metadata()['version'] == 1
         t1.insert(rows2)
         assert t1.count() == len(rows1) + len(rows2)
-        assert t1._get_version() == 2
+        assert t1.get_metadata()['version'] == 2
+
+        # a snapshot of the current version prevents the revert
+        snap = pxt.create_snapshot(p('snap1'), t1)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'Current version is needed for 1 snapshot: \(snap1\)\.'
+        ):
+            t1.revert()
+        pxt.drop_table(snap)
+        t1.revert()
+        assert t1.get_metadata()['version'] == 1
 
         # can't revert past version 0
-        t1.revert()
         t1.revert()
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as excinfo:
             t1.revert()
@@ -4312,8 +4384,9 @@ class TestTable:
         assert sorted(r['a'] for r in pinned_view.collect()) == [1, 2]
 
         t.revert()
-        with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Version 2 of table'):
+        with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match=r'Version 2 of table \S+ does not exist'):
             pinned.collect()
+        assert pxt.get_table(p('test_revert_pinned')).count() == 1
         with pxt_raises(pxt.ErrorCode.PATH_NOT_FOUND, match='does not exist'):
             pxt.get_table(p('test_revert_pinned:2'))
         with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Version 2 of table'):
@@ -4332,7 +4405,7 @@ class TestTable:
         t.add_column(id=pxt.String | None)
         assert set(t.columns()) == orig_cols | {'add1', 'name', 'id'}
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='tables') as exc_info:
             _ = t.add_column(add2=pxt.Int)
         assert 'cannot add non-nullable' in str(exc_info.value).lower()
 
@@ -4359,7 +4432,7 @@ class TestTable:
         with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME, match=r'Invalid column name: 123'):
             # not an identifier
             _ = t.add_column(**{'123': pxt.Int | None})
-        with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME, match=r'Invalid column name: hyphenated-column'):
+        with pxt_raises(pxt.ErrorCode.INVALID_COLUMN_NAME, match=r'Invalid column name: hyphenated-column\.'):
             # not an identifier (hyphenated)
             _ = t.add_column(**{'hyphenated-column': pxt.Int | None})
 
@@ -4450,26 +4523,32 @@ class TestTable:
         assert res['c2'] == [True, False, True, False, True]
 
         # bool columns do not accept other types.
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c2' \(row 0\): expected bool, got str"
+        ):
             t3.insert(c2='T')
-        assert 'error in column c2: expected bool, got str' in str(exc_info.value).lower()
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c2' \(row 0\): expected bool, got float"
+        ):
             t3.insert(c2=4.5)
-        assert 'error in column c2: expected bool, got float' in str(exc_info.value).lower()
 
         # test that int columns only accept int values, not bool
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c1' \(row 0\): expected int, got bool"
+        ):
             t3.insert(c1=True)
-        assert 'error in column c1: expected int, got bool' in str(exc_info.value).lower()
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c1' \(row 0\): expected int, got bool"
+        ):
             t3.insert(c1=False)
-        assert 'error in column c1: expected int, got bool' in str(exc_info.value).lower()
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c1' \(row 0\): expected int, got str"
+        ):
             t3.insert(c1='T')
-        assert 'error in column c1: expected int, got str' in str(exc_info.value).lower()
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"(?i)error in column 'c1' \(row 0\): expected int, got float"
+        ):
             t3.insert(c1=4.5)
-        assert 'error in column c1: expected int, got float' in str(exc_info.value).lower()
 
         # sanity test persistence
         _ = reload_tester.run_query(t1.select().order_by(t1.c1))
@@ -4568,10 +4647,12 @@ class TestTable:
 
         # replace will raise an error if the column has dependents
         t.add_computed_column(non_existing_col3=t.c1 + 10)
-        with pxt_raises(pxt.ErrorCode.COLUMN_ALREADY_EXISTS) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.COLUMN_ALREADY_EXISTS,
+            match=r"Column 'c1' already exists and the following columns depend on it: non_existing_col3\. "
+            r'.*`alter_computed_column\(c1=\.\.\.\)`',
+        ):
             t.add_column(c1=pxt.Int | None, if_exists='replace')
-        error_msg = str(exc_info.value).lower()
-        assert 'already exists' in error_msg and 'the following columns depend on it: non_existing_col3' in error_msg
         assert 'c1' in t.columns()
         assert t.select(t.c1).order_by(t.c1).collect()[0] != {'c1': 10}
         assert (
@@ -4583,12 +4664,51 @@ class TestTable:
 
         reload_tester.run_reload_test()
 
+    def test_add_column_replace_dependents(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t.insert([{'n': 1}])
+        t.add_computed_column(double=t.n * 2)
+        t.add_computed_column(quad=t.double * 2)
+        with pxt_raises(
+            pxt.ErrorCode.COLUMN_ALREADY_EXISTS,
+            match=r"Column 'n' already exists and the following columns depend on it: double\. Cannot replace it\. "
+            r'To replace it, drop those columns first\.$',
+        ):
+            t.add_column(n=pxt.String, if_exists='replace')
+        # alter_computed_column() keeps the dependent columns and recomputes them
+        t.alter_computed_column(double=t.n * 3)
+        assert t.select(t.double, t.quad).collect()[0] == {'double': 3, 'quad': 6}
+
+    def test_unstored_window_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned
+        )
+        t.insert([{'n': 1}, {'n': 2}])
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'running': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            t.add_computed_column(running=pxtf.sum(t.n, order_by=t.n), stored=False)
+        assert t.select(running=pxtf.sum(t.n, order_by=t.n)).collect()['running'] == [1, 3]
+
+        t.add_computed_column(x=t.n + 1, stored=False)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'x': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            t.alter_computed_column(x=pxtf.sum(t.n, order_by=t.n))
+        assert t.select(t.x).order_by(t.n).collect()['x'] == [2, 3]
+
     def test_add_column_replace_failure(self, db_root: DatabaseRoot) -> None:
         """A failed add_column(if_exists='replace') keeps the column it would have replaced."""
         path = db_root.make_catalog_path('tbl')
         t = pxt.create_table(path, {'a': pxt.Int | None, 'c': pxt.Int | None})
         t.insert(a=0, c=1)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot add non-nullable column 'c'"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot add non-nullable column 'c'", guide='tables'
+        ):
             t.add_column(c=pxt.String, if_exists='replace')
         assert t.select(t.c).collect()['c'] == [1]
 
@@ -4747,7 +4867,11 @@ class TestTable:
             t.recompute_columns()
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Cannot use errors_only=True with multiple columns'):
             t.recompute_columns(t.i1, t.s1, errors_only=True)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="not bound by table 'recompute_test'"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"not bound by table 'recompute_test': it references a column of another table\.",
+            guide='tables',
+        ):
             y = pxt.create_table(p('other_table'), {'i': pxt.Int | None})
             t.recompute_columns('i1', where=y.i == 0)
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r's\.upper is the method upper\(\)'):
@@ -4803,10 +4927,56 @@ class TestTable:
         # ColumnRef of another table is reported qualified (e.g. 'dummy.dummy_col') -- match on the bare column
         # name, which is publicly available via str(), so this also works for a hosted (proxy) column.
         col_name = non_existing_col if isinstance(non_existing_col, str) else str(non_existing_col)
-        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match=rf'Unknown column: (\S+\.)?{re.escape(col_name)}$'):
+        with pxt_raises(
+            pxt.ErrorCode.COLUMN_NOT_FOUND,
+            match=rf'Unknown column: (\S+\.)?{re.escape(col_name)}\. The columns of table ',
+        ):
             t.drop_column(non_existing_col, if_not_exists='error')
         # if_not_exists='ignore' does nothing if the column does not exist
         t.drop_column(non_existing_col, if_not_exists='ignore')
+
+    # snapshots of an operational table are not supported yet (PXT-1101)
+    def test_snapshot_column_refs(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('tbl'), {'a': pxt.Int})
+        t.insert([{'a': 1}])
+        t.add_computed_column(c=t.a + 1)
+        snap = pxt.create_snapshot(p('snap'), t)
+        hint = re.escape("Column 'a' is from a different version of the table, such as a snapshot.")
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf"The value expression of column 'd' \(a \+ 1\) is not bound by .*\. {hint}",
+        ):
+            t.add_computed_column(d=snap.a + 1)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'`where` predicate \(a > 0\) is not bound by .*\. {hint}'
+        ):
+            t.recompute_columns('c', where=snap.a > 0)
+        t.add_computed_column(d=t.a + 1)
+        assert t.select(t.a, t.d).collect()[0] == {'a': 1, 'd': 2}
+
+    @pytest.mark.db_roots('local', reason='a hosted table reports the dropped column when it reads the query')
+    def test_dropped_column_refs(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('tbl'), {'a': pxt.Int, 'b': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
+        t.insert([{'a': 1, 'b': 2}])
+        t.add_computed_column(c=t.a + 1)
+        b = t.b
+        t.drop_column('b')
+        hint = re.escape("Column 'b' is not in the table at this version")
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf"query's tables \(tbl\): b\. {hint}"):
+            t.select(b).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=rf"The value expression of column 'd' \(b \+ 1\) is not bound by .*\. {hint}",
+        ):
+            t.add_computed_column(d=b + 1)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'`where` predicate \(b > 0\) is not bound by .*\. {hint}'
+        ):
+            t.recompute_columns('c', where=b > 0)
+        assert t.select(t.a).collect()['a'] == [1]
 
     def test_drop_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path

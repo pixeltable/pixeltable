@@ -43,7 +43,9 @@ class FunctionRegistry:
     def register_function(self, fqn: str, fn: Function, module_name: str) -> None:
         if fqn in self.module_fns:
             raise excs.AlreadyExistsError(
-                excs.ErrorCode.FUNCTION_ALREADY_EXISTS, f'A UDF with that name already exists: {fqn}'
+                excs.ErrorCode.FUNCTION_ALREADY_EXISTS,
+                f'A UDF with that name already exists: {fqn}. Rename one of the UDFs; after editing a module, '
+                'restart the process instead of reloading the module.',
             )
         self.module_fns[fqn] = fn
         self.module_names[fqn] = module_name

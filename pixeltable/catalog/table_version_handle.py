@@ -7,6 +7,7 @@ from uuid import UUID
 from pixeltable import exceptions as excs
 from pixeltable.runtime import get_runtime
 
+from .globals import DROPPED_COLUMN_HINT
 from .table_version import TableVersion
 from .types import TableVersionKey
 
@@ -105,7 +106,8 @@ class ColumnHandle:
                 drop_info = f'; it was dropped in table version {schema_version_drop}'
             raise excs.NotFoundError(
                 excs.ErrorCode.COLUMN_NOT_FOUND,
-                f'Column was dropped (no record for column ID {self.col_id} in table {tv.versioned_name!r}{drop_info})',
+                f'Column was dropped (no record for column ID {self.col_id} in table {tv.versioned_name!r}{drop_info})'
+                f'. {DROPPED_COLUMN_HINT}',
             )
         return tv.cols_by_id[self.col_id]
 

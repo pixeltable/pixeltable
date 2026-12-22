@@ -582,7 +582,7 @@ class TestFunction:
             pxt.eval_udf(pxtf.sum, 1)  # type: ignore[arg-type]
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'frame_iterator\(\) is an iterator'):
             pxt.eval_udf(pxtf.video.frame_iterator, get_video_files()[0])  # type: ignore[arg-type]
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='expected a UDF'):
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'expected a UDF, got `builtin_function_or_method`\.'):
             pxt.eval_udf(len, 'abc')  # type: ignore[arg-type]
 
     def test_stored_udf(self, db_root: DatabaseRoot) -> None:
@@ -602,6 +602,7 @@ class TestFunction:
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match=r"Computed column 'f1' uses `f1\(\)`, which has no module path that Pixeltable can import",
+            guide='udfs',
         ):
             t.add_computed_column(f1=f1(t.c1, t.c2))
 
@@ -627,7 +628,9 @@ class TestFunction:
         from_local = local_udf.using(c=2.0)
         assert not from_local.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'which has no module path that Pixeltable can import',
+            guide='udfs',
         ):
             t.add_computed_column(from_local=from_local(t.c1, t.c2))
 
@@ -655,7 +658,9 @@ class TestFunction:
 
         assert not pickled_q.is_storable
         with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'which has no module path that Pixeltable can import'
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'which has no module path that Pixeltable can import',
+            guide='udfs',
         ):
             t.add_computed_column(bad=pickled_q(t.c1))
 
@@ -798,7 +803,10 @@ class TestFunction:
         # udf with keyword params only
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=rf'{missing_a}; {exp_ab_kw_only}, got \(\)'):
             _ = t.select(self.udf_kw_only_params()).collect()
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=rf'{too_many_pos}; {exp_ab_kw_only}, got \(Int\)'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=rf'{too_many_pos}; {exp_ab_kw_only}, got \(Int\)\. The parameters after `\*` are keyword-only',
+        ):
             _ = t.select(self.udf_kw_only_params(0)).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=rf'{missing_a}; {exp_ab_kw_only}, got \(x=Int\)'):
             _ = t.select(self.udf_kw_only_params(x=0)).collect()
@@ -866,6 +874,31 @@ class TestFunction:
             _ = t.select(self.udf_kw_only_params(a=t.c2.successor)).collect()
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=rf'{missing_b}; {exp_ab_kw_only}, got \(a=Int\)'):
             _ = t.select(self.udf_kw_only_params(a=self.udf_pos_only_params(0, 0))).collect()
+
+    def test_bind_error_hints(self, test_tbl: pxt.Table, is_data_versioned: bool) -> None:
+        t = test_tbl
+        # count() on a column calls the String or Json method count(), not the aggregate
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r"^count\(\): missing a required argument: 'pattern'.*use the aggregate `pxtf\.count\(t\.col\)`",
+            guide='queries',
+        ):
+            _ = t.c1.count()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=r"missing a required argument: 'value'.*use the aggregate `pxtf\.count\(t\.col\)`",
+            guide='queries',
+        ):
+            _ = t.c6.count()
+        assert t.select(n=pxtf.count(t.c1)).collect()[0]['n'] == t.count()
+
+        # a request option of a provider function goes in model_kwargs
+        messages = [{'role': 'user', 'content': t.c1}]
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT, match=re.escape('Pass `temperature` in `model_kwargs`'), guide='providers'
+        ):
+            _ = pxtf.openai.chat_completions(messages, model='gpt-4o-mini', temperature=0.2)
+        _ = pxtf.openai.chat_completions(messages, model='gpt-4o-mini', model_kwargs={'temperature': 0.2})
 
     @staticmethod
     @pxt.udf(is_method=True)
@@ -1103,9 +1136,9 @@ class TestFunction:
 
         # query UDF inside a computed column: on_error='abort' raises (re-wrapped as UNSUPPORTED_OPERATION
         # with the original message preserved)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'limit'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'limit'", guide='tables'):
             t.add_computed_column(c=head(-1), on_error='abort')
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'offset'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'offset'", guide='tables'):
             t.add_computed_column(c=skipped(-1), on_error='abort')
 
         # query UDF inside a computed column: on_error='ignore' records per-cell error
@@ -1124,9 +1157,9 @@ class TestFunction:
         # negative limit/offset coming from a column at runtime (Variable bound per-row from a row value)
         neg = pxt.create_table(p('test_neg'), {'c1': pxt.Int | None, 'n': pxt.Int | None})
         neg.insert([{'c1': i, 'n': -1 if i % 2 == 0 else 1} for i in range(10)])
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'limit'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'limit'", guide='tables'):
             neg.add_computed_column(c=head(neg.n), on_error='abort')
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'offset'"):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'offset'", guide='tables'):
             neg.add_computed_column(c=skipped(neg.n), on_error='abort')
 
     def test_udf_modifies_args(self, db_root: DatabaseRoot) -> None:
@@ -1542,6 +1575,32 @@ class TestFunction:
 
         assert_type_eq(c.signature.return_type, pxt.Json[[{'c': pxt.Int | None}]])
 
+        # a call is an expression that evaluates to the query's result, not a query
+        for method in ('collect', 'cursor', 'head'):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=re.escape(
+                    f'c(1, 2).{method}: in an expression, a call to the `@pxt.query` function `c()` returns the '
+                    "query's result, not a query."
+                ),
+                guide='queries',
+            ):
+                getattr(c(1, 2), method)()
+        assert pxt.eval_udf(c, 1, 2) == [{'c': a + 2} for a in range(2, 12)]
+
+        with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=r'retrieval_udf\(\): Parameter list cannot be empty\.'):
+            pxt.retrieval_udf(t, parameters=[])
+        assert pxt.eval_udf(pxt.retrieval_udf(t, parameters=['a']), 3) == [{'a': 3, 'b': 4}]
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'unknown argument\(s\): params\.'):
+            pxt.query(params=[pxt.Int])  # type: ignore[call-overload]
+
+        # a Json argument is converted to the parameter's type when the query runs
+        u = pxt.create_table(p('test_json'), {'j': pxt.Json})
+        u.insert([{'j': 'abc'}])
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r"Query parameter 'x' takes a value of type Int:"):
+            u.select(c(u.j, 2)).collect()
+
     # PXT-1343: a @pxt.query UDF's table is not in the operation's lock set
     @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')
     def test_query_udf_after_drop(self, db_root: DatabaseRoot) -> None:
@@ -1742,7 +1801,7 @@ class TestFunction:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='missing a required argument'):
             _ = t.select(self.add1(y=t.c2)).collect()
 
-        with pxt_raises(pxt.ErrorCode.INVALID_TYPE) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, guide='udfs') as exc_info:
             # parameter types cannot be inferred
             @pxt.expr_udf
             def add1(x, y) -> int:  # type: ignore[no-untyped-def]
@@ -1809,7 +1868,7 @@ class TestFunction:
             pxt.expr_udf(is_method=True)(lambda x: x)
 
         # unknown kwargs are rejected
-        with pytest.raises(pxt.Error, match='Invalid @expr_udf decorator kwargs'):
+        with pytest.raises(pxt.Error, match=r'Invalid @expr_udf decorator kwargs: bogus\.'):
 
             @pxt.expr_udf(bogus=True)  # type: ignore[call-overload]
             def bad2(x: int) -> int:
@@ -1834,7 +1893,7 @@ class TestFunction:
 
         assert 'batch_size is specified; Python return type must be a `Batch`' in str(exc_info.value)
 
-        with pxt_raises(pxt.ErrorCode.INVALID_TYPE) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, guide='udfs') as exc_info:
 
             @pxt.udf
             def udf3(name: str) -> np.ndarray | None:
@@ -1842,7 +1901,7 @@ class TestFunction:
 
         assert 'cannot infer pixeltable return type' in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.INVALID_TYPE) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, guide='udfs') as exc_info:
 
             @pxt.udf
             def udf4(array: np.ndarray) -> str:
@@ -1850,7 +1909,7 @@ class TestFunction:
 
         assert "cannot infer pixeltable type for parameter 'array'" in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.INVALID_TYPE) as exc_info:
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, guide='udfs') as exc_info:
 
             @pxt.udf
             def udf5(name: str, untyped) -> str:  # type: ignore[no-untyped-def]
@@ -1866,11 +1925,43 @@ class TestFunction:
 
         assert '`wrong_param` that is not in a signature' in str(v_exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.FUNCTION_ALREADY_EXISTS) as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.FUNCTION_ALREADY_EXISTS,
+            match=re.escape('A UDF with that name already exists: tests.module_with_duplicate_udf.duplicate_udf'),
+        ):
             from .module_with_duplicate_udf import duplicate_udf  # noqa: F401
-        assert 'A UDF with that name already exists: tests.module_with_duplicate_udf.duplicate_udf' in str(
-            exc_info.value
-        )
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Invalid @udf decorator kwargs: batchsize\.'):
+
+            @pxt.udf(batchsize=16)  # type: ignore[call-overload]
+            def udf11(name: str) -> str:
+                return name
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Unexpected @udf decorator arguments\.'):
+
+            @pxt.udf(16)  # type: ignore[call-overload]
+            def udf12(name: str) -> str:
+                return name
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Invalid @uda decorator kwargs: window\.'):
+
+            @pxt.uda(window=True)  # type: ignore[call-overload]
+            class uda1(pxt.Aggregator):
+                def update(self, val: int) -> None:
+                    pass
+
+                def value(self) -> int:
+                    return 0
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Unexpected @uda decorator arguments\.'):
+
+            @pxt.uda(16)  # type: ignore[call-overload]
+            class uda2(pxt.Aggregator):
+                def update(self, val: int) -> None:
+                    pass
+
+                def value(self) -> int:
+                    return 0
 
         # bad default value
         with pxt_raises(
@@ -1883,7 +1974,9 @@ class TestFunction:
                 return a + b + c
 
         # missing param type
-        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, match="Cannot infer pixeltable type for parameter 'c'"):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_TYPE, match="Cannot infer pixeltable type for parameter 'c'", guide='udfs'
+        ):
 
             @pxt.udf
             def f1(a: int, b: float, c='') -> float:  # type: ignore[no-untyped-def]
@@ -2187,9 +2280,9 @@ class TestFunction:
                     t.where(t.c1 == 'abc').update({'c1': 'def'})
                     t.where(t.c1 == 'def').delete()
             else:
-                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=insert_error_regex(validation_error)):
+                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=insert_error_regex(validation_error), guide='udfs'):
                     t.insert(c1='abc')
-                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=update_error_regex(validation_error)):
+                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=update_error_regex(validation_error), guide='udfs'):
                     t.where(t.c1 == 'xyz').update({'c1': 'def'})
 
         def warning_regex(msg: str) -> str:
@@ -2831,6 +2924,9 @@ class TestFunction:
                 in6: of type `Json | None`
             """
         ).strip()  # fmt: skip
+
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Invalid udf kwargs: desc\.'):
+            pxt.udf(t, desc='A UDF description.')  # type: ignore[call-overload]
 
         # Explicit return_value and description
         fn3 = pxt.udf(t, return_value=t.out3.upper(), description='An overriden UDF description.')

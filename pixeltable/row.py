@@ -49,7 +49,11 @@ class Row(Mapping[str, Any]):
 
     def __getitem__(self, key: str) -> Any:
         if key not in self._columns:
-            raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Column {key!r} does not exist in the row.')
+            col_names = ', '.join(f'`{col_name}`' for col_name in self._columns)
+            raise excs.NotFoundError(
+                excs.ErrorCode.COLUMN_NOT_FOUND,
+                f'Column {key!r} does not exist in the row. The row has the columns {col_names}.',
+            )
         return self._data[self._columns[key]]
 
     def get(self, key: str, default: Any = None) -> Any:

@@ -78,6 +78,8 @@ frames = pxt.create_view('media/frames', videos, iterator=frame_iterator(videos.
 - In a model, each item of the base query's `select()` must be a column or a keyword argument, such as
   `select(n=...)`.
 - Grouping an iterator view by the base's key (`tags.group_by(tags.id)`) aggregates per base row.
+- Known issue (PXT-1778): after `group_by()` over the base table, as in `tags.group_by(posts)`, `select()` takes
+  only aggregates and raises `Invalid non-aggregate expression` for a base column. Group by the base's key instead.
 
 ## Iterators
 

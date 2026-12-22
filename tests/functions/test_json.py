@@ -1,6 +1,7 @@
 # mypy: disable-error-code="misc"
 
 
+import re
 import warnings
 from typing import TypedDict
 
@@ -360,9 +361,15 @@ class TestJson:
         # surfaces a raw DB cast error (TODO'd in json.py)
         ts = pxt.create_table('json_reduce_err', {'rows': pxt.Json | None, 'j': pxt.Json | None})
         ts.insert([{'rows': [['a', 'b']], 'j': ['a', 'b']}])
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='array of numbers') as exc_info:
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT, match='array of numbers, and this array contains a `str`.'
+        ) as exc_info:
             ts.select(o=pxtf.map(ts.rows, lambda x: x.mean())).collect()
         assert 'See: pxt guide' not in str(exc_info.value)
+        td = pxt.create_table('json_reduce_dict', {'rows': pxt.Json | None})
+        td.insert([{'rows': [{'a': 1}]}])
+        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='array of numbers, and this value is a `dict`.'):
+            td.select(o=pxtf.map(td.rows, lambda x: x.max())).collect()
         with pytest.raises(Exception, match='numeric'):
             ts.select(ts.j, o=ts.j.mean()).collect()
 
@@ -508,11 +515,30 @@ class TestJson:
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'sort\(\): the array elements are not orderable'):
             t.select(o=t.objs.sort()).collect()
 
-        # a keyed sort with non-orderable keys raises (a null mixed with numbers)
+        # a keyed sort with non-orderable keys raises: a null key, keys of two types, or keys that are dicts
         tn = pxt.create_table('json_sort_null_key', {'j': pxt.Json | None})
         tn.insert([{'j': [{'v': 1}, {'v': None}, {'v': 3}]}])
-        with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match=r'sort\(\): the sort keys are not orderable'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=re.escape('sort(): the sort keys are not orderable: one of them is null.'),
+        ):
             tn.select(o=tn.j.sort(key=lambda x: x.v)).collect()
+        res3 = tn.select(o=tn.j.filter(lambda x: x.v != None).sort(key=lambda x: x.v)).collect()
+        assert res3['o'] == [[{'v': 1}, {'v': 3}]]
+        tm = pxt.create_table('json_sort_bad_keys', {'j': pxt.Json | None})
+        tm.insert([{'j': [{'v': 1}, {'v': 'a'}]}, {'j': [{'v': {'w': 1}}, {'v': {'w': 2}}]}])
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=re.escape('sort(): the sort keys are not orderable: they mix the types `int`, `str`.'),
+        ):
+            tm.where(tm.j[0].v == 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_ARGUMENT,
+            match=re.escape('sort(): the sort keys are not orderable: values of type `dict` cannot be compared.'),
+        ):
+            tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
+        res4 = tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v.w, asc=False)).collect()
+        assert res4['o'] == [[{'v': {'w': 2}}, {'v': {'w': 1}}]]
 
     def test_concat(self, uses_db: None) -> None:
         t = pxt.create_table(

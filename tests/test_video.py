@@ -136,6 +136,30 @@ class TestVideo:
         check_media_store_count(view, view.count(), db_root, default_output_dest=True)
 
     @rerun_on_network_error()
+    def test_invalid_video(self, db_root: DatabaseRoot, tmp_path: Path, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('videos'), {'video': pxt.Video}, media_validation='on_write', _is_data_versioned=is_data_versioned
+        )
+        truncated = tmp_path / 'truncated.mp4'
+        truncated.write_bytes(b'\x00\x00\x00\x18ftypmp42' + b'\x00' * 100)
+        cases = [
+            (get_audio_files()[0], 'the file has no video stream'),
+            (get_image_files()[0], 'it has fewer than 2 frames'),
+            (str(truncated), 'the decoder failed'),
+        ]
+        for path, reason in cases:
+            with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=rf'Not a valid video: .*: {reason}'):
+                t.insert([{'video': path}])
+        audio = pxt.create_table(
+            p('audio'), {'audio': pxt.Audio}, media_validation='on_write', _is_data_versioned=is_data_versioned
+        )
+        validate_update_status(audio.insert([{'audio': get_audio_files()[0]}]), 1)
+        images = pxt.create_table(
+            p('images'), {'image': pxt.Image}, media_validation='on_write', _is_data_versioned=is_data_versioned
+        )
+        validate_update_status(images.insert([{'image': get_image_files()[0]}]), 1)
+
     def test_query(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         video_filepaths = get_video_files()
@@ -389,7 +413,7 @@ class TestVideo:
         validate_update_status(frames.add_computed_column(width=frames.frame.width), expected_rows=num_frames)
         assert open_videos() == []
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='pos 5'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='pos 5', guide='tables'):
             frames.add_computed_column(x=fail_at_pos_5(frames.pos) + frames.frame.width, on_error='abort')
         assert open_videos() == []
 
@@ -633,7 +657,7 @@ class TestVideo:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
             # make_video() requires ordering
             _ = view_t.select(make_video(view_t.frame, order_by=view_t.pos)).show()
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='queries'):
             # incompatible ordering requirements
             _ = (
                 view_t.select(make_video(view_t.pos, view_t.frame), make_video(view_t.pos - 1, view_t.transformed))
@@ -977,7 +1001,11 @@ class TestVideo:
             'test_resolution', {'v1': pxt.Video | None, 'v2': pxt.Video | None, 'v3': pxt.Video | None}
         )
         t.insert([{'v1': low_res, 'v2': high_res, 'v3': mid_res}])
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='requires that all videos have the same resolution'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match='requires that all videos have the same resolution',
+            guide='tables',
+        ):
             _ = t.add_computed_column(concat=concat_videos([t.v1, t.v2, t.v3]))
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
@@ -1634,17 +1662,21 @@ class TestVideo:
         assert all(math.isclose(5.0, row['duration'], abs_tol=0.25) for row in result)
 
         # error conditions
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_start_time must be non-negative'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_start_time must be non-negative', guide='tables'
+        ):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, video_start_time=-1.0))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_start_time must be non-negative'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_start_time must be non-negative', guide='tables'
+        ):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, audio_start_time=-1.0))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_duration must be positive'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_duration must be positive', guide='tables'):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, video_duration=0.0))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_duration must be positive'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='video_duration must be positive', guide='tables'):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, video_duration=-1.0))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_duration must be positive'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_duration must be positive', guide='tables'):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, audio_duration=0.0))
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_duration must be positive'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='audio_duration must be positive', guide='tables'):
             t.add_computed_column(invalid=with_audio(t.video, t.audio, audio_duration=-1.0))
 
     @pytest.mark.db_roots('local', reason='pure UDF test')

@@ -46,6 +46,9 @@ if TYPE_CHECKING:
 __all__ = ['Query', 'ResultCursor', 'ResultSet']
 
 
+_SAMPLE_ROWS_HINT = '`sample(n=...)` sets the number of rows. Run the sampled query with `collect()`.'
+
+
 class ResultSet:
     """
     A dataset obtained by executing a [`Query`][pixeltable.Query]. Returned by
@@ -173,11 +176,17 @@ class ResultSet:
     def _row_to_dict(self, row_idx: int) -> dict[str, Any]:
         return dict(self._rows[row_idx].items())
 
+    def _invalid_col_name_error(self, name: str) -> excs.RequestError:
+        col_names = ', '.join(f'`{col_name}`' for col_name in self._col_names)
+        return excs.RequestError(
+            excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {name}. The result has the columns {col_names}.'
+        )
+
     def __getitem__(self, index: Any) -> Any:
         if isinstance(index, str):
             col_name = fold_identifier(index)
             if col_name not in self._col_names:
-                raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {index}')
+                raise self._invalid_col_name_error(index)
             return [row[col_name] for row in self._rows]
         if isinstance(index, int):
             return self._row_to_dict(index)
@@ -190,7 +199,7 @@ class ResultSet:
             if isinstance(index[1], str):
                 col_name = fold_identifier(index[1])
                 if col_name not in self._col_names:
-                    raise excs.RequestError(excs.ErrorCode.INVALID_COLUMN_NAME, f'Invalid column name: {index[1]}')
+                    raise self._invalid_col_name_error(index[1])
             else:
                 col_name = self._col_names[index[1]]
             return self._rows[index[0]][col_name]
@@ -529,7 +538,9 @@ class Query(QueryBase):
 
     def show(self, n: int = 20) -> ResultSet:
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'show() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'show() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         assert n is not None
         return self.limit(n).collect()
 
@@ -581,11 +592,21 @@ class Query(QueryBase):
                 'first n rows in the order of order_by(), use `limit(n).collect()`.',
             )
         if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() not supported for joins')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with join(). Use `limit(n).collect()`; to choose the rows, call `order_by()` '
+                'before `limit()`.',
+            )
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'head() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         if self.group_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'head() cannot be used with group_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'head() cannot be used with group_by() or distinct(). Use `limit(n).collect()`; to choose the groups, '
+                'call `order_by()` before `limit()`.',
+            )
         return self.order_by(*self._rowid_order_by(), asc=True).limit(n)._collect(media_as_urls=media_as_urls)
 
     @telemetry.spanned('pixeltable.tail', set_current=True)
@@ -610,13 +631,27 @@ class Query(QueryBase):
 
     def _tail(self, n: int = 10, *, media_as_urls: bool = False) -> ResultSet:
         if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with order_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with order_by(): tail() returns the last rows in insertion order. To get the '
+                'last n rows in the order of order_by(), reverse the order with `asc=False` and use '
+                '`limit(n).collect()`, which returns them last row first.',
+            )
         if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() not supported for joins')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with join(). Use `order_by(..., asc=False).limit(n).collect()`.',
+            )
         if self.sample_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with sample()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'tail() cannot be used with sample(): {_SAMPLE_ROWS_HINT}'
+            )
         if self.group_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'tail() cannot be used with group_by()')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                'tail() cannot be used with group_by() or distinct(). Use '
+                '`order_by(..., asc=False).limit(n).collect()`.',
+            )
         result = self.order_by(*self._rowid_order_by(), asc=False).limit(n)._collect(media_as_urls=media_as_urls)
         result._reverse()
         return result
@@ -879,8 +914,6 @@ class Query(QueryBase):
             >>> person.where(t.age < 18).delete()
         """
         self._validate_mutable('delete')
-        if self._from_clause.tbls[0].is_view():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, 'Cannot use `delete` on a view.')
         return self._mutation_target().delete(where=self.where_clause)
 
     def _validate_mutable(self, op_name: str) -> None:
@@ -889,16 +922,39 @@ class Query(QueryBase):
         Args:
             op_name: The name of the operation for which the test is being performed.
         """
+        verb, call = {'update': ('update', 'update({...})'), 'delete': ('delete', 'delete()')}.get(
+            op_name, ('recompute', f'{op_name}(...)')
+        )
+        where_hint = f'`where()` chooses the rows to {verb}, as in `t.where(...).{call}`.'
+        clause: str | None = None
+        hint = where_hint
+        guide: excs.GuideTopic | None = None
         if self.group_by_clause is not None or self.grouping_tbl_key is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `group_by`.')
-        if self.order_by_clause is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `order_by`.')
-        if self.select_list is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `select`.')
-        if self.limit_val is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `limit`.')
-        if self._has_joins():
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `join`.')
+            clause = 'group_by'
+        elif self.limit_val is not None:
+            clause = 'order_by' if self.order_by_clause is not None else 'limit'
+            hint = (
+                f'{where_hint} To {verb} only the first n rows of `t.order_by(...)`, collect their keys from '
+                '`t.order_by(...).limit(n)` and pass them to `where()`.'
+            )
+            guide = 'tables'
+        elif self.order_by_clause is not None:
+            clause = 'order_by'
+            hint = f'Leave out `order_by()`: {where_hint}'
+        elif self.select_list is not None:
+            clause = 'select'
+            hint = f'Leave out `select()`: {where_hint}'
+        elif self._has_joins():
+            clause = 'join'
+            hint = (
+                f'{where_hint} To choose rows by another table, collect their keys from the join query and pass them '
+                'to `where()`.'
+            )
+            guide = 'tables'
+        if clause is not None:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `{clause}`. {hint}', guide=guide
+            )
 
         # TODO: Reconcile these with Table.__check_mutable()
         assert len(self._from_clause.tbls) == 1
@@ -906,7 +962,11 @@ class Query(QueryBase):
         # pinned at the snapshot version, which reports is_snapshot() == False but a non-None effective_version().
         from_tbl = self._from_clause.tbls[0]
         if from_tbl.is_snapshot() or from_tbl.effective_version() is not None:
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` on a snapshot.')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Cannot use `{op_name}` on a snapshot: snapshots and earlier versions of a table are read-only. Call '
+                f'`{op_name}()` on the current table.',
+            )
 
     @classmethod
     def _from_clause_from_dict(cls, d: dict[str, Any]) -> FromClause:

@@ -1094,7 +1094,7 @@ class Table(SchemaObject):
             name = output if isinstance(output, str) else output.col_md.name
             col_md = self._tbl_path.get_column_md_by_name(name)
             if col_md is None:
-                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column: {name}')
+                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, self._tbl_path.unknown_column_msg(name))
             result.append(col_md)
         return result
 

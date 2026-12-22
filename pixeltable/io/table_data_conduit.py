@@ -31,6 +31,10 @@ from .schema import normalize_schema_names
 
 _logger = logging.getLogger(__name__)
 
+NO_COLUMNS_HINT = (
+    "Create the table with a schema, as in `pxt.create_table(path, {'x': pxt.Int})`, and insert the rows afterwards."
+)
+
 _COMPUTED_COLUMN_HINT = (
     'Leave it out: Pixeltable computes it, and `insert(..., return_rows=True)` returns the computed values. To supply '
     'the value, declare an input column instead.'
@@ -127,6 +131,11 @@ class TableDataConduit:
             return ParquetTableDataConduit.from_tds(tds)
         if tds.is_rowdata_structure(tds.source) or isinstance(tds.source, Iterator):
             return RowDataTableDataConduit.from_tds(tds)
+        if isinstance(tds.source, list) and len(tds.source) == 0:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'`source` is an empty list: Pixeltable infers the columns from the rows. {NO_COLUMNS_HINT}',
+            )
         msg = (
             f'Unsupported data source type: {type(tds.source)}. Pass a list of dicts or Pydantic models, a pandas '
             'DataFrame, a Hugging Face dataset, a `Table` or `Query`, or the path or URL of a CSV, Excel, JSON or '
@@ -199,10 +208,17 @@ class TableDataConduit:
                 )
             mapped_col_to_original_col[mapped_col_name] = col_name
             if mapped_col_name not in self.pxt_schema:
-                raise excs.NotFoundError(excs.ErrorCode.COLUMN_NOT_FOUND, f'Unknown column name {mapped_col_name}')
+                raise excs.NotFoundError(
+                    excs.ErrorCode.COLUMN_NOT_FOUND,
+                    f'Unknown column name {mapped_col_name}. The columns of table {self.tbl_name!r} are '
+                    f'{", ".join(self.pxt_schema)}. Leave {col_name!r} out of the source, or add the column first.',
+                    guide='tables',
+                )
             if mapped_col_name in self.computed_col_names:
                 raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION, f'Value for computed column {mapped_col_name}'
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Value for computed column {mapped_col_name}. {_COMPUTED_COLUMN_HINT}',
+                    guide='tables',
                 )
         missing_cols = self.reqd_col_names - mapped_col_to_original_col.keys()
         if len(missing_cols) > 0:
@@ -277,11 +293,15 @@ class RowDataTableDataConduit(TableDataConduit):
     def prepare_for_insert_into_table(self) -> None:
         if self.source_column_map is None:
             self.source_column_map = {}
-        self.valid_rows = [self._translate_row(row) for row in self.raw_rows or []]
+        self.valid_rows = [self._translate_row(row, row_idx) for row_idx, row in enumerate(self.raw_rows or [])]
 
-    def _translate_row(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _translate_row(self, row: dict[str, Any], row_idx: int) -> dict[str, Any]:
         if not isinstance(row, dict):
-            raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'row {row} is not a dictionary')
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Row {row_idx} is a `{type(row).__name__}`, not a dict. Pass each row as a dict from column names to '
+                'values.',
+            )
 
         output_row: dict[str, Any] = {}
         folded_input_row = fold_mapping_keys(row)
@@ -289,21 +309,21 @@ class RowDataTableDataConduit(TableDataConduit):
         if len(missing_cols) > 0:
             raise excs.RequestError(
                 excs.ErrorCode.MISSING_REQUIRED,
-                f'Missing required column(s) ({", ".join(missing_cols)}) in row {row}. {NULLABLE_HINT}',
+                f'Missing required column(s) ({", ".join(missing_cols)}) in row {row_idx}. {NULLABLE_HINT}',
                 guide='tables',
             )
         for col_name, val in folded_input_row.items():
             if col_name not in self.pxt_schema:
                 raise excs.NotFoundError(
                     excs.ErrorCode.COLUMN_NOT_FOUND,
-                    f'Unknown column name {col_name} in row {row}. The columns of table {self.tbl_name!r} are '
+                    f'Unknown column name {col_name} in row {row_idx}. The columns of table {self.tbl_name!r} are '
                     f'{", ".join(self.pxt_schema)}. Leave {col_name!r} out of the row, or add the column first.',
                     guide='tables',
                 )
             if col_name in self.computed_col_names:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Value for computed column {col_name} in row {row}. {_COMPUTED_COLUMN_HINT}',
+                    f'Value for computed column {col_name} in row {row_idx}. {_COMPUTED_COLUMN_HINT}',
                     guide='tables',
                 )
             # basic sanity checks here
@@ -313,7 +333,7 @@ class RowDataTableDataConduit(TableDataConduit):
                 detail, guide = _invalid_value_detail(e, val, self.pxt_schema[col_name])
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Error in column {col_name}: {detail}\nRow: {row}',
+                    f'Error in column {col_name!r} (row {row_idx}): {detail}',
                     guide=guide,
                 ) from e
             output_row[col_name] = checked_val

@@ -91,7 +91,9 @@ class TestView:
         ]
         for query, clause in rejected_clauses:
             with pxt_raises(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'`{clause}` cannot be used in a view definition\.'
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf'`{clause}` cannot be used in a view definition\.',
+                guide='views',
             ):
                 _ = pxt.create_view(p('bad_view'), query)
 
@@ -254,7 +256,7 @@ class TestView:
         p = db_root.make_catalog_path
         t = self.create_tbl(p)
         v = pxt.create_view(p('test_view'), t)
-        id_before = v._id
+        id_before = v.get_metadata()['id']
 
         # invalid if_exists value is rejected
         with pxt_raises(
@@ -271,21 +273,21 @@ class TestView:
         # if_exists='ignore' should return the existing view
         v2 = pxt.create_view(p('test_view'), t, if_exists='ignore')
         assert v2 == v
-        assert v2._id == id_before
+        assert v2.get_metadata()['id'] == id_before
         # if_exists='replace' should drop the existing view and create a new one
         v2 = pxt.create_view(p('test_view'), t, if_exists='replace')
         assert v2 != v
-        assert v2._id != id_before
-        id_before = v2._id
+        assert v2.get_metadata()['id'] != id_before
+        id_before = v2.get_metadata()['id']
 
         # scenario 2: a view exists at the path, but has dependency
         _v_on_v = pxt.create_view(p('test_view_on_view'), v2)
-        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view'):
+        with pxt_raises(pxt.ErrorCode.PATH_ALREADY_EXISTS, match='is an existing view', guide='tables'):
             pxt.create_view(p('test_view'), t)
         # if_exists='ignore' should return the existing view
         v3 = pxt.create_view(p('test_view'), t, if_exists='ignore')
         assert v3 == v2
-        assert v3._id == id_before
+        assert v3.get_metadata()['id'] == id_before
         assert p('test_view_on_view') in pxt.list_tables(p(''))
         # if_exists='replace' cannot drop a view with a dependent view.
         # it should raise an error and recommend using 'replace_force'
@@ -302,7 +304,7 @@ class TestView:
         # its dependent views and create a new one
         v3 = pxt.create_view(p('test_view'), t, if_exists='replace_force')
         assert v3 != v2
-        assert v3._id != id_before
+        assert v3.get_metadata()['id'] != id_before
         assert p('test_view_on_view') not in pxt.list_tables(p(''))
 
         # scenario 3: path exists but is not a view
@@ -1001,7 +1003,7 @@ class TestView:
         s = pxt.create_snapshot(p('test_snap'), t)
         assert s.select(s.c2).order_by(s.c2).collect()['c2'] == t.select(t.c2).order_by(t.c2).collect()['c2']
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='views') as exc_info:
             v = pxt.create_view(p('test_view'), s, additional_columns={'v1': t.c3 * 2.0})
         assert "Column 'v1': Value expression cannot be computed in the context of the base table 'test_tbl'" in str(
             exc_info.value
