@@ -156,6 +156,10 @@ class ViewPropagationInfo:
     # True if the write may have inserted rows into the write target
     has_inserts: bool = False
 
+    # True if the write may have updated existing rows of the write target. An update can mark rows as changed even if
+    # it changes no column, e.g. a batch_update() that only matches rows by their primary key.
+    has_updates: bool = False
+
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class _PropagationPlans:
@@ -1504,6 +1508,7 @@ class TableVersion:
             recomputed_cols=update_plan.recomputed_cols,
             first_inserted_rowid=None,
             timestamp=time.time(),
+            has_updates=True,
         )
         if self.is_data_versioned:
             self.bump_version(propagate.timestamp, bump_schema_version=False)
@@ -1582,6 +1587,7 @@ class TableVersion:
                 first_inserted_rowid=first_inserted_rowid,
                 timestamp=timestamp,
                 has_inserts=insert_plan is not None,
+                has_updates=True,
             )
             result += self._propagate_to_views({self.id}, propagate)
             if self.is_data_versioned:
@@ -1730,6 +1736,7 @@ class TableVersion:
             first_inserted_rowid=None,
             # on a data-versioned table, set by the preceding bump_version() call; only data-versioned views use it
             timestamp=self.created_at,
+            has_updates=True,
         )
         result += self._propagate_to_views({self.id}, propagate)
         if self.is_data_versioned:
@@ -1948,13 +1955,16 @@ class TableVersion:
                 max_rowid=propagate.first_inserted_rowid,
             )
 
+        # The rows of the inserted base rows to load. On a data-versioned table, the inserted rows are the changed rows
+        # at or above first_inserted_rowid, and the load plan reads only the ones below it. An operational table has no
+        # such boundary: its changed rows include the rows the write updated, which already have rows in this view, and
+        # a load plan already reads the inserted rows.
         insert_plan: exec.ExecNode | None = None
         if propagate.has_inserts and (propagate.first_inserted_rowid is not None or load_plan is None):
             insert_plan = Planner.create_view_load_plan(
                 self.path,
                 created_at_current_version=bases_to_filter_by,
-                # without the boundary, the changed base rows include updated rows that already have rows in this view
-                exclude_existing_rows=propagate.first_inserted_rowid is None and len(propagate.updated_cols) > 0,
+                exclude_existing_rows=propagate.first_inserted_rowid is None and propagate.has_updates,
                 min_rowid=propagate.first_inserted_rowid,
             )
         return _PropagationPlans(update_plan=update_plan, load_plan=load_plan, insert_plan=insert_plan)

@@ -1986,6 +1986,18 @@ class TestView:
         )
         check([2, 3], [1, 2, 3])
 
+    def test_batch_update_pk_only_upsert(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """batch_update(if_not_exists='insert') with only primary key values loads only the new rows into a view."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('tbl'), {'id': pxt.Int, 'n': pxt.Int | None}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
+        t.insert([{'id': 1, 'n': 10}])
+        v = pxt.create_view(p('view'), t, additional_columns={'n2': t.n * 2})
+        t.batch_update([{'id': 1}, {'id': 2}], if_not_exists='insert')
+        res = v.select(v.id, v.n2).order_by(v.id).collect()
+        assert list(zip(res['id'], res['n2'])) == [(1, 20), (2, None)]
+
     @pytest.mark.parametrize('base_is_view', [False, True])
     def test_operational_last_view_dropped(self, db_root: DatabaseRoot, base_is_view: bool) -> None:
         """Writes to an operational table propagate correctly to a view created after its last view was dropped.
