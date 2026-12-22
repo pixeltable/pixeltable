@@ -832,11 +832,11 @@ class Expr(abc.ABC):
             if any(not _is_valid_array_index(i) for i in index):
                 hint = (
                     'A slice step cannot be 0.'
-                    if any(isinstance(i, slice) and i.step == 0 for i in index)
+                    if any(isinstance(i, slice) and isinstance(i.step, int) and i.step == 0 for i in index)
                     else 'An Array takes int indices and int slices, as in `t.vec[0]` or `t.vec[1:3]`; an index from '
                     'a column is not supported.'
                 )
-                raise AttributeError(f'Invalid array indices: {index}. {hint}')
+                raise AttributeError(f'Invalid array indices. {hint}')
             return ArraySlice(self, index)
         hint = (
             ' For a String, `slice()` returns a substring, as in `t.title.slice(0, 50)`.'

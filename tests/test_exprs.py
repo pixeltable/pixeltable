@@ -1615,7 +1615,7 @@ class TestExprs:
 
         assert selection_equals(t.array_col[0, 1], [1] * 100)
 
-        with pytest.raises(AttributeError, match=r'Invalid array indices: .*\. An Array takes int indices'):
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. An Array takes int indices'):
             t.array_col[1, 'string']
 
         with pytest.raises(AttributeError) as excinfo:
@@ -1623,8 +1623,11 @@ class TestExprs:
         assert 'Invalid array indices' in str(excinfo.value)
 
         # a zero step is rejected here; numpy and slice.indices() would both raise ValueError on it
-        with pytest.raises(AttributeError, match=r'Invalid array indices: .*\. A slice step cannot be 0\.'):
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. A slice step cannot be 0\.'):
             t.array_col[::0]
+
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. An Array takes int indices'):
+            t.array_col[:: t.c2]
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[0:2:0, 1]

@@ -2512,6 +2512,42 @@ class TestTableModel:
             TableModelV4.update_all(p(''))
         assert 'inverse' not in ExampleTable.table.columns()
 
+    def test_unstored_window_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        TableModel = pxt.model_base()
+
+        class Running(TableModel, name='running', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            running = Column(value=pxtf.sum(n, order_by=n), stored=False)
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'running': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            TableModel.create_all(p(''))
+
+        TableModelV2 = pxt.model_base()
+
+        class Unstored(TableModelV2, name='unstored', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            x = Column(value=n + 1, stored=False)
+
+        TableModelV2.create_all(p(''))
+
+        TableModelV3 = pxt.model_base()
+
+        class UnstoredV2(TableModelV3, name='unstored', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            x = Column(value=pxtf.sum(n, order_by=n), stored=False)
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'x': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            TableModelV3.update_all(p(''))
+
     def test_bind_all_missing_table(self, db_root: DatabaseRoot) -> None:
         """bind_all() binds only existing tables; for a missing table or directory, its error gives the
         `pxt schema update` command that creates them."""

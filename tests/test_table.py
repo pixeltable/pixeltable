@@ -4680,7 +4680,9 @@ class TestTable:
         assert t.select(t.double, t.quad).collect()[0] == {'double': 3, 'quad': 6}
 
     def test_unstored_window_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t = pxt.create_table(
+            db_root.make_catalog_path('tbl'), {'n': pxt.Int | None}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'n': 1}, {'n': 2}])
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
@@ -4689,6 +4691,15 @@ class TestTable:
         ):
             t.add_computed_column(running=pxtf.sum(t.n, order_by=t.n), stored=False)
         assert t.select(running=pxtf.sum(t.n, order_by=t.n)).collect()['running'] == [1, 3]
+
+        t.add_computed_column(x=t.n + 1, stored=False)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'x': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            t.alter_computed_column(x=pxtf.sum(t.n, order_by=t.n))
+        assert t.select(t.x).order_by(t.n).collect()['x'] == [2, 3]
 
     def test_add_column_replace_failure(self, db_root: DatabaseRoot) -> None:
         """A failed add_column(if_exists='replace') keeps the column it would have replaced."""
