@@ -75,10 +75,8 @@ The choice of index is a tradeoff:
 
 - A B-tree index finds the rows directly. But every update sets `xact_id`, so no update can be heap-only (HOT).
   For each updated row, Postgres adds an entry to every index on the table, which is costly with embedding indexes.
-- On Postgres 16 and later, a BRIN index allows HOT updates. It stores one summary per page range, so inserts
-  need to update the index only when they change a summary. Postgres skips ranges whose minimum and maximum
-  exclude the transaction id and checks the rows in the remaining ranges. If an update changes rows scattered
-  across a large table, Postgres may have to scan the entire table.
+- BRIN is a summarizing index that supports HOT updates on Postgres 16 and later. Finding updated rows can
+  be slow when they're scattered across a large table.
 
 Pixeltable uses BRIN because small inserts and updates are the common case. Propagation depends on the
 `xact_id` predicate, so we can tune BRIN or switch to a B-tree without affecting correctness.
