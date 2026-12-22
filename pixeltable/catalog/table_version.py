@@ -1955,17 +1955,20 @@ class TableVersion:
                 max_rowid=propagate.first_inserted_rowid,
             )
 
-        # The rows of the inserted base rows to load. On a data-versioned table, the inserted rows are the changed rows
-        # at or above first_inserted_rowid, and the load plan reads only the ones below it. An operational table has no
-        # such boundary: its changed rows include the rows the write updated, which already have rows in this view, and
-        # a load plan already reads the inserted rows.
+        # The rows of the inserted base rows to load.
         insert_plan: exec.ExecNode | None = None
-        if propagate.has_inserts and (propagate.first_inserted_rowid is not None or load_plan is None):
+        if propagate.has_inserts and self.is_data_versioned:
+            # the inserted rows are the changed rows at or above first_inserted_rowid; the load plan reads only the
+            # ones below it
+            assert propagate.first_inserted_rowid is not None
             insert_plan = Planner.create_view_load_plan(
-                self.path,
-                created_at_current_version=bases_to_filter_by,
-                exclude_existing_rows=propagate.first_inserted_rowid is None and propagate.has_updates,
-                min_rowid=propagate.first_inserted_rowid,
+                self.path, created_at_current_version=bases_to_filter_by, min_rowid=propagate.first_inserted_rowid
+            )
+        elif propagate.has_inserts and load_plan is None:
+            # Without a boundary, the changed rows include the rows the write updated, which already have rows in this
+            # view. A load plan would already read the inserted rows.
+            insert_plan = Planner.create_view_load_plan(
+                self.path, created_at_current_version=bases_to_filter_by, exclude_existing_rows=propagate.has_updates
             )
         return _PropagationPlans(update_plan=update_plan, load_plan=load_plan, insert_plan=insert_plan)
 
