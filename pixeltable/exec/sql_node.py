@@ -412,9 +412,9 @@ class SqlNode(ExecNode):
             stmt = stmt.where(base_tbl_rowid_col < max_rowid)
 
         if exclude_existing_rows_of is not None:
-            # the exclusion is implemented as:
-            #   LEFT OUTER JOIN view ON view.rowid = tbl.rowid AND view.v_max = :v_max_1
-            #   WHERE ... AND view.rowid IS NULL
+            # A component view appends a position to its base's rowid. Join on just the base rowid columns
+            # because any matching component means the base row is already represented in the view.
+            # For data-versioned views, v_max restricts the match to rows retired by this write.
             excluded_tv = exclude_existing_rows_of.get()
             excluded_rowid_cols = excluded_tv.store_tbl.rowid_columns()
             path_rowid_cols = tbl.tbl_version.get().store_tbl.rowid_columns()
