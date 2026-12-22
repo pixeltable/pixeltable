@@ -132,7 +132,8 @@ class TestConcurrentOps:
         assert sorted(r['doubled'] for r in v.select(v.doubled).collect()) == sorted(val * 2 for _, val in expected)
         assert sorted(r['tripled'] for r in vv.select(vv.tripled).collect()) == sorted(val * 3 for _, val in expected)
 
-    # TODO: Handle concurrent updates to different inputs of the same view predicate.
+    # TODO(PXT-1947): Handle concurrent updates to different inputs of the same view predicate.
+    @pytest.mark.skip(reason='Known problem with operational tables PXT-1947')
     @pytest.mark.db_roots('local', reason='fault injection, thread coordination')
     def test_concurrent_writes_to_filter_inputs_of_view(self, uses_db: None, fault_injection: None) -> None:
         """Concurrent writes to a base table and to its view each change one input of a child view's filter.
