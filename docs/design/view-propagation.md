@@ -80,7 +80,8 @@ The choice of index is a tradeoff:
   exclude the transaction id and checks the rows in the remaining ranges. If an update changes rows scattered
   across a large table, Postgres may have to scan the entire table.
 
-Pixeltable uses BRIN because small inserts and updates are the common case.
+Pixeltable uses BRIN because small inserts and updates are the common case. Propagation depends on the
+`xact_id` predicate, so we can tune BRIN or switch to a B-tree without affecting correctness.
 
 ## 3. Choosing the plans
 
