@@ -603,7 +603,6 @@ class TestView:
         assert t.count() == 120
         assert v1.count() == 10
         assert v2.count() == 5
-        # all versions were incremented
         check_versions((1, 1, 1))
         check_views()
 
@@ -616,7 +615,6 @@ class TestView:
             expected_cascade_row_counts=RowCountStats(updated_rows=15),
         )
         assert t.count() == 120
-        # all versions were incremented
         check_versions((1, 1, 1))
         check_views()
 
@@ -644,7 +642,6 @@ class TestView:
         assert t.count() == 119
         assert v1.count() == 9
         assert v2.count() == 4
-        # all versions were incremented
         check_versions((1, 1, 1))
         check_views()
 
@@ -1602,8 +1599,8 @@ class TestView:
         assert sorted(r['id'] for r in v.select(v.id).collect()) == [2, 3]
 
     def test_upsert_propagation(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
-        """batch_update(if_not_exists='insert') propagates its updates and inserts to every kind of view, in one version
-        of the table and of each view."""
+        """An upsert propagates updates and inserts together. On data-versioned tables, it creates one new
+        version of the table and each affected view."""
         p = db_root.make_catalog_path
         view_cols = {
             'v': ['id', 'x2'],
@@ -1907,7 +1904,7 @@ class TestView:
         cv = pxt.create_view(p('cv'), v1, iterator=simple_iterator(v1.m))
         assert len(fv.collect()) == 0
 
-        # give v1 a version after its initial load
+        # Update v1 before changing a column that only its descendants depend on.
         t.update({'k': 100}, where=t.n == 2)
 
         t.update({'m': 50}, where=t.n == 3)
@@ -1928,7 +1925,7 @@ class TestView:
         p = db_root.make_catalog_path
         t = pxt.create_table(p('tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned)
         t.insert([{'n': i} for i in (1, 2, 3)])
-        # rows 1-3 predate t's current version
+        # Insert row 4 separately so the update below targets rows from an earlier insert.
         t.insert([{'n': 4}])
         v1 = pxt.create_view(p('v1'), t, additional_columns={'x': pxt.Int | None})
         v2 = pxt.create_view(p('v2'), v1.where(v1.x > 0), additional_columns={'x2': v1.x * 10})
@@ -1944,8 +1941,8 @@ class TestView:
     def test_update_changes_view_membership_in_place(
         self, db_root: DatabaseRoot, is_data_versioned: bool, use_udf: bool
     ) -> None:
-        """Rows move in and out of a filtered view, whose filter can run in SQL or not. Rows that stay keep their
-        values, and rows that leave also leave the views on top of it."""
+        """Test SQL and Python filters. Rows that stay keep their manually assigned notes.
+        Rows that leave the view also disappear from its descendants."""
         p = db_root.make_catalog_path
         t = pxt.create_table(
             p('tbl'), {'id': pxt.Int, 'n': pxt.Int | None}, primary_key='id', _is_data_versioned=is_data_versioned

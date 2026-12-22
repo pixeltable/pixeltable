@@ -72,7 +72,7 @@ class UpdatePlan(NamedTuple):
 
 
 class ViewUpdatePlan(NamedTuple):
-    """A plan that produces the new values of a view's rows of the changed base rows."""
+    """A plan that recomputes column values for affected view rows."""
 
     root: exec.ExecNode
 
@@ -1149,18 +1149,17 @@ class Planner:
         recomputed_cols: list[catalog.Column],
         created_at_current_version: set[UUID],
     ) -> ViewUpdatePlan:
-        """Creates a plan to materialize updated rows for a view, given that the base table has been updated.
-        The plan:
-        - data-versioned view: retrieves the view rows that were deleted at its current version and satisfy the view
-          predicate, and materializes all stored columns and recomputed_cols
-        - operational view: retrieves the view rows, and materializes recomputed_cols; requires that the rows that no
-          longer satisfy the view predicate are deleted
+        """Recompute columns for affected rows that remain in the view.
+
+        For a data-versioned view, read the rows retired at the current version that still satisfy the predicate
+        and copy their unchanged values. For an operational view, the caller must delete rows that no longer
+        satisfy the predicate before running the plan.
 
         TODO: unify with create_view_load_plan()
 
         Args:
-            created_at_current_version: the ids of the bases that the current write changed; of these, the plan
-                reads only the rows that the write inserted or updated; of the other bases, it reads all current rows
+            created_at_current_version: For the listed bases, read only rows inserted or updated by this write.
+                For all other bases, read all current rows.
         """
         assert isinstance(view, catalog.TableVersionPath)
         assert view.is_view
@@ -1202,10 +1201,10 @@ class Planner:
 
         Args:
             view: the view to populate
-            created_at_current_version: the ids of the bases that the current write changed; of these, the plan
-                reads only the rows that the write inserted or updated; of the other bases, it reads all current rows
-            exclude_existing_rows: if True, skip base rows for which the view already has a row that was deleted at
-                the view's current version; for an operational view, any row
+            created_at_current_version: For the listed bases, read only rows inserted or updated by this write.
+                For all other bases, read all current rows.
+            exclude_existing_rows: Skip base rows with a matching view row. For data-versioned views, match rows
+                retired at the current version. For operational views, match current rows.
             min_rowid: if not None, read only rows whose base table rowid is at least min_rowid
             max_rowid: if not None, read only rows whose base table rowid is less than max_rowid
 

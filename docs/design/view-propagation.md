@@ -1,47 +1,37 @@
 # View propagation
 
-A write to a table also changes the rows of its mutable views, their views, and so on down the view tree. This
-document explains how Pixeltable finds the changed rows of data-versioned and of operational tables, and then how a
-view changes its own rows, which works the same way for both kinds of tables apart from a few steps. The
-implementation is in `pixeltable/catalog/table_version.py` (`insert()`, `update()`, `batch_update()`,
-`recompute_columns()`, `propagate_delete()` and the `_propagate_*()` methods), the view load and update plans in
-`pixeltable/plan.py`, and the row filters in `SqlNode.create_from_clause()` in `pixeltable/exec/sql_node.py`.
+A write can change which rows appear in a view, the values stored in those rows, or both. Each view applies the
+changes and passes them on to its own views. Even if an intermediate view needs no update, a descendant may depend
+directly on a column that changed.
+
+`TableVersion` in `pixeltable/catalog/table_version.py` coordinates propagation. The planner in `pixeltable/plan.py`
+builds the load and update plans. `SqlNode.create_from_clause()` in `pixeltable/exec/sql_node.py` restricts those
+plans to the affected rows.
 
 ## 1. The view tree
 
-A view row is derived from one base row, and it reuses the base row's rowid, so a view joins its base on the rowid
-columns. A component view (one with an iterator) produces any number of rows per base row and adds a position column
-(`pos_0`, `pos_1`, ... for nested component views) to its rowid. A view can also have:
+A view joins each row to its base by rowid. A component view can produce several rows from one base row. It appends
+the iterator position to the base rowid. Nested component views add a position at each level (`pos_0`, `pos_1`, ...).
 
-- a filter (`predicate`), which decides which base rows have view rows;
-- a sample clause; for a live view, only fractional, unstratified sampling is allowed, which keeps a base row if
-  `md5(seed, rowid)` is below a threshold. It depends only on the rowid, so a base row stays in or out of the sample
-  for its lifetime;
-- stored columns: computed columns, including iterator outputs, and non-computed columns that are set with
-  `update()` on the view.
+A filter determines which base rows qualify. A live view can also take a fractional, unstratified sample. With a
+fixed seed, the same rowids qualify on every load because the sample compares `md5(seed, rowid)` with a threshold.
+Without a seed, each execution draws a new one.
 
-The tables of a write and of its propagation are locked as one mutable tree; see
-[catalog-locking.md](catalog-locking.md).
+Pixeltable locks the mutable view tree for the write as described in [catalog-locking.md](catalog-locking.md).
+Each view identifies the affected base rows (sections 2 and 3) and determines how to process them.
 
-Propagation is a waterfall: the write changes the rows of the target table, then each mutable view finds the base rows
-that changed and changes its own rows, and then passes the change on to its own views. A view needs to know:
+- `membership_change` indicates whether a filter or a change in the base view could add or remove rows.
+- `needs_iterator_reload` indicates whether an iterator argument changed.
+- `recomputed_cols` lists the stored columns to recompute.
 
-- which base rows the write inserted or changed (section 2 for data-versioned tables, section 3 for operational ones);
-- whether the change can move base rows in or out of the view: the write changed a column that the view's filter
-  references, or the base view gained rows (`membership_change`);
-- whether the change re-runs the iterator: the write changed an argument of the iterator
-  (`needs_iterator_reload`);
-- which of the view's stored columns depend on the changed columns (`recomputed_cols`).
-
-`ViewPropagationInfo` carries the write's changed and recomputed columns, and whether it inserted rows, down the tree.
-Section 4 describes how a view uses this information.
+`ViewPropagationInfo` tracks changed and recomputed columns and whether the write could have inserted or updated
+rows. Section 4 explains how each view uses that information.
 
 ## 2. Data-versioned tables
 
-Every row has a version range `[v_min, v_max)`, and every write creates a new version of each table it changes. A row
-is never modified: an update retires the current row (sets its `v_max` to the new version, a "soft delete") and inserts
-a new row with `v_min` set to the new version. So after a write at version `V`, the changed rows of a table are exactly
-the rows with `v_min = V`, and the retired rows are the rows with `v_max = V`.
+Each row version is visible over the interval `[v_min, v_max)`. An update preserves the previous values by
+retiring the old row and inserting a replacement. At version `V`, the update sets `v_max = V` on the old row
+(a soft delete) and `v_min = V` on its replacement.
 
 The view load and update plans filter on these columns through the `created_at_current_version` and
 `deleted_at_current_version` arguments. For each base in `bases_to_filter_by`, a set of table ids, the plan matches
@@ -49,9 +39,8 @@ only rows created or retired by this write, depending on the operation. It joins
 bases. The set initially contains the write target. When an intermediate view replaces rows, it adds itself to the
 set for its child views.
 
-Inserted rows get rowids from the table's `next_row_id` onwards, so every inserted rowid is at least
-`first_inserted_rowid`. This tells inserted rows apart from updated rows of the same version, which
-`batch_update(if_not_exists='insert')` produces.
+`batch_update(if_not_exists='insert')` can update and insert rows in the same version. Pixeltable saves the
+table's `next_row_id` before the insert as `first_inserted_rowid`. Updated rows have smaller rowids.
 
 **Delete.** The base soft-deletes its rows, and each view soft-deletes the rows whose base rows were retired at the
 base's current version.
@@ -71,39 +60,35 @@ Instead, while a table has mutable views, its store table has an `xact_id` colum
   (`StoreBase.current_xact_id_clause()`). `SqlNode.create_from_clause()` applies this filter where a data-versioned
   table filters on `v_min`.
 
-`pg_current_xact_id()` is the same for every statement of the transaction, so the filter matches all rows that the
-transaction has written to the table, including rows written by earlier statements. An operation must therefore not
-write and propagate the same table more than once in a transaction. `batch_update()` updates and then inserts before
-it propagates, which is fine.
+Every statement in a transaction gets the same `pg_current_xact_id()`. A second propagation from the same table
+would pick up rows written by earlier statements too. For this reason, `batch_update()` propagates once, after
+both the update and the insert.
 
-Under REPEATABLE READ, another transaction's uncommitted rows are invisible, and its committed rows carry a different
-transaction id. So concurrent writers, which can hold their `ROW EXCLUSIVE` locks at the same time, each propagate
-only their own rows.
+Concurrent writers can hold `ROW EXCLUSIVE` locks at the same time. Each writer's `xact_id` filter selects only
+its own writes. Under `REPEATABLE READ`, a writer cannot see changes that another transaction commits after the
+writer takes its snapshot.
 
-### 3.1 The xact_id column exists only while the table has views
+### 3.1 Adding and dropping `xact_id`
 
-A table without views doesn't pay for the column, its index, or setting it on every write:
+`StoreBase.create_sa_tbl()` includes `xact_id` only for operational tables with mutable views.
 
-- `StoreBase.create_sa_tbl()` includes the column if the table is operational and has mutable views.
-- Creating a mutable view of an operational table adds the column to the base with a pending table op,
-  `AddBaseXactIdColOp`, which runs before `LoadViewOp`. It is not transactional: it adds the column and its index in
-  a transaction of its own that holds `ACCESS EXCLUSIVE` on the base, so the view's other ops don't have to lock the
-  base. The column is added without a default, so existing rows get NULL without a table rewrite, and then the default
-  is set.
-- Deleting the metadata of a view drops the column of its operational base if the base has no mutable views left. This
-  happens in `DeleteTableMdOp` and, when a view creation is rolled back, in `CreateTableMdOp.undo()`. Both run in the
-  transaction that deletes the view's metadata and holds `ACCESS EXCLUSIVE` on the base.
+- Before `LoadViewOp` runs, `AddBaseXactIdColOp` adds the column and its index if needed. It runs in a separate
+  transaction that holds `ACCESS EXCLUSIVE` on the base. Adding the column without a default leaves existing rows
+  at NULL and avoids rewriting the table. A second statement sets the default for future inserts.
+- When the last mutable view goes away, `DeleteTableMdOp` drops the column. If view creation fails,
+  `CreateTableMdOp.undo()` performs the same cleanup. Both hold `ACCESS EXCLUSIVE` on the base while deleting
+  the view's metadata.
 
-No write can run between the view's metadata commit and `AddBaseXactIdColOp`: a write first finalizes the pending ops
-of every view in its mutable tree. So whenever a write sees a table's mutable views, the column exists.
+Before writing to a table, Pixeltable finalizes pending operations for every view in its mutable tree. This
+ensures that `xact_id` exists even if a writer arrives just after the view's metadata commits.
 
-A view's own store table gets the column when a view of it is created, because a write to the view (an update of one of
-its columns, or `recompute_columns()`) propagates to its views.
+An operational view also gets `xact_id` when its first child view is created. This lets it propagate changes
+from `update()` and `recompute_columns()` on its own columns.
 
-The column has a BRIN index. A B-tree index would rule out HOT updates, because every update sets `xact_id`, and then
-every update would add an entry to every index of the table, including embedding indexes. Postgres 16 allows HOT
-updates of columns that only have BRIN indexes. Transaction ids only grow, so a page range's summary matches the
-current transaction only if the range holds rows that it wrote, or if the range is not summarized yet.
+Every update sets `xact_id`. A B-tree index on that column would prevent heap-only tuple (HOT) updates, forcing
+Postgres to add entries to every index, including embedding indexes. On Postgres 16 and later, a BRIN index
+allows HOT updates. It lets Postgres skip page ranges whose minimum and maximum exclude the transaction id.
+Postgres checks individual rows in the remaining ranges.
 
 ### 3.2 Only the write target's rows are matched
 
@@ -116,14 +101,14 @@ computed column in `W` stale.
 
 ### 3.3 Delete
 
-`_propagate_delete_in_place()` deletes the rows that match a `WHERE` clause from a table and its views. It deletes
-from the views first, recursively, because each view's `DELETE` joins its bases on the rowid
-(`StoreBase._rowid_join_predicate()`) and evaluates the same clause on them; if the base rows were deleted first, the
-join would find nothing. A user's `delete()` passes its `where` argument. Propagation (section 4) passes the
-changed-rows filter, possibly combined with the negated view filter or with a list of rowids.
+`_propagate_delete_in_place()` deletes rows from descendants before their bases. Each filtered `DELETE` joins
+the view to its bases by rowid (`StoreBase._rowid_join_predicate()`). Deleting the base rows first would leave
+nothing to join against.
 
-Views don't use `ON DELETE CASCADE` foreign keys. Explicit deletes report the deleted rows of each view in the update
-status, and propagation needs them anyway.
+A user's `delete()` supplies the same `where` condition to each view. During propagation, the condition selects
+changed base rows, rows that no longer satisfy a SQL filter, or specific rowids identified in Python (section 4).
+
+Explicit deletes let Pixeltable report how many rows it deleted from each view.
 
 ### 3.4 Row counts
 
@@ -133,42 +118,35 @@ view reports replaced rows as updated instead, so the counts of the two kinds of
 
 ## 4. Insert, update and recompute
 
-`_propagate_from_bases()` handles the views of both kinds of tables. `_create_propagation_plans()` decides which plans
-a view needs:
+`_propagate_from_bases()` calls `_create_propagation_plans()` to decide how to handle each group of rows.
 
-1. If the iterator needs to run again, a load plan loads the changed base rows from scratch.
-2. Otherwise, if the change can move rows in or out of the view, or some of the view's stored columns depend on the
-   changed columns, an update plan recomputes `recomputed_cols` for the view's rows that stay
-   (`create_view_update_plan()`). On a membership change, a load plan also loads the changed base rows that have no
-   view rows yet (`exclude_existing_rows`). An operational view needs the update plan only if it has recomputed
-   columns; a data-versioned view always needs it, see below.
-3. If the write inserted rows, they need view rows too. On a data-versioned table, the plans of steps 1 and 2 read
-   only base rows with `rowid < first_inserted_rowid` (`max_rowid`), and an insert plan reads the others
-   (`min_rowid`). An operational table has no such boundary, so a single load plan loads the inserted and the updated
-   base rows. If the write also updated rows, it skips base rows that already have rows in the view
-   (`exclude_existing_rows`).
+1. **Existing rows.** The update plan recomputes stored columns that depend on changed values. When membership
+   can change, a data-versioned view also needs this plan to preserve values in rows that still qualify.
+   If an iterator argument changed, the load plan rebuilds all affected components and the update plan is unnecessary.
+2. **Rows entering the view.** A change to a filter input can make a row qualify. An intermediate view can also
+   gain rows when its filter or iterator runs again. The load plan skips base rows already represented in the view
+   (`exclude_existing_rows`) unless it is rebuilding components.
+3. **Newly inserted base rows.** A data-versioned view uses a separate insert plan for rowids at or above
+   `first_inserted_rowid`. The load plan reads only rowids below that boundary. The update plan reads retired
+   view rows, so it cannot pick up new inserts. An operational view uses one load plan for inserts and updates.
+   During an upsert, it skips existing rows unless the iterator runs again.
 
-The view then applies the plans. This is where the two kinds of tables differ:
+### 4.1 Applying the plans
 
-- A data-versioned view replaces its rows (`_replace_rows()`). At its new version, it soft-deletes all its rows of the
-  changed base rows, and then inserts the output of the update and load plans. Because all those rows are retired,
-  the update plan re-creates the rows that stay: it reads the just-retired rows that still satisfy the filter and
-  copies the stored columns that it doesn't recompute. Rows that left the view are not re-created.
-- An operational view changes its rows in place. First it deletes the rows that it doesn't keep, along with the
-  rows derived from them in its own views (see 3.3). After an iterator reload, these are all its rows of the changed base rows.
-  Otherwise, if the write changed a column that the view's filter references, these are the rows whose changed base
-  rows no longer satisfy the filter (`_delete_rows_leaving_view()`). A filter that evaluates to null excludes the row,
-  like it does when rows are loaded. If the filter can run in SQL, this is a single delete with
-  `<filter> IS NOT TRUE`. Otherwise a query evaluates the filter for the view's rows of the changed base rows, and the
-  rows that fail it are deleted in batches by rowid. Then the view updates the recomputed columns in place
-  (`StoreBase.update_rows()`), which leaves its other columns, including non-computed ones, unchanged, and inserts
-  the output of the load plans.
+A data-versioned view retires the affected rows before inserting their replacements (`_replace_rows()`).
+The update plan reads the retired rows that still qualify and copies any stored values it doesn't recompute.
+This preserves values assigned with `update()` on the view.
 
-Finally the view propagates the change to its own views. If it loaded rows, including after an iterator reload, its
-views can gain rows too (`base_membership_change`).
+An operational view deletes affected components before rerunning an iterator. Otherwise, if a filter input
+changed, `_delete_rows_leaving_view()` removes rows that no longer qualify, including their descendants.
+A SQL filter uses `<filter> IS NOT TRUE` so that NULL also excludes a row. For a Python filter, the view
+deletes rows in batches by rowid if the predicate returns false or null or raises an exception.
 
-Sample views need nothing extra: the sample clause depends only on the rowid, so the load plan's sampling picks the
-same base rows that the view creation picked.
+`StoreBase.update_rows()` writes only the recomputed columns of surviving operational rows. The view then
+inserts the rows produced by the load plan.
+
+Each view passes `base_membership_change` to its children when its membership could have changed or its
+iterator had to run again. The children check for new rows even if their own filter inputs didn't change.
 
 ## 5. Summary
 

@@ -300,10 +300,8 @@ class StoreBase:
         conn.execute(
             sql.text(f'ALTER TABLE {store_name} ALTER COLUMN {col_name} SET DEFAULT {cls._current_xact_id_sql().text}')
         )
-        # BRIN rather than B-tree: setting xact_id on every update would otherwise rule out HOT updates, which would
-        # make every update write a new entry into every index of the table, including embedding indexes; Postgres 16
-        # allows HOT updates of columns that only have BRIN indexes. Transaction ids only grow, so the summary of a
-        # page range matches the current transaction only if the range has rows written by it, or is not summarized.
+        # A B-tree on xact_id would prevent HOT updates because every update sets xact_id. On Postgres 16
+        # and later, a BRIN index lets us skip page ranges without preventing HOT updates.
         conn.execute(
             sql.text(f'CREATE INDEX IF NOT EXISTS xact_id_idx_{tbl_id.hex} ON {store_name} USING brin ({col_name})')
         )
