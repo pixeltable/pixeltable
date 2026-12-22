@@ -22,7 +22,8 @@ from pixeltable.exprs.inline_expr import InlineDict
 from pixeltable.func.iterator import GeneratingFunctionCall
 from pixeltable.metadata import schema
 from pixeltable.runtime import get_runtime
-from pixeltable.utils import sql as sql_utils
+from pixeltable.utils import fault_injection, sql as sql_utils
+from pixeltable.utils.fault_injection import FaultLocation
 from pixeltable.utils.object_stores import ObjectOps
 
 from .column import Column
@@ -1812,6 +1813,7 @@ class TableVersion:
             bases_to_filter_by: The ids of the bases each child view filters on when matching rows changed by this
                 write.
         """
+        fault_injection.process_fault(FaultLocation.TABLE_VERSION_BEFORE_PROPAGATE_TO_VIEWS, tbl_id=self.id)
         result = UpdateStatus()
         for view in self.mutable_views:
             view_tv = view.get()

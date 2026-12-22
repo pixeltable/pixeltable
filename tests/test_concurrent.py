@@ -8,7 +8,10 @@ import pytest
 
 import pixeltable as pxt
 from pixeltable.catalog import RowCountStats
+from pixeltable.utils.fault_injection import FaultLocation
 
+from .coordinator import MultiThreadedScenario
+from .fault_injection import BlockFault
 from .utils import DatabaseRoot, DummyIterator, pxt_raises, run_workers, validate_update_status
 
 
@@ -128,6 +131,39 @@ class TestConcurrentOps:
         assert sorted((r['id'], r['value']) for r in v.select(v.id, v.value).collect()) == expected
         assert sorted(r['doubled'] for r in v.select(v.doubled).collect()) == sorted(val * 2 for _, val in expected)
         assert sorted(r['tripled'] for r in vv.select(vv.tripled).collect()) == sorted(val * 3 for _, val in expected)
+
+    # TODO do something about this
+    @pytest.mark.db_roots('local', reason='fault injection, thread coordination')
+    def test_concurrent_writes_to_filter_inputs_of_view(self, uses_db: None, fault_injection: None) -> None:
+        """Concurrent writes to a base table and to its view each change one input of a child view's filter.
+
+        Each write propagates under its own REPEATABLE READ snapshot, which doesn't see the other's write, so neither
+        loads the row that satisfies the filter after both commit.
+        """
+        t = pxt.create_table('t', {'x': pxt.Int}, _is_data_versioned=False)
+        t.insert([{'x': 0}])
+        v = pxt.create_view('v', t, additional_columns={'y': pxt.Int | None})
+        v.update({'y': 0})
+        w = pxt.create_view('w', v.where((v.x > 0) & (v.y > 0)))
+
+        # pause each write after its own row writes, before it propagates and commits
+        block_t = BlockFault(filter=lambda kwargs: kwargs['tbl_id'] == t._id)
+        block_v = BlockFault(filter=lambda kwargs: kwargs['tbl_id'] == v._id)
+        loc = FaultLocation.TABLE_VERSION_BEFORE_PROPAGATE_TO_VIEWS
+        (
+            MultiThreadedScenario()
+            .then_inject_fault(thread_id=0, loc=loc, fault=block_t)
+            .then_run_until(thread_id=0, name='update t.x', event=block_t.reached, fn=lambda: t.update({'x': 1}))
+            .then_inject_fault(thread_id=1, loc=loc, fault=block_v)
+            .then_run_until(thread_id=1, name='update v.y', event=block_v.reached, fn=lambda: v.update({'y': 1}))
+            .then_unblock(thread_id=2, fault=block_t)
+            .then_unblock(thread_id=2, fault=block_v)
+            .execute()
+        )
+
+        res = v.select(v.x, v.y).collect()
+        assert (res['x'], res['y']) == ([1], [1])
+        assert w.count() == 1
 
     NUM_THREADS = 4
     ITERATIONS = 20
