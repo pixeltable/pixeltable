@@ -54,9 +54,8 @@ writer takes its snapshot.
 
 ### 2.1 Which bases are filtered
 
-For each base in `bases_to_filter_by`, a set of table ids, a plan matches only the rows that this write created or
-retired, depending on the operation. It joins against the live rows of all other bases. The set initially contains
-the write target.
+For each base whose id is in `bases_to_filter_by`, the plan matches only rows affected by the write. For all
+other bases, it uses the current rows. The set initially contains only the write target's id.
 
 - When a data-versioned view replaces rows, it adds itself to the set for its child views, so they match its
   replaced rows. A view that replaced no rows doesn't add itself: the rows affected by the base update keep an
@@ -76,12 +75,11 @@ The choice of index is a tradeoff:
 
 - A B-tree index finds the rows directly. But every update sets `xact_id`, so no update can be heap-only (HOT).
   For each updated row, Postgres adds an entry to every index on the table, which is costly with embedding indexes.
-- On Postgres 16 and later, a BRIN index allows HOT updates, which keeps inserts and small updates cheap. Postgres
-  skips page ranges whose minimum and maximum exclude the transaction id and checks the rows in the remaining
-  ranges. If an update changes rows scattered across a large table, many ranges remain, up to the entire table.
+- BRIN is a summarizing index that supports HOT updates on Postgres 16 and later. Finding updated rows can
+  be slow when they're scattered across a large table.
 
-Pixeltable uses BRIN because small inserts and updates are the common case. The index is an internal detail, so a
-future change can switch to B-tree or tune BRIN without affecting users.
+Pixeltable uses BRIN because small inserts and updates are the common case. Propagation depends on the
+`xact_id` predicate, so we can tune BRIN or switch to a B-tree without affecting correctness.
 
 ## 3. Choosing the plans
 
@@ -119,9 +117,9 @@ deletes rows in batches by rowid if the predicate returns false or null or raise
 `StoreBase.update_rows()` writes only the recomputed columns of surviving rows. The view then inserts the rows
 produced by the load plan.
 
-The two kinds of views report different row counts for the same write. An operational view counts rows that leave
-as deleted and rows that enter as inserted. A data-versioned view counts every row it replaces, including rows that
-enter, as updated, and doesn't count rows that leave.
+When an update changes which rows qualify for a filtered view, an operational view counts rows that enter as
+inserts and rows that leave as deletes. A data-versioned view counts rows that enter as updates and doesn't
+count rows that leave. Both count view rows derived from newly inserted base rows as inserts.
 
 Each view passes `base_membership_change` to its children when its membership could have changed or its
 iterator had to run again. The children check for new rows even if their own filter inputs didn't change.
@@ -139,6 +137,5 @@ A user's `delete()` supplies the same `where` condition to each view. During pro
 changed base rows, rows that no longer satisfy a SQL filter, or specific rowids identified in Python (section 4).
 
 A view's store table could instead reference its base's store table with a foreign key on the rowid, declared
-`ON DELETE CASCADE`. Postgres would then delete the view rows along with their base rows, which is more efficient
-than a separate join for each view. But a cascade doesn't report how many rows it deleted from each view, and the
-update status needs those counts.
+`ON DELETE CASCADE`. Postgres would then delete the corresponding view rows automatically. A cascade doesn't
+report how many rows it deleted from each view, and the update status needs those counts.
