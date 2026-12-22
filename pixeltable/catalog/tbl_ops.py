@@ -188,14 +188,12 @@ def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
     tbl_md = cat.delete_tbl_md(tbl_id)
     StoreBase.drop(tbl_id, is_view)
 
-    # If it was an operational view, consider if its base's xact_id column can be dropped
     if tbl_md.view_md is not None and not tbl_md.is_data_versioned:
         base_id, base_is_view = _view_base(tbl_md.view_md)
-        # Determine if the base has other views that are not being dropped
         try:
             other_views_remain = len(cat.get_view_ids(base_id)) > 0
         except excs.NotFoundError:
-            # The base table itself is being dropped, too, there's no point in dropping its xact_id column separately
+            # Dropping the base table also drops its xact_id column.
             return
         if not other_views_remain:
             StoreBase.drop_xact_id_col(base_id, is_view=base_is_view)

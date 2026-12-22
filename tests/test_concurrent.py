@@ -89,7 +89,7 @@ class TestConcurrentOps:
         assert all(c >= 0 for c in select_counts)
 
     def test_concurrent_writes_with_views(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
-        """Concurrent writes of different rows propagate to the views exactly the rows that each write changed."""
+        """Each concurrent writer propagates only its own changes to the views."""
         p = db_root.make_catalog_path
         num_threads, rows_per_thread = 4, 20
         t = pxt.create_table(
@@ -132,7 +132,7 @@ class TestConcurrentOps:
         assert sorted(r['doubled'] for r in v.select(v.doubled).collect()) == sorted(val * 2 for _, val in expected)
         assert sorted(r['tripled'] for r in vv.select(vv.tripled).collect()) == sorted(val * 3 for _, val in expected)
 
-    # TODO do something about this
+    # TODO: Handle concurrent updates to different inputs of the same view predicate.
     @pytest.mark.db_roots('local', reason='fault injection, thread coordination')
     def test_concurrent_writes_to_filter_inputs_of_view(self, uses_db: None, fault_injection: None) -> None:
         """Concurrent writes to a base table and to its view each change one input of a child view's filter.
