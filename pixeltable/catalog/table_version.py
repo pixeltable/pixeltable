@@ -1934,9 +1934,12 @@ class TableVersion:
 
         recomputed_cols = [col for col in propagate.recomputed_cols if col.get_tbl().id == self.id]
 
-        # The rows that stay need rewriting if they have columns to recompute. A data-versioned view also rewrites them
-        # if rows enter or leave the view: it then replaces all its rows of the changed base rows, so it re-creates the
-        # ones that stay. After an iterator reload, no row stays: the load plan re-creates them all.
+        # The update plan produces new values for a view's existing rows. It's created when the view has computed
+        # columns to recompute. In addition to that, it's created for data-versioned views any time rows can enter or
+        # leave the view; in that case, the view retires its affected live rows and re-creates the ones that should
+        # stay.
+        # The update plan is not created when an iterator view is reloading: in that case, load plan (below) re-creates
+        # the affected view rows.
         update_plan: ViewUpdatePlan | None = None
         rewrites_rows = len(recomputed_cols) > 0 or (self.is_data_versioned and membership_change)
         if rewrites_rows and not needs_iterator_reload:
@@ -1944,8 +1947,10 @@ class TableVersion:
                 self.path, recomputed_cols=recomputed_cols, created_at_current_version=bases_to_filter_by
             )
 
-        # The rows of the changed base rows to load: all of them after an iterator reload, otherwise only the rows that
-        # entered the view.
+        # The load plan creates view rows for the changed existing base rows. After an iterator reload, it creates them
+        # for all changed base rows. Otherwise it's needed when rows can enter the view, and creates them only for
+        # the changed base rows that have no rows in this view yet.
+        # The load plan does not insert view rows for the inserted base rows. The insert plan below takes care of that.
         load_plan: exec.ExecNode | None = None
         if needs_iterator_reload or membership_change:
             load_plan = Planner.create_view_load_plan(
@@ -1955,11 +1960,10 @@ class TableVersion:
                 max_rowid=propagate.first_inserted_rowid,
             )
 
-        # The rows of the inserted base rows to load.
+        # The insert plan inserts view rows for the inserted base rows.
         insert_plan: exec.ExecNode | None = None
         if propagate.has_inserts and self.is_data_versioned:
-            # the inserted rows are the changed rows at or above first_inserted_rowid; the load plan reads only the
-            # ones below it
+            # The inserted rows are the changed rows at or above first_inserted_rowid
             assert propagate.first_inserted_rowid is not None
             insert_plan = Planner.create_view_load_plan(
                 self.path, created_at_current_version=bases_to_filter_by, min_rowid=propagate.first_inserted_rowid
