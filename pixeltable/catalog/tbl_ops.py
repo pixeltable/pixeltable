@@ -204,6 +204,8 @@ class AddBaseXactIdColOp(TableOp):
     """Add the xact_id column to the store table of a mutable view's operational base, if it doesn't exist."""
 
     needs_tv: ClassVar[bool] = True
+    # Adding the column requires ACCESS EXCLUSIVE on the base. Use a separate finalization transaction
+    # so we can release that lock before loading the view.
     needs_xact: ClassVar[bool] = False
 
     def exec(self, tv: TableVersion | None) -> None:

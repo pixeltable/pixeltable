@@ -1578,6 +1578,8 @@ class TableVersion:
                 if self.is_data_versioned:
                     first_inserted_rowid, new_rowids = self._new_rowids()
                 result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
+            # Propagate once, after both updates and inserts. On operational tables, xact_id matches all rows
+            # written in this transaction, so a second pass would process the updated rows again.
             propagate = ViewPropagationInfo(
                 updated_cols=update_plan.updated_cols,
                 recomputed_cols=update_plan.recomputed_cols,
@@ -1878,6 +1880,8 @@ class TableVersion:
             # The plans read their inputs after the version bump. _replace_rows() retires the affected view rows
             # first so the update plan can copy unchanged values from those rows.
             result = self._replace_rows(replace_plans, None, bases_to_filter_by)
+            # Filter on this view's current version only if it replaced rows. Otherwise, rows affected by
+            # the base update can still have an earlier v_min, and the filter would hide them from descendants.
             child_bases_to_filter_by = {self.id, *bases_to_filter_by} if len(replace_plans) > 0 else bases_to_filter_by
         else:
             # An operational view changes its rows in place, so it first deletes the rows that the load plans reload or
