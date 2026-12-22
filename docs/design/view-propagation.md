@@ -107,13 +107,7 @@ changed base rows, rows that no longer satisfy a SQL filter, or specific rowids 
 A view's store table could instead reference its base's store table with a foreign key on the rowid, declared
 `ON DELETE CASCADE`. Postgres would then delete the view rows along with their base rows, which is more efficient
 than a separate join for each view. But a cascade doesn't report how many rows it deleted from each view, and the
-update status needs those counts (section 3.4).
-
-### 3.4 Row counts
-
-The update status reports what happened to the rows of an operational view. Rows that leave a filtered view, and rows
-of a component view whose iterator ran again, count as deleted; rows that are loaded count as inserted. A data-versioned
-view reports replaced rows as updated instead, so the counts of the two kinds of tables can differ for the same write.
+update status needs those counts.
 
 ## 4. Insert, update and recompute
 
@@ -146,15 +140,3 @@ inserts the rows produced by the load plan.
 
 Each view passes `base_membership_change` to its children when its membership could have changed or its
 iterator had to run again. The children check for new rows even if their own filter inputs didn't change.
-
-## 5. Summary
-
-| | Data-versioned | Operational |
-| --- | --- | --- |
-| Changed base rows | `v_min` = the base's current version | write target's `xact_id` = current transaction id |
-| Inserted vs. updated rows | rowid compared with `first_inserted_rowid` | load skips rows that are already in the view |
-| Update of a view row | soft delete and insert, copying unchanged columns | in-place `UPDATE` of the recomputed columns |
-| Row that leaves a filtered view | not re-created by the update plan | deleted, along with the rows derived from it in descendant views |
-| Delete | base first, views match retired base rows | views first, joining their bases |
-| Versions created | one per changed table | none |
-| Extra storage | `v_min`, `v_max` on every table | `xact_id` on tables with mutable views |
