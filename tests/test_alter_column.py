@@ -387,8 +387,10 @@ class TestAlterColumn:
         # reading u evaluates its expression, so this is also what says the altered one was stored correctly
         assert t.select(t.u, t.s).collect()[0] == {'u': 10, 's': 11}
 
-    def test_alter_computed_column_on_view(self, db_root: DatabaseRoot) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('test_tbl'), {'n': pxt.Int})
+    def test_alter_computed_column_on_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('test_tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
         t.add_computed_column(c=t.n * 2)
         v = pxt.create_view(db_root.make_catalog_path('test_view'), t, additional_columns={'d': t.c + 1})
         validate_update_status(t.insert(n=1), 2)

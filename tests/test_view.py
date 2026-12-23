@@ -255,12 +255,19 @@ class TestView:
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match="Invalid spec for column 'v1'"):
             _ = pxt.create_view(p('lambda_view'), t, additional_columns={'v1': lambda c3: c3 * 2.0})  # type: ignore[dict-item]
 
-    def test_create_if_exists(self, db_root: DatabaseRoot, reload_tester: ReloadTester) -> None:
+    def test_create_if_exists(
+        self, db_root: DatabaseRoot, reload_tester: ReloadTester, is_data_versioned: bool
+    ) -> None:
         """Test if_exists parameter of create_view API"""
         p = db_root.make_catalog_path
-        t = self.create_tbl(p)
+        t = self.create_tbl(p, is_data_versioned=is_data_versioned)
         v = pxt.create_view(p('test_view'), t)
         id_before = v._id
+
+        def check_base_write(v: pxt.Table) -> None:
+            """A base write succeeds after a view was replaced, and the new view sees it."""
+            t.update({'c10': t.c10 + 1})
+            assert v.select(v.c10).order_by(v.c2).collect()['c10'] == t.select(t.c10).order_by(t.c2).collect()['c10']
 
         # invalid if_exists value is rejected
         with pxt_raises(
@@ -283,6 +290,7 @@ class TestView:
         assert v2 != v
         assert v2._id != id_before
         id_before = v2._id
+        check_base_write(v2)
 
         # scenario 2: a view exists at the path, but has dependency
         _v_on_v = pxt.create_view(p('test_view_on_view'), v2)
@@ -310,6 +318,7 @@ class TestView:
         assert v3 != v2
         assert v3._id != id_before
         assert p('test_view_on_view') not in pxt.list_tables(p(''))
+        check_base_write(v3)
 
         # scenario 3: path exists but is not a view
         _ = pxt.create_table(p('not_view'), {'c1': pxt.String | None})
