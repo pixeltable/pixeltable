@@ -64,6 +64,20 @@ def _source_name_suffix(source: str) -> str:
     return Path(name).suffix
 
 
+def infer_source_format(source: str) -> Literal['csv', 'excel', 'parquet', 'json'] | None:
+    """Return the format implied by the file name in source, a local path or URL, or None if it implies none."""
+    suffix = _source_name_suffix(source)
+    if suffix == '.csv':
+        return 'csv'
+    if suffix in ('.xls', '.xlsx', '.xlsm', '.xlsb'):
+        return 'excel'
+    if suffix in ('.json', '.jsonl'):
+        return 'json'
+    if suffix in ('.parquet', '.pq', '.parq'):
+        return 'parquet'
+    return None
+
+
 def _invalid_value_detail(e: TypeError, val: Any, col_type: ts.ColumnType) -> tuple[str, excs.GuideTopic | None]:
     """Return the detail of the error for val, which col_type refuses with e, and the guide that explains it."""
     msg = str(e)
@@ -136,14 +150,16 @@ class TableDataConduit:
             return PandasTableDataConduit.from_tds(tds)
         if HFTableDataConduit.is_applicable(tds):
             return HFTableDataConduit.from_tds(tds)
-        suffix = _source_name_suffix(tds.source) if tds.source_format is None and isinstance(tds.source, str) else ''
-        if tds.source_format == 'csv' or suffix == '.csv':
+        file_format = tds.source_format
+        if file_format is None and isinstance(tds.source, str):
+            file_format = infer_source_format(tds.source)
+        if file_format == 'csv':
             return CSVTableDataConduit.from_tds(tds)
-        if tds.source_format == 'excel' or suffix in ('.xls', '.xlsx', '.xlsm', '.xlsb'):
+        if file_format == 'excel':
             return ExcelTableDataConduit.from_tds(tds)
-        if tds.source_format == 'json' or suffix in ('.json', '.jsonl'):
+        if file_format == 'json':
             return JsonTableDataConduit.from_tds(tds)
-        if tds.source_format == 'parquet' or suffix in ('.parquet', '.pq', '.parq'):
+        if file_format == 'parquet':
             return ParquetTableDataConduit.from_tds(tds)
         if tds.is_rowdata_structure(tds.source) or isinstance(tds.source, Iterator):
             return RowDataTableDataConduit.from_tds(tds)
