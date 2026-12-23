@@ -1,4 +1,5 @@
 import re
+import sys
 import textwrap
 import unicodedata
 from typing import Callable
@@ -8,6 +9,7 @@ import pytest
 import pixeltable as pxt
 from pixeltable import exprs
 from pixeltable.functions.string import (
+    _WHITESPACE,
     capitalize,
     casefold,
     center,
@@ -499,3 +501,7 @@ class TestString:
 
         tautology_hits = list(t.where(upper(t.s) == t.upper_s).select(t.s).collect()['s'])
         assert tautology_hits == [s]
+
+
+def test_whitespace_constant() -> None:
+    assert set(_WHITESPACE) == {chr(i) for i in range(sys.maxunicode + 1) if chr(i).isspace()}
