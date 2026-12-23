@@ -3419,12 +3419,13 @@ class TestTable:
             assert counts == [(3, 0), (1, 1)]
             assert long_keys.count() == 4
 
-        # a null key from a query matches no stored key
+        # a NULL for the non-nullable key aborts the insert, as it does for row inserts
         null_keys = pxt.create_table(p('null_keys'), {'s': pxt.String | None, 'v': pxt.Int})
         null_keys.insert([{'s': None, 'v': 6}, {'s': 'b', 'v': 7}, {'s': 'c', 'v': 8}])
-        status = long_keys.insert(null_keys.select(null_keys.s, null_keys.v), if_exists='ignore')
-        assert status.row_count_stats.skipped_rows == 1
-        assert long_keys.where(long_keys.s == 'c').select(long_keys.v).collect()['v'] == [8]
+        count_before = long_keys.count()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column s: expected non-None value'):
+            long_keys.insert(null_keys.select(null_keys.s, null_keys.v), if_exists='ignore')
+        assert long_keys.count() == count_before
 
         # a table without a primary key
         no_pk = pxt.create_table(p('no_pk'), {'id': pxt.Int}, _is_data_versioned=is_data_versioned)
@@ -3833,6 +3834,49 @@ class TestTable:
         status = t.insert(rows)
         assert status.num_excs == 0
         check(t)
+
+    def test_input_col_errors_and_nulls(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """An input column refuses an error, which it can't record, and a NULL that its type doesn't allow."""
+        p = db_root.make_catalog_path
+        src = pxt.create_table(p('src'), {'n': pxt.Int, 'm': pxt.Int | None})
+        src.insert([{'n': 1, 'm': 1}, {'n': 0, 'm': None}])
+        schema = {'k': pxt.Int, 'x': pxt.Float, 'y': pxt.Float | None}
+        dst = pxt.create_table(p('dst'), schema, _is_data_versioned=is_data_versioned)
+
+        # a select list item that raises, into a non-nullable and into a nullable column
+        for col, other in (('x', 'y'), ('y', 'x')):
+            query = src.select(k=src.n, **{col: reciprocal(src.n), other: src.n})
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='ZeroDivisionError'):
+                dst.insert(query)
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf"^Error in column '{col}': reciprocal\(n\) raised ZeroDivisionError: float division by zero\n"
+                'An input column cannot record an error',
+            ):
+                dst.insert(query, on_error='ignore')
+        assert dst.count() == 0
+
+        # a NULL for a non-nullable column
+        query = src.select(k=src.n, x=src.m, y=src.n)
+        for on_error in ('abort', 'ignore'):
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column x: expected non-None value'):
+                dst.insert(query, on_error=on_error)  # type: ignore[arg-type]
+        assert dst.count() == 0
+
+        # update() refuses the same values
+        dst.insert([{'k': 0, 'x': 1.0, 'y': None}])
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='^Error in column x: expected non-None value'):
+            dst.update({'x': dst.y})
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"^Error in column 'y': reciprocal\(k\) raised"):
+            dst.update({'y': reciprocal(dst.k)})
+        assert list(dst.collect()) == [{'k': 0, 'x': 1.0, 'y': None}]
+
+        # a computed column records its error; so does its index, whose value column has no place for it
+        t = pxt.create_table(p('computed'), {'k': pxt.Int}, _is_data_versioned=is_data_versioned)
+        t.add_computed_column(r=reciprocal(t.k))
+        status = t.insert([{'k': 1}, {'k': 0}], on_error='ignore')
+        assert status.num_excs >= 1
+        assert t.where(t.r.errortype != None).count() == 1
 
     def test_computed_col_exceptions(self, test_tbl: pxt.Table, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
@@ -4638,9 +4682,14 @@ class TestTable:
                 assert (status.num_excs, sorted(status.cols_with_excs)) == (len(expected_cols), sorted(expected_cols))
                 assert errors.collect()[0] == inserted
 
-        # an update passes it on as well; errormsg is a value, not the error
-        status = t.update({'b': t.w + 1, 'note': t.img.errormsg})
-        assert (status.num_excs, status.cols_with_excs) == (1, ['tbl.b'])
+        # an input column can't record the error; errormsg is a value, not the error
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=f"^Error in column 'b': w \\+ 1 raised {re.escape(inserted['img_errortype'])}: ",
+        ):
+            t.update({'b': t.w + 1, 'note': t.img.errormsg})
+        status = t.update({'note': t.img.errormsg})
+        assert status.num_excs == 0
         assert t.select(t.b, t.note).collect()[0] == {'b': None, 'note': inserted['img_errormsg']}
 
     # PXT-1343: a @pxt.query UDF's table is not in the operation's lock set

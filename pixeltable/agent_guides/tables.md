@@ -100,6 +100,9 @@ docs.delete(where=docs.id == 3)
 - If the expression of a computed column raises, the whole insert fails and stores nothing.
 - With `on_error='ignore'` the row is stored, the failed cell is null, and `col.errortype` and `col.errormsg` record
   the error.
+- An input column cannot record an error: an insert from a query fails, even with `on_error='ignore'`, if the
+  expression it selects for an input column raises; so does an `update()` whose value expression raises.
+- An insert from a query and `update()` fail on a NULL for a non-nullable column, as a row insert does.
 - `update()` and `batch_update()` recompute the computed columns that depend on the updated columns, in the table and
   in its views.
 - `batch_update()` matches rows by primary key.
