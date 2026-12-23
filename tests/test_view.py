@@ -47,6 +47,12 @@ def above_five(n: int) -> bool:
 
 
 @pxt.udf
+def is_below(x: int, limit: int) -> bool:
+    """A view filter that can't run in SQL."""
+    return x < limit
+
+
+@pxt.udf
 def tracked(x: int) -> int:
     """Records each invocation in tracked_calls, so a test can tell computation from carry-over."""
     tracked_calls.append(x)
@@ -2060,3 +2066,38 @@ class TestView:
             base.update({'m': 2}, where=base.n == 10)
             res = v.select(v.n, v.m2).order_by(v.n).collect()
             assert list(zip(res['n'], res['m2'])) == [(4, None), (10, 4), (30, 2)]
+
+    def test_python_filter_on_component_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """Components leave and re-enter a Python-filtered view of a component view, whose rowids include the iterator
+        position, while other components of the same base row stay; the filtered view's own view follows.
+        """
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('tbl'),
+            {'id': pxt.Int, 'n': pxt.Int, 'max_icol': pxt.Int},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.insert([{'id': i, 'n': 6, 'max_icol': 6} for i in range(4)])
+        cv = pxt.create_view(p('cv'), t, iterator=simple_iterator(t.n))
+        fv = pxt.create_view(p('fv'), cv.where(is_below(cv.icol, cv.max_icol)), additional_columns={'k': cv.icol * 10})
+        fvv = pxt.create_view(p('fvv'), fv, additional_columns={'k2': fv.k + 1})
+
+        def check(max_icols: dict[int, int]) -> None:
+            expected = [(id, icol) for id in range(4) for icol in range(min(6, max_icols.get(id, 6)))]
+            res = fv.select(fv.id, fv.icol, fv.k).order_by(fv.id, fv.icol).collect()
+            assert list(zip(res['id'], res['icol'])) == expected
+            assert res['k'] == [icol * 10 for _, icol in expected]
+            res = fvv.select(fvv.id, fvv.icol, fvv.k2).order_by(fvv.id, fvv.icol).collect()
+            assert list(zip(res['id'], res['icol'])) == expected
+            assert res['k2'] == [icol * 10 + 1 for _, icol in expected]
+
+        check({})
+        # components 2-5 of base rows 0-2 leave the views; components 0 and 1 stay, as does all of base row 3
+        t.update({'max_icol': 2}, where=t.id < 3)
+        check({0: 2, 1: 2, 2: 2})
+        # components 2 and 3 of base row 0 re-enter, and base row 1 loses component 1
+        t.update({'max_icol': 4}, where=t.id == 0)
+        t.update({'max_icol': 1}, where=t.id == 1)
+        check({0: 4, 1: 1, 2: 2})
+        assert cv.count() == 24

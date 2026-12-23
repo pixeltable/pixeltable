@@ -1286,6 +1286,44 @@ class TestIndex:
                 t2.drop_index(**drop_kwargs)  # type: ignore[arg-type]
         assert set(btree_idxs(t2).values()) == {'id', 'b', 'c'}
 
+    def test_view_embedding_index_maintenance(
+        self, db_root: DatabaseRoot, local_embed: pxt.Function, is_data_versioned: bool
+    ) -> None:
+        """An embedding index on a view's computed column stays equivalent to one built from scratch as rows are
+        updated in place, enter the view and leave it.
+        """
+        p = db_root.make_catalog_path
+        sentences = get_sentences(12)
+        t = pxt.create_table(
+            p('t'),
+            {'id': pxt.Int, 'n': pxt.Int, 's': pxt.String},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.insert({'id': i, 'n': i, 's': sentences[i]} for i in range(10))
+
+        def create_view(name: str) -> pxt.Table:
+            v = pxt.create_view(p(name), t.where(t.n % 2 == 0), additional_columns={'s2': t.s + '.'})
+            v.add_embedding_index('s2', string_embed=local_embed)
+            return v
+
+        v = create_view('v')
+        t.update({'s': sentences[11]}, where=t.id == 0)  # stays in the view, with a new indexed value
+        t.update({'n': 3}, where=t.id == 2)  # leaves the view
+        t.update({'n': 4}, where=t.id == 1)  # enters the view
+        fresh = create_view('fresh')
+
+        query = sentences[11] + '.'
+
+        def similarities(v: pxt.Table) -> list[tuple[int, float]]:
+            res = v.select(v.id, sim=v.s2.similarity(string=query)).order_by(v.id).collect()
+            return list(zip(res['id'], res['sim']))
+
+        expected = similarities(fresh)
+        assert [id for id, _ in expected] == [0, 1, 4, 6, 8]
+        assert similarities(v) == pytest.approx(expected)
+        assert v.order_by(v.s2.similarity(string=query), asc=False).limit(1).collect()['id'] == [0]
+
     def test_btree_index_on_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(
