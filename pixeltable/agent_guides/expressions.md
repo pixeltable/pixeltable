@@ -47,6 +47,8 @@ parsed = trips.select(
 - With an empty pattern and no limit, `String.replace()` inserts the replacement at every character boundary,
   including both ends of a nonempty string and the single boundary of an empty string.
 - `String.replace(..., n=0)` leaves the string unchanged.
+- `String.pad()` adds padding on the left by default. `side='right'` adds it on the right, and
+  `side='both'` centers the string.
 - Conditions combine with `&`, `|` and `~`.
 - Each comparison in a condition needs parentheses, as in `(trips.delay > 5.0) & (trips.driver != None)`, since `&`
   and `|` bind more tightly than `==` and `>`.

@@ -467,9 +467,9 @@ def pad(self: str, width: int, side: str = 'left', fillchar: str = ' ') -> str:
         fillchar: Additional character for filling
     """
     if side == 'left':
-        return self.ljust(width, fillchar)
-    elif side == 'right':
         return self.rjust(width, fillchar)
+    elif side == 'right':
+        return self.ljust(width, fillchar)
     elif side == 'both':
         return self.center(width, fillchar)
     else:
