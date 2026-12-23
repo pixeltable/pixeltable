@@ -252,6 +252,24 @@ class TestView:
         status = t.insert(rows2)
         assert status.num_rows == 20  # 20 in the base table, 0 match test_view_alt (c2 < 10)
 
+        # the remaining view still receives updates and deletes
+        v2 = pxt.get_table(p('test_view_alt'))
+        check_view(t, v2)
+        status = t.update({'c3': t.c3 + 1.0, 'c6': {'f5': [7, 8]}}, where=t.c2 < 8)
+        validate_update_status(
+            status,
+            expected_row_counts=RowCountStats(updated_rows=3),
+            expected_cascade_row_counts=RowCountStats(updated_rows=3),
+        )
+        check_view(t, v2)
+        status = t.delete(where=t.c2 == 9)
+        validate_update_status(
+            status,
+            expected_row_counts=RowCountStats(deleted_rows=1),
+            expected_cascade_row_counts=RowCountStats(deleted_rows=1),
+        )
+        check_view(t, v2)
+
         with pxt_raises(pxt.ErrorCode.TYPE_MISMATCH, match="Invalid spec for column 'v1'"):
             _ = pxt.create_view(p('lambda_view'), t, additional_columns={'v1': lambda c3: c3 * 2.0})  # type: ignore[dict-item]
 
