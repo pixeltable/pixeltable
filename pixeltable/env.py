@@ -215,9 +215,14 @@ class Env:
         env = Env()
         try:
             env._set_up()
+            # before connecting, as for a caller of get(): a metadata upgrade imports the modules of stored UDFs, and
+            # working out a return type there can call get()
+            cls._instance = env
             if connect:
                 env.ensure_connected(reinit_db=reinit_db)
-            cls._instance = env
+        except BaseException:
+            cls._instance = None
+            raise
         finally:
             # Reset the initializing flag, even if setup fails.
             # This prevents the environment from being left in a broken state.
