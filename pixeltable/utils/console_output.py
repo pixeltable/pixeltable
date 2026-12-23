@@ -1,5 +1,5 @@
 import logging
-from typing import TextIO
+from typing import Any, TextIO
 
 from pixeltable import exceptions as excs
 
@@ -42,5 +42,17 @@ class ConsoleMessageFilter(logging.Filter):
 
 
 class ConsoleLogger(logging.LoggerAdapter):
+    """Logger for user-visible messages. Also appends each message to the thread's Runtime.console_messages, if set."""
+
     def __init__(self, logger: logging.Logger):
         super().__init__(logger, extra={'user_visible': True})
+
+    def log(self, level: int, msg: object, *args: Any, **kwargs: Any) -> None:
+        from pixeltable.runtime import get_runtime_if_exists
+
+        runtime = get_runtime_if_exists()
+        if runtime is not None and runtime.console_messages is not None:
+            runtime.console_messages.append((level, str(msg)))
+        # report the caller's location rather than this method's
+        kwargs['stacklevel'] = kwargs.get('stacklevel', 1) + 1
+        super().log(level, msg, *args, **kwargs)
