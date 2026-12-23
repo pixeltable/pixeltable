@@ -1,0 +1,6 @@
+extend = "../../pyproject.toml"
+
+# in these user-code examples, pixeltable is a third-party package
+[lint.isort]
+known-first-party = []
+known-third-party = ["pixeltable"]

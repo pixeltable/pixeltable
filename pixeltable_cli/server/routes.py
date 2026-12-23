@@ -771,7 +771,7 @@ def _get_dir_children(tree: list[TreeNode], dir_path: str) -> list[TreeNode]:
 
 
 def _to_entry(node: TreeNode, details: bool) -> models.LsEntry:
-    # pxt kinds: 'directory' | 'table' | 'view' | 'snapshot' | 'replica' (see pixeltable.types.TableKind)
+    # pxt kinds: 'directory' | 'table' | 'view' | 'snapshot' (see pixeltable.types.TableKind)
     if node['kind'] == 'directory':
         return models.LsEntry(path=node['path'], kind='dir')
     entry = models.LsEntry(path=node['path'], kind=node['kind'], last_version=node['version'])
