@@ -16,12 +16,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           COMMENT: |
-            Thanks for the pull request! Before we review it, please tell us briefly how you use Pixeltable.
-            If you don't use it yet, tell us what motivated this pull request instead.
+            Thanks for the pull request! Before we review it, please tell us briefly how you use Pixeltable. If you don't use it yet, tell us what motivated this pull request instead.
 
-            We prioritize reviews of pull requests from people who use Pixeltable or plan to keep contributing.
-            Please also read our [contribution guidelines](${{ github.server_url }}/${{ github.repository }}/blob/main/CONTRIBUTING.md),
-            including the section on AI-assisted contributions.
+            We prioritize reviews of pull requests from people who use Pixeltable or plan to keep contributing. Please also read our [contribution guidelines](${{ github.server_url }}/${{ github.repository }}/blob/main/CONTRIBUTING.md), including the section on AI-assisted contributions.
         run: |
           prs=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
             --jq '.[] | select(.user.type != "Bot" and all(.labels[]; .name != "external"))
