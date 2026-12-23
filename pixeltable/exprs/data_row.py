@@ -294,6 +294,12 @@ class DataRow:
             # An image from PIL.Image.open() is not decoded yet, and two threads must not decode it at the same time.
             # Decode it before any reader gets it.
             self.vals[index].load()
+        elif isinstance(self.vals[index], bytes) and index in self.img_slot_idxs:
+            # the encoded file of an image, eg, a Binary value inserted into an image column; the slot keeps the bytes,
+            # which get stored as they are
+            img = PIL.Image.open(io.BytesIO(self.vals[index]))
+            img.load()
+            return img
 
         return self.vals[index]
 

@@ -1816,12 +1816,13 @@ class ImageType(ColumnType):
         self._validate_file_path(val)
 
     def validate_media(self, val: Any) -> None:
-        assert isinstance(val, str)
+        assert isinstance(val, (str, bytes))
         try:
-            with PIL.Image.open(val):
+            with PIL.Image.open(io.BytesIO(val) if isinstance(val, bytes) else val):
                 pass
         except PIL.UnidentifiedImageError:
-            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {val}') from None
+            src = f'{len(val)} bytes' if isinstance(val, bytes) else val
+            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {src}') from None
 
 
 class VideoType(ColumnType):

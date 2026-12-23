@@ -10,7 +10,6 @@ from pixeltable import catalog
 from pixeltable.row import CellError
 
 from .column_ref import ColumnRef
-from .column_ref_by_name import ColumnRefByName
 from .data_row import DataRow, StoredError
 from .expr import Expr
 from .row_builder import RowBuilder
@@ -18,9 +17,10 @@ from .sql_element_cache import SqlElementCache
 
 
 class ColumnPropertyRef(Expr):
-    """A reference to a property of a table column
+    """A reference to a property of its operand's value, such as the file URL of a media value or the error of a cell.
 
-    The properties themselves are type-specific and may or may not need to reference the underlying column data.
+    The operand is usually a ColumnRef. In an insert from a query, it is the expr that supplies the value of the
+    column, eg, a select list item.
     """
 
     class Property(enum.Enum):
@@ -30,9 +30,9 @@ class ColumnPropertyRef(Expr):
         LOCALPATH = 3
         CELLMD = 4  # JSON metadata for the cell, e.g. errortype, errormsg for media columns
 
-    def __init__(self, col_ref: ColumnRef | ColumnRefByName, prop: Property):
+    def __init__(self, e: Expr, prop: Property):
         super().__init__(ts.StringType(nullable=True))
-        self.components = [col_ref]
+        self.components = [e]
         self.prop = prop
         self._expr_id = self._create_id()
 
@@ -47,6 +47,7 @@ class ColumnPropertyRef(Expr):
 
     @property
     def col_ref(self) -> ColumnRef:
+        """The operand, which needs to be a ColumnRef"""
         col_ref = self.components[0]
         assert isinstance(col_ref, ColumnRef)
         return col_ref
@@ -61,6 +62,8 @@ class ColumnPropertyRef(Expr):
         return self.prop in (self.Property.ERRORTYPE, self.Property.ERRORMSG, self.Property.CELLMD)
 
     def sql_expr(self, sql_elements: SqlElementCache) -> sql.ColumnElement | None:
+        if not isinstance(self.components[0], ColumnRef):
+            return None
         col = self.col_ref.col
         if not col.is_stored:
             return None
@@ -93,16 +96,17 @@ class ColumnPropertyRef(Expr):
         return {'errortype': type(exc).__name__, 'errormsg': str(exc)}
 
     def eval(self, data_row: DataRow, row_builder: RowBuilder) -> None:
+        operand_idx = self.components[0].slot_idx
         if self.prop == self.Property.FILEURL:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_urls[self.col_ref.slot_idx]
+            assert data_row.has_val[operand_idx]
+            data_row[self.slot_idx] = data_row.file_urls[operand_idx]
             return
         elif self.prop == self.Property.LOCALPATH:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_paths[self.col_ref.slot_idx]
+            assert data_row.has_val[operand_idx]
+            data_row[self.slot_idx] = data_row.file_paths[operand_idx]
             return
         elif self.is_cellmd_prop():
-            exc = data_row.get_exc(self.col_ref.slot_idx)
+            exc = data_row.get_exc(operand_idx)
             if exc is None:
                 data_row[self.slot_idx] = None
             elif self.prop == self.Property.ERRORTYPE:
@@ -123,4 +127,4 @@ class ColumnPropertyRef(Expr):
     @classmethod
     def _from_dict(cls, d: dict, components: list[Expr], tbl_versions: Any = None) -> ColumnPropertyRef:
         assert 'prop' in d
-        return cls(components[0], cls.Property(d['prop']))  # type: ignore[arg-type]
+        return cls(components[0], cls.Property(d['prop']))

@@ -459,17 +459,30 @@ class Planner:
         row_builder = exprs.RowBuilder([], output_cols, [], tbl)
         plan = cls._create_input_plan(tbl, source, row_builder, skip_existing_keys=skip_existing_keys)
         computed_exprs = row_builder.output_exprs - row_builder.input_exprs
-        if len(computed_exprs) > 0:
-            plan = exec.ExprEvalNode(
-                row_builder, computed_exprs, plan.output_exprs, input=plan, maintain_input_order=False
-            )
+        return cls._add_target_stage(plan, tbl, list(computed_exprs), plan.output_exprs, ignore_errors)
 
+    @classmethod
+    def _add_target_stage(
+        cls,
+        plan: exec.ExecNode,
+        tbl: catalog.TableVersion,
+        eval_exprs: list[exprs.Expr],
+        input_exprs: Iterable[exprs.Expr],
+        ignore_errors: bool,
+        by_ref_cols: Iterable[Column] = (),
+    ) -> exec.ExecNode:
+        """Add the nodes that complete the new rows of tbl on top of plan, which materializes input_exprs.
+
+        The nodes evaluate eval_exprs, materialize the cells and save the media files. A column in by_ref_cols gets
+        no save step: its rows reference the files of their source.
+        """
+        if len(eval_exprs) > 0:
+            plan = exec.ExprEvalNode(plan.row_builder, eval_exprs, input_exprs, input=plan, maintain_input_order=False)
         stored_cols = [c for c in tbl.cols_by_id.values() if c.is_stored]
         if any(c.col_type.needs_cell_materialization() for c in stored_cols):
             plan = exec.CellMaterializationNode(plan)
         plan.set_ctx(exec.ExecContext(plan.row_builder, batch_size=cls._ROW_BATCH_SIZE, ignore_errors=ignore_errors))
-        plan = cls._add_save_node(plan)
-        return plan
+        return cls._add_save_node(plan, by_ref_cols)
 
     @classmethod
     def _compute_output_cols(cls, tbl: catalog.TableVersion, for_insert: bool) -> list[Column]:
@@ -685,31 +698,139 @@ class Planner:
     def create_query_insert_plan(
         cls, tbl: catalog.TableVersion, query: 'pxt.Query', ignore_errors: bool, skip_existing_keys: bool = False
     ) -> exec.ExecNode:
+        """Creates a plan for TableVersion.insert() from a query.
+
+        The query plan materializes the select list. Its RowBuilder also records the computed-column and index exprs of
+        tbl, which read the select list items in place of the columns they feed; the target stage evaluates them.
+
+        Plan shape:
+        - the query plan
+        - AntiJoinNode, with skip_existing_keys
+        - ExprEvalNode for the casts that _query_input_value() adds and that a MediaValidation reads, then a
+          CachePrefetchNode for the files that the MediaValidations read, if the query plan doesn't download them
+        - the target stage, which evaluates the MediaValidations and the computed-column and index exprs
+        """
         assert not tbl.is_view
-        # The compiled plan owns the planner-mutated select-list exprs (with slot_idx assigned).
-        # Read schema and exprs from the plan, not from the Query (whose _select_list_exprs are
-        # the pre-compile copies and don't carry slot_idx).
-        compiled = query._create_query_plan()
+        stored_cols = [col for col in tbl.cols_by_id.values() if col.is_stored]
+        cls.__check_valid_columns(tbl, stored_cols, 'inserted into')
+
+        # for each input column in the select list: the value it stores and, for a media column, its validated value
+        values: dict[Column, exprs.Expr] = {}
+        validated_values: dict[Column, exprs.Expr] = {}
+        # media columns fed by a stored media column with the same destination: the new rows reference its files
+        by_ref_cols: set[Column] = set()
+        for item, col_name in query._effective_select_list:
+            col = tbl.cols_by_name[col_name]
+            value = cls._query_input_value(item, col)
+            if col.col_type.is_media_type():
+                validated = value if cls._is_validated_media(value) else exprs.MediaValidation(value)
+                validated_values[col] = validated
+                if col.media_validation == catalog.MediaValidation.ON_WRITE:
+                    value = validated
+                if (
+                    isinstance(item, exprs.ColumnRef)
+                    and item.col_type.is_media_type()
+                    and item.col.is_stored
+                    and col.destination in (None, item.col.destination)
+                ):
+                    by_ref_cols.add(col)
+            values[col] = value
+
+        # a computed expr of tbl reads an input column with a ColumnRef, and an input media column validated on read
+        # with a validating ColumnRef
+        subst: exprs.ExprDict[exprs.Expr] = exprs.ExprDict()
+        for col in stored_cols:
+            if col.is_computed:
+                continue
+            null = exprs.Literal(None, col.col_type.copy(nullable=True))
+            subst[exprs.ColumnRef(col.column_version_md())] = values.get(col, null)
+            if col.col_type.is_media_type():
+                subst[exprs.ColumnRef(col.column_version_md(), perform_validation=True)] = validated_values.get(
+                    col, null
+                )
+        resolve_cols = set(stored_cols)
+        col_exprs = [
+            col.value_expr.copy().resolve_computed_cols(resolve_cols=resolve_cols).substitute(subst)
+            if col.is_computed
+            else subst[exprs.ColumnRef(col.column_version_md())]
+            for col in stored_cols
+        ]
+        # the MediaValidations that a column reads, with that column; the CachePrefetchNode stores their files under it
+        used_exprs = exprs.ExprSet(exprs.Expr.list_subexprs(col_exprs))
+        validations = [(col, e) for col, e in validated_values.items() if isinstance(e, exprs.MediaValidation)]
+        validations = [(col, e) for col, e in validations if e in used_exprs]
+
+        # the plan updates extra_exprs in place
+        extra_exprs = col_exprs + [e for _, e in validations]
+        compiled = query._create_query_plan(extra_exprs=extra_exprs)
+        col_exprs = extra_exprs[: len(col_exprs)]
+        validations = [(col, e) for (col, _), e in zip(validations, extra_exprs[len(col_exprs) :])]
         plan: exec.ExecNode = compiled.exec_root
-        # The query result can have an arbitrary number of rows; stream it so that it isn't held in memory at once.
+        row_builder = plan.row_builder
+        # the query result can have an arbitrary number of rows; stream it so that it isn't held in memory at once
         sql_node = plan.get_node(exec.SqlNode)
         assert sql_node is not None
         sql_node.set_stream_results(True)
-        output_cols = [tbl.cols_by_name.get(col_name) for col_name in compiled.select_list_schema]
-        assert all(col is not None for col in output_cols)
-        plan.row_builder.set_table_output(
-            tbl, expr_cols=[(col, e.slot_idx) for col, e in zip(output_cols, compiled.select_list_exprs)]
-        )
+        row_builder.set_table_output(tbl, expr_cols=[(col, e.slot_idx) for col, e in zip(stored_cols, col_exprs)])
         if skip_existing_keys:
-            plan = exec.AntiJoinNode(tbl.handle, plan.row_builder, plan)
-        needs_cell_materialization = any(col.col_type.needs_cell_materialization() for col in output_cols)
+            # a primary key can't be a media column, so the select list holds the key values
+            plan = exec.AntiJoinNode(tbl.handle, row_builder, plan)
 
-        if needs_cell_materialization:
-            plan = exec.CellMaterializationNode(plan)
+        materialized = exprs.ExprSet(compiled.select_list_exprs)
+        casts = exprs.ExprSet(e.components[0] for _, e in validations if e.components[0] not in materialized)
+        if len(casts) > 0:
+            plan = exec.ExprEvalNode(
+                row_builder, list(casts), list(materialized), input=plan, maintain_input_order=False
+            )
+            materialized.update(casts)
+        # the query plan downloads the files of media ColumnRefs only (PXT-1892)
+        prefetch_info = {
+            e.components[0].slot_idx: exprs.ColumnSlotIdx(col, e.components[0].slot_idx)
+            for col, e in validations
+            if not isinstance(e.components[0], exprs.ColumnRef)
+        }
+        if len(prefetch_info) > 0:
+            plan = exec.CachePrefetchNode(tbl.id, list(prefetch_info.values()), plan)
 
-        plan.set_ctx(exec.ExecContext(plan.row_builder, batch_size=cls._ROW_BATCH_SIZE, ignore_errors=ignore_errors))
+        eval_exprs = [e for e in exprs.ExprSet(col_exprs) if e not in materialized]
+        return cls._add_target_stage(plan, tbl, eval_exprs, list(materialized), ignore_errors, by_ref_cols)
 
-        return plan
+    @classmethod
+    def _query_input_value(cls, item: exprs.Expr, col: Column) -> exprs.Expr:
+        """Return the expr that supplies the value of col from item, the select list item that feeds col.
+
+        As in update(), a value of a type that the column type accepts is stored as it is, without a check. Exceptions:
+        - a Bool for a numeric column is cast to a number, which Postgres doesn't do in an insert
+        - a string for a media column and bytes for an image column, which a row insert accepts as well, are cast to
+          the media type
+        """
+        col_type = col.col_type
+        if col_type.is_numeric_type() and item.col_type.is_bool_type():
+            return exprs.TypeCast(item, col_type.copy(nullable=item.col_type.nullable))
+        if col_type.with_closed_dicts().is_supertype_of(item.col_type.with_closed_dicts(), ignore_nullable=True):
+            return item
+        if col_type.is_media_type() and (
+            item.col_type.is_string_type() or (col_type.is_image_type() and item.col_type.is_binary_type())
+        ):
+            # nullable, so that the store reports a NULL for a non-nullable column, as for any other column
+            return exprs.TypeCast(item, col_type.copy(nullable=True))
+        raise excs.RequestError(
+            excs.ErrorCode.TYPE_MISMATCH,
+            f'Column {col.name!r}: the value {item!s} has type `{item.col_type}`, which is not compatible with the '
+            f'column type `{col_type}`. Convert the value in the query, for example with `astype()`.',
+        )
+
+    @classmethod
+    def _is_validated_media(cls, e: exprs.Expr) -> bool:
+        """True if e is a media ColumnRef whose files are already validated.
+
+        That is a validating ColumnRef, or a reference to an input column validated on write.
+        """
+        if not isinstance(e, exprs.ColumnRef):
+            return False
+        return e.perform_validation or (
+            not e.col.is_computed and e.col.media_validation == catalog.MediaValidation.ON_WRITE
+        )
 
     @classmethod
     def _build_update_columns(
@@ -1355,9 +1476,10 @@ class Planner:
         return cls._combine_orderings(analyzer.order_by_clause, orderings)
 
     @classmethod
-    def _add_save_node(cls, input_node: exec.ExecNode) -> exec.ExecNode:
-        """Add an ObjectStoreSaveNode, if needed."""
-        media_col_info = input_node.row_builder.media_output_col_info
+    def _add_save_node(cls, input_node: exec.ExecNode, by_ref_cols: Iterable[Column] = ()) -> exec.ExecNode:
+        """Add an ObjectStoreSaveNode for the media output columns that aren't in by_ref_cols, if there are any."""
+        by_ref_cols = set(by_ref_cols)
+        media_col_info = [info for info in input_node.row_builder.media_output_col_info if info.col not in by_ref_cols]
         if len(media_col_info) == 0:
             return input_node
         else:
@@ -1399,6 +1521,7 @@ class Planner:
         ignore_errors: bool = False,
         created_at_current_version: list[catalog.TableVersionHandle] | None = None,
         deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
+        extra_exprs: list[exprs.Expr] | None = None,
     ) -> exec.ExecNode:
         """
         Return plan for executing a query.
@@ -1408,9 +1531,15 @@ class Planner:
         - materializes cell values of 'columns' (and their cellmd, if applicable) into DataRow.cell_vals/cell_md
 
         Updates 'select_list' in place to make it executable.
+
+        Args:
+            extra_exprs: exprs over the same tables that the plan's RowBuilder records, but that the plan doesn't
+                evaluate; the caller evaluates them on top of the plan. Updated in place, like select_list.
         """
         if select_list is None:
             select_list = []
+        if extra_exprs is None:
+            extra_exprs = []
         if columns is None:
             columns = []
         if order_by_clause is None:
@@ -1434,6 +1563,10 @@ class Planner:
         sample_clause = copy.deepcopy(sample_clause)
         for item in select_list:
             item.bind_rel_paths()
+        # resolved like the select list, so that the exprs they share get the same slots
+        extra_exprs[:] = [copy.deepcopy(e).resolve_computed_cols() for e in extra_exprs]
+        for e in extra_exprs:
+            e.bind_rel_paths()
 
         analyzer = Analyzer(
             from_clause,
@@ -1452,9 +1585,10 @@ class Planner:
                 args = h.get().iterator_args_expr()
                 if args is not None:
                     iter_args[h.id] = args.retarget_path(p)
-        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], [], iter_args=iter_args)
+        row_builder = exprs.RowBuilder(analyzer.all_exprs + extra_exprs, [], [], iter_args=iter_args)
 
         analyzer.finalize(row_builder)
+        row_builder.set_slot_idxs(extra_exprs, remove_duplicates=False)
         # select_list: we need to materialize everything that's been collected
         # with_pk: for now, we always retrieve the PK, because we need it for the file cache
         eval_ctx = row_builder.create_eval_ctx(analyzer.select_list)
