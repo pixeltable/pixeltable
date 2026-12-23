@@ -103,6 +103,8 @@ class Runtime:
         self._progress = other._progress
         self.context_inherited = True
         self.fault_manager = other.fault_manager
+        # share the same list, so that console messages logged on this thread (eg, an ExecNode worker thread) reach
+        # the proxy client too
         self.console_messages = other.console_messages
 
     @property
