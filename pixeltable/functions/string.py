@@ -501,9 +501,11 @@ def removeprefix(self: str, prefix: str) -> str:
 
 @removeprefix.to_sql
 def _(self: sql.ColumnElement, prefix: sql.ColumnElement) -> sql.ColumnElement:
-    # Not right(self, -n): with an empty prefix that is right(self, 0), the empty string
+    # The condition is negated so that a NULL argument selects else_, which returns NULL.
+    # right(self, -n) is faster than substr() on long strings, but returns '' for n = 0.
     return sql.case(
-        (startswith._to_sql(self, prefix), sql.func.substr(self, sql.func.char_length(prefix) + 1)), else_=self
+        (sql.or_(sql.not_(sql.func.starts_with(self, prefix)), prefix == ''), self),
+        else_=sql.func.right(self, -sql.func.char_length(prefix)),
     )
 
 
@@ -517,13 +519,11 @@ def removesuffix(self: str, suffix: str) -> str:
 
 @removesuffix.to_sql
 def _(self: sql.ColumnElement, suffix: sql.ColumnElement) -> sql.ColumnElement:
-    # Not left(self, -n): with an empty suffix that is left(self, 0), the empty string
+    # Negated for NULL arguments, as in removeprefix().
+    # left(self, -n) is faster than left(self, char_length(self) - n), but returns '' for n = 0.
     return sql.case(
-        (
-            endswith._to_sql(self, suffix),
-            sql.func.left(self, sql.func.char_length(self) - sql.func.char_length(suffix)),
-        ),
-        else_=self,
+        (sql.or_(sql.not_(endswith._to_sql(self, suffix)), suffix == ''), self),
+        else_=sql.func.left(self, -sql.func.char_length(suffix)),
     )
 
 
