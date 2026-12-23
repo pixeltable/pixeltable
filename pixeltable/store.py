@@ -71,10 +71,6 @@ class StoreBase:
     # exists only on operational tables with mutable views
     xact_id_col: sql.Column | None
 
-    # We need to declare a `base` variable here, even though it's only defined for instances of `StoreView`,
-    # since it's referenced by various methods of `StoreBase`
-    _base: StoreBase | None
-
     # In my cursory experiments this was the optimal batch size: it was an improvement over 5_000 and there was no real
     # benefit to going higher.
     # TODO: Perform more rigorous experiments with different table structures and OS environments to refine this.
@@ -89,19 +85,15 @@ class StoreBase:
         self._pk_cols = []
         self.xact_id_col = None
 
-        # we initialize _base lazily, because the base may not exist anymore at this point
-        # (but we might still need sa_table to access our store table); do this before create_sa_tbl()
-        self._base = None
-
         # we're passing in tbl_version to avoid a circular call to TableVersionHandle.get()
         self.create_sa_tbl(tbl_version)
 
     @property
     def base(self) -> StoreBase | None:
-        if self._base is None:
-            tv = self.tbl_version.get()
-            self._base = tv.base.get().store_tbl if tv.base is not None else None
-        return self._base
+        tv = self.tbl_version.get()
+        if tv.base is None:
+            return None
+        return tv.base.get().store_tbl
 
     @classmethod
     def storage_name(cls, tbl_id: UUID, is_view: bool) -> str:
