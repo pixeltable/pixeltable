@@ -561,7 +561,7 @@ class TestHuggingface:
         english_text = 'Hello, how are you?'
 
         # Test with Helsinki-NLP translation model
-        t.add_computed_column(french=translation(t.text, model_id='Helsinki-NLP/opus-mt-en-fr'))
+        t.add_computed_column(french=translation(t.text, model_id='Helsinki-NLP/opus-mt-tc-big-en-fr'))
 
         validate_update_status(t.insert(text=english_text), expected_rows=1)
         result = t.select(t.french).collect()[0]

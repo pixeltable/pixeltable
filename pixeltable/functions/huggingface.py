@@ -1592,7 +1592,7 @@ def translation(
         >>> tbl.add_computed_column(
         ...     french_text=translation(
         ...         tbl.english_text,
-        ...         model_id='Helsinki-NLP/opus-mt-en-fr',
+        ...         model_id='Helsinki-NLP/opus-mt-tc-big-en-fr',
         ...         src_lang='en',
         ...         target_lang='fr',
         ...     )
