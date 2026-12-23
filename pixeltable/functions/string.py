@@ -12,7 +12,6 @@ Example:
 import builtins
 import re
 import textwrap
-from string import whitespace
 from typing import Any, Iterator, TypedDict
 
 import sqlalchemy as sql
@@ -20,6 +19,13 @@ import sqlalchemy as sql
 import pixeltable as pxt
 from pixeltable import exceptions as excs
 from pixeltable.utils.spacy import get_spacy_model
+
+# Characters removed by `str.strip()` when called without arguments (`chr(c).isspace()`). The SQL trim functions need
+# the set spelled out, and `string.whitespace` only covers ASCII (no no-break space, ideographic space, etc.).
+_WHITESPACE = (
+    '\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0\u1680'
+    '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'
+)
 
 
 @pxt.udf(is_method=True)
@@ -422,7 +428,7 @@ def lstrip(self: str, chars: str | None = None) -> str:
 
 @lstrip.to_sql
 def _(self: sql.ColumnElement, chars: sql.ColumnElement | None = None) -> sql.ColumnElement:
-    return sql.func.ltrim(self, chars if chars is not None else whitespace)
+    return sql.func.ltrim(self, chars if chars is not None else _WHITESPACE)
 
 
 @pxt.udf(is_method=True)
@@ -674,7 +680,7 @@ def rstrip(self: str, chars: str | None = None) -> str:
 
 @rstrip.to_sql
 def _(self: sql.ColumnElement, chars: sql.ColumnElement | None = None) -> sql.ColumnElement:
-    return sql.func.rtrim(self, chars if chars is not None else whitespace)
+    return sql.func.rtrim(self, chars if chars is not None else _WHITESPACE)
 
 
 @pxt.udf(is_method=True)
@@ -802,7 +808,7 @@ def strip(self: str, chars: str | None = None) -> str:
 
 @strip.to_sql
 def _(self: sql.ColumnElement, chars: sql.ColumnElement | None = None) -> sql.ColumnElement:
-    return sql.func.trim(self, chars if chars is not None else whitespace)
+    return sql.func.trim(self, chars if chars is not None else _WHITESPACE)
 
 
 @pxt.udf(is_method=True)
