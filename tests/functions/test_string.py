@@ -102,6 +102,7 @@ class TestString:
             (endswith, str.endswith, ['%'], {}),
             (endswith, str.endswith, ['_'], {}),
             (endswith, str.endswith, [r's%%!!#\\@@__%'], {}),
+            (find, str.find, ['relation'], {}),
             (find, str.find, ['relation', 10, -10], {}),
             (find, str.find, ['e', -1000], {}),
             (find, str.find, ['', 1000], {}),
@@ -333,6 +334,29 @@ class TestString:
         res = t.select(t.s, t.n, out=t.s.repeat(t.n)).collect()
         for row in res:
             assert row['out'] == row['s'] * row['n']
+
+    def test_find_column_args(self, uses_db: None) -> None:
+        t = pxt.create_table(
+            'test_tbl',
+            {'s': pxt.String | None, 'sub': pxt.String | None, 'start': pxt.Int | None, 'end': pxt.Int | None},
+        )
+        rows = [
+            {'s': s, 'sub': sub, 'start': start, 'end': end}
+            for s in ('banana', 'äöü日本', '', None)
+            for sub in ('', 'an', 'ü日', None)
+            for start in (-9, -2, 0, 3, 9, None)
+            for end in (-9, -2, 0, 3, 9, None)
+        ]
+        validate_update_status(t.insert(rows), expected_rows=len(rows))
+        q = t.order_by(t.s, t.sub, t.start, t.end)
+        sql_res = q.select(t.s, t.sub, t.start, t.end, out=t.s.find(t.sub, t.start, t.end)).collect()
+        py_res = q.select(out=noop_str(t.s).find(t.sub, t.start, t.end)).collect()
+        expected = [
+            None if s is None or sub is None or start is None else s.find(sub, start, end)
+            for s, sub, start, end in zip(sql_res['s'], sql_res['sub'], sql_res['start'], sql_res['end'])
+        ]
+        assert sql_res['out'] == expected
+        assert py_res['out'] == expected
 
     def test_contains(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
