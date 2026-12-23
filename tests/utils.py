@@ -859,7 +859,7 @@ def assert_sdk_mirrors(
         conflicts = [
             c for model in sdk_models for c in sdk_type_conflicts(ours_type, model, ours.__name__, synth=synth)
         ]
-        assert not conflicts, f'{ours.__name__} drifted from the SDK:\n' + '\n'.join(conflicts)
+        assert not conflicts, f'{ours.__name__} drifted from the SDK: ' + ', '.join(conflicts)
 
 
 def assert_resultset_eq(
