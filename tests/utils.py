@@ -19,6 +19,8 @@ import sys
 import sysconfig
 import threading
 import time
+import types
+import typing
 import urllib.parse
 import uuid
 from contextlib import contextmanager
@@ -796,25 +798,68 @@ def pydantic_model_fields(model: type) -> dict[str, ts.ColumnType]:
     return out
 
 
+def sdk_type_conflicts(
+    ours: ts.ColumnType, sdk: Any, path: str, optional: bool = False, synth: frozenset[str] = frozenset()
+) -> list[str]:
+    """The places where `ours` doesn't accept a value of the SDK annotation `sdk`.
+
+    A union conflicts where any member does. A dict schema checks only the keys it declares, since undeclared keys
+    are allowed, and requires each of its required keys, other than synth, in every SDK model. An optional key
+    ignores null, since a path to it is nullable either way.
+    """
+    origin, args = typing.get_origin(sdk), typing.get_args(sdk)
+    if origin is typing.Annotated:
+        return sdk_type_conflicts(ours, args[0], path, optional)
+    if origin in (typing.Union, types.UnionType):
+        return [c for arg in args for c in sdk_type_conflicts(ours, arg, path, optional)]
+    if sdk is type(None):
+        return [] if optional or ours.nullable else [f'{path}: ours={ours} is not nullable']
+    if isinstance(ours, ts.JsonType) and ours.type_schema is None:
+        return []
+    if origin is Literal:
+        return [c for val in args for c in sdk_type_conflicts(ours, type(val), path, optional)]
+    schema = ours.type_schema if isinstance(ours, ts.JsonType) else None
+    if isinstance(sdk, type) and issubclass(sdk, pydantic.BaseModel):
+        if schema is None or not isinstance(schema.type_spec, dict):
+            return [f'{path}: ours={ours} sdk={sdk.__name__}']
+        sdk_fields = {info.alias or name: info.annotation for name, info in sdk.model_fields.items()}
+        conflicts = [
+            f'{path}.{key}: required by ours, absent from {sdk.__name__}'
+            for key in schema.type_spec
+            if key not in schema.optional_keys and key not in synth and key not in sdk_fields
+        ]
+        for key, ours_type in schema.type_spec.items():
+            if key in sdk_fields:
+                key_path = f'{path}.{key}'
+                conflicts.extend(sdk_type_conflicts(ours_type, sdk_fields[key], key_path, key in schema.optional_keys))
+        return conflicts
+    if origin is list:
+        if schema is None or not isinstance(schema.type_spec, list):
+            return [f'{path}: ours={ours} sdk={sdk}']
+        item_types = [*schema.type_spec, *([schema.variadic_type] if schema.variadic_type is not None else [])]
+        return [c for item_type in item_types for c in sdk_type_conflicts(item_type, args[0], f'{path}[]')]
+    try:
+        sdk_type = ts.ColumnType.normalize_type(sdk)
+    except excs.Error:
+        return [f'{path}: ours={ours} sdk={sdk}']
+    return [] if ours.is_supertype_of(sdk_type, ignore_nullable=True) else [f'{path}: ours={ours} sdk={sdk_type}']
+
+
 def assert_sdk_mirrors(
     pairs: list[tuple[type, list[type[pydantic.BaseModel]]]], synth: frozenset[str] = frozenset()
 ) -> None:
-    """Each TypedDict has the keys of its SDK models combined, plus synth, and each of its typed keys accepts
-    the key's type in every SDK model that has the key."""
+    """Each TypedDict accepts every value of each of its SDK models, so its declared keys never lie about a
+    response. Keys the SDK adds are not required: a path to an undeclared key is still `Json | None`.
+
+    A declared type can't widen later without invalidating existing computed columns (a UDF's stored return type
+    must stay a supertype of its current one), so a conflict means fixing the declaration and breaking them.
+    """
     for ours, sdk_models in pairs:
-        ours_fields, _ = typed_dict_fields(ours)
-        sdk_keys = {info.alias or name for model in sdk_models for name, info in model.model_fields.items()}
-        assert set(ours_fields) - synth == sdk_keys, (
-            f'{ours.__name__} keys drifted: missing {sdk_keys - set(ours_fields)}, '
-            f'extra {set(ours_fields) - synth - sdk_keys}'
-        )
-        for model in sdk_models:
-            for key, sdk_type in pydantic_model_fields(model).items():
-                ours_type = ours_fields[key]
-                # model_dump() emits exactly the declared fields, so the SDK's dict schemas are closed
-                assert ours_type.is_supertype_of(sdk_type.with_closed_dicts()), (
-                    f'{ours.__name__}.{key} drifted from {model.__name__}: ours={ours_type} sdk={sdk_type}'
-                )
+        ours_type = ts.JsonType.from_python_type(ours)
+        conflicts = [
+            c for model in sdk_models for c in sdk_type_conflicts(ours_type, model, ours.__name__, synth=synth)
+        ]
+        assert not conflicts, f'{ours.__name__} drifted from the SDK:\n' + '\n'.join(conflicts)
 
 
 def assert_resultset_eq(
