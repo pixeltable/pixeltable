@@ -2005,6 +2005,7 @@ class TableVersion:
             created_at_current_version=bases_to_filter_by,
         )
         predicate_slot_idx = select_list[0].slot_idx
+        plan.ctx.batch_size = Planner._ROW_BATCH_SIZE
         sql_node = plan.get_node(exec.SqlNode)
         assert sql_node is not None
         sql_node.set_stream_results(True)
