@@ -18,6 +18,7 @@ from .is_null import IsNull
 from .json_mapper import JsonMapper, JsonMapperDispatch
 from .json_path import JsonPath
 from .literal import Literal
+from .media_validation import MediaValidation
 from .method_ref import MethodRef
 from .object_ref import ObjectRef
 from .operators import ArithmeticOperator, ComparisonOperator, LogicalOperator

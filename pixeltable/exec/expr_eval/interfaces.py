@@ -163,6 +163,9 @@ class ExprEvalCtx:
     literals: dict[int, Any]  # key: slot idx; value: literal value for this slot; used to pre-populate rows
     all_exprs: list[exprs.Expr]  # all evaluated exprs; needed for cleanup
     image_decode_slot_idxs: list[int]  # stored image slots that an ImageLoadEvaluator decodes
+    # RowBuilder.dependencies, without the dependencies of image_decode_slot_idxs: a decode reads the slot's file
+    dependencies: np.ndarray
+    num_dependencies: np.ndarray
 
     def __init__(
         self,
@@ -181,6 +184,11 @@ class ExprEvalCtx:
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True
         self.image_decode_slot_idxs = self._get_image_decode_slot_idxs()
+        self.dependencies = self.row_builder.dependencies
+        if self.row_builder.num_dependencies[self.image_decode_slot_idxs].any():
+            self.dependencies = self.dependencies.copy()
+            self.dependencies[self.image_decode_slot_idxs] = False
+        self.num_dependencies = np.sum(self.dependencies, axis=1)
         # the decode of a stored image gets a slot in the dataflow, so that only the readers of the image wait for it
         self.eval_ctx[self.image_decode_slot_idxs] = True
         self._init_slot_evaluators(dispatcher, self.eval_ctx.nonzero()[0].tolist())
@@ -189,11 +197,16 @@ class ExprEvalCtx:
     def _get_image_decode_slot_idxs(self) -> list[int]:
         """Return the slots of the stored image ColumnRefs that a UDF call or a validating ColumnRef reads.
 
+        A UDF call that reads a MediaValidation reads the image of its operand: that slot is included as well, if it is
+        an input.
+
         A validating ColumnRef and an unstored iterator column compute their own image and are left out. A slot that
         the args of an unstored iterator column read is also left out: RowBuilder.eval() evaluates those args outside
         the dispatch order, and it would overwrite an undecoded image with None.
         """
         image_refs: list[exprs.ColumnRef] = []
+        validated_slot_idxs: set[int] = set()
+        evaluated_slot_idxs = {e.slot_idx for e in self.all_exprs}
         iter_arg_slot_idxs: set[int] = set()
         for expr in self.all_exprs:
             if isinstance(expr, exprs.ColumnRef):
@@ -207,12 +220,16 @@ class ExprEvalCtx:
             elif isinstance(expr, exprs.FunctionCall) and isinstance(expr.fn, func.CallableFunction):
                 for component_idx in [*expr.arg_idxs, *expr.kwarg_idxs.values()]:
                     arg = expr.components[component_idx]
+                    if isinstance(arg, exprs.MediaValidation) and arg.col_type.is_image_type():
+                        arg = arg.components[0]
+                        if not isinstance(arg, exprs.ColumnRef) and arg.slot_idx not in evaluated_slot_idxs:
+                            validated_slot_idxs.add(arg.slot_idx)
                     if isinstance(arg, exprs.ColumnRef) and arg.col_type.is_image_type():
                         image_refs.append(arg)
         stored_slot_idxs = {
             ref.slot_idx for ref in image_refs if not ref.perform_validation and not ref.needs_iterator_evaluation
         }
-        return sorted(stored_slot_idxs - iter_arg_slot_idxs)
+        return sorted((stored_slot_idxs | validated_slot_idxs) - iter_arg_slot_idxs)
 
     def set_gc(self, gc: bool) -> None:
         if gc:
@@ -268,6 +285,8 @@ class ExprEvalCtx:
         for row in rows:
             is_undecoded = (row.vals[image_slot_idxs] == None) & (row.file_paths[image_slot_idxs] != None)
             row.has_val[image_slot_idxs] &= ~is_undecoded
+            # an earlier ExprEvalNode may have computed the slot, eg, a cast that a MediaValidation reads
+            row.is_scheduled[image_slot_idxs] &= ~is_undecoded
 
         # Stack has_val for vectorized computation
         # Shape: (num_rows, num_slots)
@@ -280,7 +299,7 @@ class ExprEvalCtx:
         # Vectorized missing_dependents computation
         # missing_dependents[slot] = count of unevaluated eval_ctx slots that depend on 'slot'
         # Uses missing_slots, consistent with dispatch()
-        dependencies = self.row_builder.dependencies  # (num_slots, num_slots)
+        dependencies = self.dependencies  # (num_slots, num_slots)
         new_missing_dependents = new_missing_slots.astype(np.int16) @ dependencies.astype(
             np.int16
         )  # (num_rows, num_slots)

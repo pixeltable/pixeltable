@@ -90,7 +90,12 @@ docs.delete(where=docs.id == 3)
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.
-- Known issue (PXT-1749): an insert from a query leaves the computed columns of the new rows null.
+- An insert from a query computes the computed columns and index values of the new rows, as a row insert does.
+- An insert from a query refuses a select list item whose type the column doesn't accept (`TYPE_MISMATCH`), before
+  the query runs: convert the value in the query, for example with `astype()`, which checks each value. A string can
+  go into a media column, and a `Binary` value into an image column; a `Json` value takes `astype()`.
+- As with `update()`, an insert from a query stores values of an accepted type without checking them, such as a UDF
+  result that doesn't match its JSON schema.
 - `if_exists='ignore'` skips each row whose primary key is already in the table and computes nothing for it.
 - `status.row_count_stats.skipped_rows` counts the skipped rows.
 - With `if_exists='ignore'`, a batch that repeats a new key inserts only the first of those rows.
@@ -196,7 +201,9 @@ cannot be added this way (see Primary keys above). On a table with rows, the new
 
 To make an unsupported change to the model itself, or to keep a changed input column non-nullable, give the model a
 new table name: `pxt schema update` creates a new table or view. Copy the rows of the old table into the new one with
-`insert()`, as in `new_t.insert(old_t.select(...))`.
+`insert()`, as in `new_t.insert(old_t.select(...))`. If the type of a column changed so that it no longer accepts
+the old values' type, the insert fails before it copies anything: convert the values in the query, for example with
+`astype()`.
 
 If `pxt schema update` refuses one change, it applies none of the changes of that `pxt.model_base()`; in an app file
 with several bases, the bases before it stay updated. Each table changes in its own transaction: an error while
