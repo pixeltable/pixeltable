@@ -296,6 +296,7 @@ class InsertableTableProxy(TableProxy):
         return_rows: bool,
     ) -> UpdateStatus:
         """Send a media-free file/directory/URL source to the daemon."""
+        from pixeltable.io.table_data_conduit import infer_source_format
         from pixeltable.service.proxy_protocol import LocalFile, encode_dir_tree
 
         local = parse_local_file_path(source)
@@ -311,6 +312,9 @@ class InsertableTableProxy(TableProxy):
                 )
         else:
             wire_source = LocalFile(str(local))
+            if source_format is None:
+                # the daemon's copy of the file keeps only the last extension of its name ('.gz' for 'data.csv.gz')
+                source_format = infer_source_format(source)
         return self._dispatch(
             'insert_source',
             {
