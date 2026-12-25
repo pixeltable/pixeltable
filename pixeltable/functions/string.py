@@ -166,15 +166,29 @@ def find(self: str, substr: str, start: int = 0, end: int | None = None) -> int:
 
 @find.to_sql
 def _(
-    self: sql.ColumnElement, substr: sql.ColumnElement, start: sql.ColumnElement, end: sql.ColumnElement | None = None
+    self: sql.ColumnElement,
+    substr: sql.ColumnElement,
+    start: sql.ColumnElement | None = None,
+    end: sql.ColumnElement | None = None,
 ) -> sql.ColumnElement:
-    sl = pxt.functions.string.slice._to_sql(self, start, end)
-    if sl is None:
-        return None
-
-    strpos = sql.func.strpos(sl, substr)
+    length = sql.func.char_length(self)
+    start = (start if start is not None else sql.literal(0)).cast(sql.types.INT)
+    start_idx = sql.case((start >= 0, start), else_=sql.func.greatest(length + start, 0))
+    if end is None:
+        end_idx: sql.ColumnElement = length
+        sl = sql.func.substr(self, start_idx + 1)
+    else:
+        end = end.cast(sql.types.INT)
+        # A NULL end searches to the end of the string, like end=None
+        end_idx = sql.case((end >= 0, end), (end < 0, sql.func.greatest(length + end, 0)), else_=length)
+        sl = sql.func.substr(self, start_idx + 1, sql.func.greatest(end_idx - start_idx, 0))
     return sql.case(
-        (strpos == 0, -1), (start >= 0, strpos + start - 1), else_=strpos + sql.func.char_length(self) + start - 1
+        # greatest(), least() and coalesce() skip NULLs and would turn a NULL argument into a number
+        (sql.or_(self.is_(None), substr.is_(None), start.is_(None)), sql.null()),
+        # strpos() finds an empty substr even in an empty slice
+        (sql.and_(substr == '', start_idx > sql.func.least(end_idx, length)), -1),
+        # Not a CASE on strpos(): Postgres would evaluate it twice
+        else_=sql.func.coalesce(sql.func.nullif(sql.func.strpos(sl, substr), 0) + start_idx - 1, -1),
     )
 
 
