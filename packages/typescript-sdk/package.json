@@ -1,12 +1,27 @@
 {
-  "name": "@pixeltable/sdk",
+  "name": "pixeltable",
   "version": "0.0.0-prototype",
-  "private": true,
   "description": "Pixeltable for TypeScript (prototype): class-based table schemas and typed expressions",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pixeltable/pixeltable.git",
+    "directory": "packages/typescript-sdk"
+  },
+  "homepage": "https://pixeltable.com/",
+  "keywords": [
+    "pixeltable",
+    "multimodal",
+    "database",
+    "ai",
+    "embeddings"
+  ],
   "type": "module",
+  "bin": {
+    "pxt": "bin/pxt.js"
+  },
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19"
   },
   "exports": {
     ".": {
@@ -31,12 +46,17 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && npm run generate && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p .",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "prepack": "node -e \"require('node:fs').copyFileSync('../../README.md', 'README.md')\""
   },
   "files": [
-    "dist"
+    "dist",
+    "bin"
   ],
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 import threading
 import types
 import typing
@@ -214,9 +215,14 @@ class Env:
         env = Env()
         try:
             env._set_up()
+            # before connecting, as for a caller of get(): a metadata upgrade imports the modules of stored UDFs, and
+            # working out a return type there can call get()
+            cls._instance = env
             if connect:
                 env.ensure_connected(reinit_db=reinit_db)
-            cls._instance = env
+        except BaseException:
+            cls._instance = None
+            raise
         finally:
             # Reset the initializing flag, even if setup fails.
             # This prevents the environment from being left in a broken state.
@@ -1019,16 +1025,27 @@ class Env:
         self.__register_package('yolox', library_name='pixeltable-yolox')
 
     def __register_package(self, package_name: str, library_name: str | None = None) -> None:
-        is_installed: bool
-        try:
-            is_installed = importlib.util.find_spec(package_name) is not None
-        except ModuleNotFoundError:
-            # This can happen if the parent of `package_name` is not installed.
-            is_installed = False
         self.__optional_packages[package_name] = PackageInfo(
-            is_installed=is_installed,
+            is_installed=self.__is_package_installed(package_name),
             library_name=library_name or package_name,  # defaults to package_name unless specified otherwise
         )
+
+    @staticmethod
+    def __is_package_installed(package_name: str) -> bool:
+        try:
+            return importlib.util.find_spec(package_name) is not None
+        except ModuleNotFoundError:
+            # This can happen if the parent of `package_name` is not installed.
+            return False
+
+    @staticmethod
+    def __install_command(library_name: str) -> str:
+        """The command that installs an optional package into this environment."""
+        # the TypeScript SDK's `npx pxt install` leaves this file in the environment it creates, which a user's own pip
+        # does not reach
+        if (Path(sys.prefix) / 'pixeltable-ts-sdk.json').is_file():
+            return f'npx pxt install {library_name}'
+        return f'pip install -U {library_name}'
 
     def require_binary(self, binary_name: str) -> None:
         if not shutil.which(binary_name):
@@ -1055,15 +1072,17 @@ class Env:
                 # We do this so that if a user gets an "optional library not found" error message, they can
                 # `pip install` the library and re-run the Pixeltable operation without having to restart
                 # their Python session.
-                package_info.is_installed = importlib.util.find_spec(package_name) is not None
+                package_info.is_installed = self.__is_package_installed(package_name)
                 if not package_info.is_installed:
                     # Still not found.
                     if not_installed_msg is None:
                         not_installed_msg = (
                             f'This feature requires the `{package_name}` package. To install it, run: '
-                            f'`pip install -U {package_info.library_name}`'
+                            f'`{self.__install_command(package_info.library_name)}`'
                         )
-                    raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
+                    error = excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, not_installed_msg)
+                    error.missing_package = package_name
+                    raise error
 
             if min_version is None:
                 return
@@ -1082,7 +1101,7 @@ class Env:
                     f'The installed version of package `{package_name}` is '
                     f'{".".join(str(v) for v in package_info.version)}, '
                     f'but version >={".".join(str(v) for v in min_version)} is required. '
-                    f'To fix this, run: `pip install -U {package_info.library_name}`',
+                    f'To fix this, run: `{self.__install_command(package_info.library_name)}`',
                 )
 
     def clear_tmp_dir(self) -> None:

@@ -100,7 +100,11 @@ def main() -> None:
         # importlib.metadata is stdlib; avoids importing pixeltable just to read its version
         print(f'pxt {importlib.metadata.version("pixeltable")}')
         sys.exit(0)
-    dispatch(sys.argv[1], sys.argv[2:])
+    try:
+        dispatch(sys.argv[1], sys.argv[2:])
+    except KeyboardInterrupt:
+        # as a shell reports a command that Ctrl-C ended
+        sys.exit(130)
 
 
 if __name__ == '__main__':

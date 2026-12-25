@@ -1,0 +1,109 @@
+name: typescript-sdk-installer
+
+# The TypeScript SDK's `npx pxt install` installs the Pixeltable CLI that `npx pxt` runs: micromamba, then Python and
+# ffmpeg from conda-forge, then Pixeltable. This downloads hundreds of megabytes, so it runs only when the installer or
+# the package changes.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - packages/typescript-sdk/bin/**
+      - packages/typescript-sdk/examples/films/**
+      - packages/typescript-sdk/package.json
+      - packages/typescript-sdk/src/installer.ts
+      - packages/typescript-sdk/src/register.ts
+      - packages/typescript-sdk/test/proxy/**
+      - pixeltable/catalog/model/schema.py
+      - pixeltable/catalog/model/typescript.py
+      - pixeltable/env.py
+      - pixeltable/func/function.py
+      - pixeltable/functions/huggingface.py
+      - pixeltable_cli/client/utils.py
+      - .github/workflows/typescript-sdk-installer.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # the wrapper generator imports Pixeltable; the environment that npx pxt install sets up is separate
+      - name: Install Pixeltable for the build
+        run: python -m pip install -e .
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build and pack
+        working-directory: packages/typescript-sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install the packed package in a new project
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          echo '{"name": "app", "private": true, "type": "module"}' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pixeltable-*.tgz
+      - name: npx pxt asks for npx pxt install, which installs the CLI
+        working-directory: ${{ runner.temp }}/app
+        env:
+          PXT_TS_PIN: -e ${{ github.workspace }}[serve]
+        run: |
+          if npx pxt --version 2> before.log; then
+            echo 'npx pxt ran before npx pxt install.'
+            exit 1
+          fi
+          grep 'Please install the Pixeltable CLI' before.log
+          npx pxt install
+          npx pxt --version
+      # without PXT_TS_PIN from here on: an installed CLI does not need it
+      - name: The environment has ffmpeg, and its first daemon start succeeds
+        working-directory: ${{ github.workspace }}/packages/typescript-sdk/test/proxy
+        env:
+          PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
+        run: |
+          "$RUNNER_TEMP/app/node_modules/pixeltable/cli/env/bin/ffmpeg" -version | head -1
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" schema check app.tsx
+          "$RUNNER_TEMP/app/node_modules/.bin/pxt" daemon stop
+      - name: The films example asks for the packages it needs, and runs on a local proxy once they are installed
+        working-directory: ${{ github.workspace }}/packages/typescript-sdk/examples/films
+        # bash, rather than the default bash -e, for pipefail
+        shell: bash
+        env:
+          PIXELTABLE_HOME: ${{ runner.temp }}/pxthome
+          # PyPI's torch for Linux brings CUDA, gigabytes that this does not use
+          PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+        run: |
+          # the example's file: dependency on the SDK, which the build step above built
+          npm install --no-audit --no-fund
+          pxt="$RUNNER_TEMP/app/node_modules/.bin/pxt"
+          "$pxt" localproxy start films
+          if "$pxt" schema update app.tsx pxt://local:films 2> "$RUNNER_TEMP/missing.log"; then
+            echo 'CLIP needed no package.'
+            exit 1
+          fi
+          grep 'run: `npx pxt install transformers`' "$RUNNER_TEMP/missing.log"
+          "$pxt" install transformers torch
+          "$pxt" localproxy stop films
+          "$pxt" localproxy start films
+          "$pxt" schema update app.tsx pxt://local:films
+          node --import pixeltable/register demo.ts pxt://local:films
+          "$pxt" localproxy delete films
+          "$pxt" daemon stop

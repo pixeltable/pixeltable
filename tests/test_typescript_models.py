@@ -1,12 +1,13 @@
 """Models from a TypeScript schema file, replayed through the Python DSL.
 
-The tests feed in the data that @pixeltable/sdk's exportModels() prints; Node evaluates a schema file only when the
+The tests feed in the data that the TypeScript SDK's exportModels() prints; Node evaluates a schema file only when the
 CLI reads one.
 """
 
 import datetime
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 
 import pixeltable as pxt
 from pixeltable.catalog.model import typescript
+from pixeltable.service import proxy_protocol
 
 from .utils import DatabaseRoot, get_image_files, pxt_raises
 
@@ -225,6 +227,15 @@ class TestTypescriptModels:
         )
         assert result.returncode == 0, result.stderr
 
+    def test_sdk_protocol_version(self) -> None:
+        """The TypeScript SDK speaks this Pixeltable's /rpc protocol version, which a daemon requires exactly."""
+        rpc = pathlib.Path(__file__).parent.parent / 'packages' / 'typescript-sdk' / 'src' / 'rpc.ts'
+        m = re.search(r'^export const PROTOCOL_VERSION = (\d+);$', rpc.read_text(encoding='utf-8'), re.MULTILINE)
+        assert m is not None, f'{rpc} declares no PROTOCOL_VERSION'
+        assert int(m[1]) == proxy_protocol.PROTOCOL_VERSION, (
+            f'{rpc} speaks protocol {m[1]}, and Pixeltable {proxy_protocol.PROTOCOL_VERSION}; update the SDK to match'
+        )
+
     def test_media_columns(self, db_root: DatabaseRoot) -> None:
         columns = [
             ['poster', {'type': {'type': 'image', 'nullable': True}, 'mediaValidation': 'on_read'}],
@@ -354,7 +365,22 @@ class TestTypescriptModels:
         monkeypatch.setenv('PATH', str(tmp_path))
         with pxt_raises(
             pxt.ErrorCode.INVALID_CONFIGURATION,
-            match=r'needs Node.js 22.18 or later on PATH, and found Node.js v20.19.0',
+            match=r'needs Node.js 22.19 or later on PATH, and found Node.js v20.19.0',
+        ):
+            typescript._export_models(tmp_path / 'app.ts', tmp_path)
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in for node is a shell script')
+    def test_missing_sdk_reported(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A project without the TypeScript SDK gets the npm command for it, rather than Node's message, which names a
+        package `pixeltable` as if the Python one were missing."""
+        node = tmp_path / 'node'
+        error = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'pixeltable' imported from /project/[eval1]"
+        node.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo v24.0.0 && exit\necho "{error}" >&2\nexit 1\n')
+        node.chmod(0o755)
+        monkeypatch.setenv('PATH', str(tmp_path))
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_SCHEMA,
+            match=r'app.ts: the Pixeltable TypeScript SDK is not installed .* run: `npm install pixeltable`',
         ):
             typescript._export_models(tmp_path / 'app.ts', tmp_path)
 
