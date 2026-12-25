@@ -840,10 +840,14 @@ class TestIndex:
 
         _ = reload_tester.run_query(img_t.select())
 
-    def test_view_indices(self, db_root: DatabaseRoot, local_embed: pxt.Function, reload_tester: ReloadTester) -> None:
+    def test_view_indices(
+        self, db_root: DatabaseRoot, local_embed: pxt.Function, reload_tester: ReloadTester, is_data_versioned: bool
+    ) -> None:
         p = db_root.make_catalog_path
         # Create a base table
-        t = pxt.create_table(p('t1'), {'n': pxt.Int | None, 's': pxt.String | None})
+        t = pxt.create_table(
+            p('t1'), {'n': pxt.Int | None, 's': pxt.String | None}, _is_data_versioned=is_data_versioned
+        )
         sentences = get_sentences(20)
         status = t.insert({'n': i, 's': s} for i, s in enumerate(sentences))
         validate_update_status(status, 20)
@@ -1282,9 +1286,49 @@ class TestIndex:
                 t2.drop_index(**drop_kwargs)  # type: ignore[arg-type]
         assert set(btree_idxs(t2).values()) == {'id', 'b', 'c'}
 
-    def test_btree_index_on_view(self, db_root: DatabaseRoot) -> None:
+    def test_view_embedding_index_maintenance(
+        self, db_root: DatabaseRoot, local_embed: pxt.Function, is_data_versioned: bool
+    ) -> None:
+        """An embedding index on a view's computed column stays equivalent to one built from scratch as rows are
+        updated in place, enter the view and leave it.
+        """
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('view_base'), {'id': pxt.Int | None, 'name': pxt.String | None})
+        sentences = get_sentences(12)
+        t = pxt.create_table(
+            p('t'),
+            {'id': pxt.Int, 'n': pxt.Int, 's': pxt.String},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.insert({'id': i, 'n': i, 's': sentences[i]} for i in range(10))
+
+        def create_view(name: str) -> pxt.Table:
+            v = pxt.create_view(p(name), t.where(t.n % 2 == 0), additional_columns={'s2': t.s + '.'})
+            v.add_embedding_index('s2', string_embed=local_embed)
+            return v
+
+        v = create_view('v')
+        t.update({'s': sentences[11]}, where=t.id == 0)  # stays in the view, with a new indexed value
+        t.update({'n': 3}, where=t.id == 2)  # leaves the view
+        t.update({'n': 4}, where=t.id == 1)  # enters the view
+        fresh = create_view('fresh')
+
+        query = sentences[11] + '.'
+
+        def similarities(v: pxt.Table) -> list[tuple[int, float]]:
+            res = v.select(v.id, sim=v.s2.similarity(string=query)).order_by(v.id).collect()
+            return list(zip(res['id'], res['sim']))
+
+        expected = similarities(fresh)
+        assert [id for id, _ in expected] == [0, 1, 4, 6, 8]
+        assert similarities(v) == pytest.approx(expected)
+        assert v.order_by(v.s2.similarity(string=query), asc=False).limit(1).collect()['id'] == [0]
+
+    def test_btree_index_on_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        t = pxt.create_table(
+            p('view_base'), {'id': pxt.Int | None, 'name': pxt.String | None}, _is_data_versioned=is_data_versioned
+        )
         t.insert([{'id': i, 'name': f'n{i}'} for i in range(10)])
 
         v = pxt.create_view(p('view_v'), t)
@@ -1298,6 +1342,11 @@ class TestIndex:
         # view's index is maintained as base table changes
         t.insert([{'id': 10, 'name': 'n10'}])
         assert v.where(v.id2 == 20).collect()['id'] == [10]
+        t.update({'id': 30}, where=t.id == 10)
+        assert v.where(v.id2 == 20).count() == 0
+        assert v.where(v.id2 == 60).collect()['id'] == [30]
+        t.delete(where=t.id == 3)
+        assert v.where(v.id2 == 6).count() == 0
 
         for ie in ('error', 'ignore'):
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='belongs to a base table'):

@@ -172,8 +172,10 @@ class TestCatalog:
         _ = t.select(t.b).collect()
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
-    def test_finalize_pending_ops_non_retriable_error(self, uses_db: None, fault_injection: None) -> None:
-        t = pxt.create_table('test', {'a': pxt.Int | None})
+    def test_finalize_pending_ops_non_retriable_error(
+        self, uses_db: None, fault_injection: None, is_data_versioned: bool
+    ) -> None:
+        t = pxt.create_table('test', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         # Fail the last operation of view creation. The catalog must abort creation and undo the completed operations.
         exc = Exception('injected')
         fault = ExceptionFault(exc, recurring=True)
@@ -187,6 +189,14 @@ class TestCatalog:
         ls = pxt.ls()
         assert len(ls) == 1, ls
         assert ls['Name'].iloc[0] == 'test', ls
+
+        # the base remains writable, and a later view creation succeeds and receives the base's writes
+        get_runtime().fault_manager.remove_fault(FaultLocation.CATALOG_LOAD_VIEW_OP_EXEC)
+        t.insert([{'a': 1}])
+        v = pxt.create_view('view', t.where(t.a > 0))
+        t.insert([{'a': 2}])
+        t.update({'a': 0}, where=t.a == 1)
+        assert v.select(v.a).collect()['a'] == [2]
 
     @pytest.mark.db_roots('local', reason='recovers transparently when the server drops the pooled db connections')
     def test_dropped_connection(self, uses_db: None) -> None:
@@ -259,13 +269,15 @@ class TestCatalog:
         assert result[0] == {'a': 1, 'b': 2}
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
-    def test_create_view_stale_base_tv_after_txn_failure(self, uses_db: None, fault_injection: None) -> None:
+    def test_create_view_stale_base_tv_after_txn_failure(
+        self, uses_db: None, fault_injection: None, is_data_versioned: bool
+    ) -> None:
         """
         Verifies bug fix: due to an error in view creation, Catalog would fail to invalidate a modified but not
         persisted TableVersion. Later that would result in Pixeltable acting on that stale TableVersion, which can cause
         various sorts of issues including a data corruption.
         """
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
 
         injected_exc = Exception('injected error')
 
@@ -341,13 +353,13 @@ class TestCatalog:
             _ = pxt.get_table(name)
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
-    def test_drop_view_concurrent_insert(self, uses_db: None, fault_injection: None) -> None:
+    def test_drop_view_concurrent_insert(self, uses_db: None, fault_injection: None, is_data_versioned: bool) -> None:
         """
         Thread 0 drops a view and pauses during finalization while holding no locks. Thread 1 inserts into the base
         table, finishing the pending view drop before inserting. The insert must succeed; it previously failed
         with a "table not found" error.
         """
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         _ = pxt.create_view('v', base)
         block_in_finalize = BlockFault()
 
@@ -366,15 +378,19 @@ class TestCatalog:
 
         assert base.count() == 1
         assert pxt.get_table('v', if_not_exists='ignore') is None
+        base.update({'a': 2})
+        assert base.select(base.a).collect()['a'] == [2]
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
-    def test_drop_base_finalized_before_view(self, uses_db: None, fault_injection: None) -> None:
+    def test_drop_base_finalized_before_view(
+        self, uses_db: None, fault_injection: None, is_data_versioned: bool
+    ) -> None:
         """
         The view chain is root -> base -> v. Thread 0 drops base and v, then pauses while finalizing v's drop,
         holding no locks. Thread 1 inserts into root and finishes dropping base, leaving v's drop unfinished.
         Thread 0 must then finish dropping v even though base is gone.
         """
-        root = pxt.create_table('root', {'a': pxt.Int | None})
+        root = pxt.create_table('root', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         base = pxt.create_view('base', root)
         _ = pxt.create_view('v', base)
         block_in_finalize = BlockFault()
@@ -397,6 +413,8 @@ class TestCatalog:
 
         assert pxt.list_tables() == ['root']
         assert root.list_views() == []
+        root.update({'a': 2})
+        assert root.select(root.a).collect()['a'] == [2]
 
 
 class Outcome(enum.Enum):
@@ -716,11 +734,13 @@ class TestLocking:
         assert len(result) == 1
         assert 'b' in result[0].columns()
 
-    def test_base_write_blocks_view_schema_change(self, uses_db: None, fault_injection: None) -> None:
+    def test_base_write_blocks_view_schema_change(
+        self, uses_db: None, fault_injection: None, is_data_versioned: bool
+    ) -> None:
         """A base-table write must block schema changes on its mutable views."""
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view('v', base)
-        other_base = pxt.create_table('other_base', {'a': pxt.Int | None})
+        other_base = pxt.create_table('other_base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         other_v = pxt.create_view('other_v', other_base)
         fault = BlockFault(filter=lambda kwargs: kwargs['op_class'] is TblOpClass.DATA_WRITE)
         b_expr, other_expr = v.a + 1, other_v.a + 1
@@ -750,9 +770,11 @@ class TestLocking:
         res = v2.select(v2.a, v2.b).collect()
         assert len(res) == 1 and res[0]['b'] == 2, res
 
-    def test_base_tabl_write_blocks_create_view(self, uses_db: None, fault_injection: None) -> None:
+    def test_base_tabl_write_blocks_create_view(
+        self, uses_db: None, fault_injection: None, is_data_versioned: bool
+    ) -> None:
         """create_view() must wait for a base-table write and include the inserted row."""
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         fault = BlockFault(filter=lambda kwargs: kwargs['op_class'] is TblOpClass.DATA_WRITE)
 
         (
@@ -771,13 +793,16 @@ class TestLocking:
             .execute()
         )
 
-        assert pxt.get_table('v').count() == 1
+        v = pxt.get_table('v')
+        assert v.count() == 1
+        base.update({'a': 2})
+        assert v.select(v.a).collect()['a'] == [2]
 
     def test_stale_lock_set_view_added(
-        self, uses_db: None, fault_injection: None, telemetry_recorder: RecordingSubscriber
+        self, uses_db: None, fault_injection: None, telemetry_recorder: RecordingSubscriber, is_data_versioned: bool
     ) -> None:
         """A base table write's tentative lock set is invalidated by a concurrent view creation."""
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         fault = BlockFault(filter=lambda kwargs: kwargs['op_class'] is TblOpClass.DATA_WRITE)
 
         def create_view() -> None:
@@ -803,12 +828,14 @@ class TestLocking:
         v2 = pxt.get_table('v')
         res = v2.select(v2.a, v2.b).collect()
         assert len(res) == 1 and res[0]['b'] == 2, res
+        base.update({'a': 5})
+        assert v2.select(v2.b).collect()['b'] == [6]
 
     def test_stale_lock_set_view_dropped(
-        self, uses_db: None, fault_injection: None, telemetry_recorder: RecordingSubscriber
+        self, uses_db: None, fault_injection: None, telemetry_recorder: RecordingSubscriber, is_data_versioned: bool
     ) -> None:
         """A base write must retry if a view in its tentative lock set is dropped before lock acquisition."""
-        base = pxt.create_table('base', {'a': pxt.Int | None})
+        base = pxt.create_table('base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         pxt.create_view('v', base)
         fault = BlockFault(filter=lambda kwargs: kwargs['op_class'] is TblOpClass.DATA_WRITE)
 
@@ -830,16 +857,20 @@ class TestLocking:
 
         assert base.count() == 1
         assert pxt.get_table('v', if_not_exists='ignore') is None
+        base.update({'a': 2})
+        assert base.select(base.a).collect()['a'] == [2]
 
-    def test_cold_cache(self, uses_db: None, telemetry_recorder: RecordingSubscriber) -> None:
+    def test_cold_cache(self, uses_db: None, telemetry_recorder: RecordingSubscriber, is_data_versioned: bool) -> None:
         """Operations with an empty cache must lock and reach every affected table."""
         pxt.create_dir('d1')
         pxt.create_dir('d2')
-        base = pxt.create_table('d1/base', {'a': pxt.Int | None})
+        base = pxt.create_table('d1/base', {'a': pxt.Int | None}, _is_data_versioned=is_data_versioned)
         base.insert([{'a': 1}])
         v1 = pxt.create_view('d2/v1', base, additional_columns={'b': base.a + 1})
         pxt.create_view('d2/v2', v1, additional_columns={'c': v1.b + 1})
-        pxt.create_snapshot('d2/s', base, additional_columns={'d': base.a + 10})
+        # an operational table can't have snapshots
+        if is_data_versioned:
+            pxt.create_snapshot('d2/s', base, additional_columns={'d': base.a + 10})
 
         # a write through a handle obtained before the cache was emptied, so not even the target is cached
         reload_catalog()
@@ -847,8 +878,16 @@ class TestLocking:
         v2 = pxt.get_table('d2/v2')
         res = v2.select(v2.a, v2.b, v2.c).order_by(v2.a).collect()
         assert list(zip(res['a'], res['b'], res['c'])) == [(1, 2, 3), (2, 3, 4)]
-        s = pxt.get_table('d2/s')
-        assert s.select(s.d).collect()['d'] == [11]
+        if is_data_versioned:
+            s = pxt.get_table('d2/s')
+            assert s.select(s.d).collect()['d'] == [11]
+
+        # an update through the stale handle
+        reload_catalog()
+        base.update({'a': 3}, where=base.a == 2)
+        v2 = pxt.get_table('d2/v2')
+        res = v2.select(v2.a, v2.b, v2.c).order_by(v2.a).collect()
+        assert list(zip(res['a'], res['b'], res['c'])) == [(1, 2, 3), (3, 4, 5)]
 
         # a schema change on the base
         reload_catalog()
@@ -856,7 +895,7 @@ class TestLocking:
         t.add_computed_column(x=t.a * 10)
         v2 = pxt.get_table('d2/v2')
         res = v2.select(v2.a, v2.x).order_by(v2.a).collect()
-        assert list(zip(res['a'], res['x'])) == [(1, 10), (2, 20)]
+        assert list(zip(res['a'], res['x'])) == [(1, 10), (3, 30)]
 
         # dropping the base drops its views and snapshot
         reload_catalog()

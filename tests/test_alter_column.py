@@ -80,11 +80,12 @@ class TestAlterColumn:
         ):
             t.alter_column('id', type_=pxt.Int | None)
 
-    # views of an operational table are not supported yet (PXT-1101)
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
-    def test_alter_column_nullable_view_dependents(self, db_root: DatabaseRoot, do_reload_catalog: bool) -> None:
+    def test_alter_column_nullable_view_dependents(
+        self, db_root: DatabaseRoot, do_reload_catalog: bool, is_data_versioned: bool
+    ) -> None:
         p = db_root.make_catalog_path
-        t = pxt.create_table(p('test_tbl'), {'id': pxt.Int, 'd': pxt.Json})
+        t = pxt.create_table(p('test_tbl'), {'id': pxt.Int, 'd': pxt.Json}, _is_data_versioned=is_data_versioned)
         v = pxt.create_view(p('test_view'), t)
         v.add_computed_column(b=v.d.b)
         t.alter_column('d', type_=pxt.Json | None)
@@ -95,9 +96,10 @@ class TestAlterColumn:
 
         # a non-nullable computed column of a view blocks the change, but not one of a snapshot or of a view over one
         v.add_computed_column(next_id=v.id + 1)
-        snap_view = pxt.create_view(p('snap_view'), pxt.create_snapshot(p('snap'), t))
-        snap_view.add_computed_column(next_id=snap_view.id + 1)
-        pxt.create_snapshot(p('snap_with_col'), t, additional_columns={'next_id': t.id + 1})
+        if is_data_versioned:
+            snap_view = pxt.create_view(p('snap_view'), pxt.create_snapshot(p('snap'), t))
+            snap_view.add_computed_column(next_id=snap_view.id + 1)
+            pxt.create_snapshot(p('snap_with_col'), t, additional_columns={'next_id': t.id + 1})
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"'id' cannot become nullable: non-nullable columns depend on it"
         ) as info:
@@ -385,8 +387,10 @@ class TestAlterColumn:
         # reading u evaluates its expression, so this is also what says the altered one was stored correctly
         assert t.select(t.u, t.s).collect()[0] == {'u': 10, 's': 11}
 
-    def test_alter_computed_column_on_view(self, db_root: DatabaseRoot) -> None:
-        t = pxt.create_table(db_root.make_catalog_path('test_tbl'), {'n': pxt.Int})
+    def test_alter_computed_column_on_view(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        t = pxt.create_table(
+            db_root.make_catalog_path('test_tbl'), {'n': pxt.Int}, _is_data_versioned=is_data_versioned
+        )
         t.add_computed_column(c=t.n * 2)
         v = pxt.create_view(db_root.make_catalog_path('test_view'), t, additional_columns={'d': t.c + 1})
         validate_update_status(t.insert(n=1), 2)

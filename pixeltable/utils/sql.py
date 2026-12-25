@@ -14,6 +14,16 @@ if TYPE_CHECKING:
     import pixeltable.type_system as ts
 
 
+# bind parameters per key lookup statement; Postgres allows at most 65535, and the from clause binds some as well.
+# Postgres also expands a multi-column IN list into one OR branch per key, and too many exceed its stack depth limit.
+_MAX_KEY_LOOKUP_BIND_PARAMS = 10_000
+
+
+def max_keys_per_lookup(num_key_cols: int) -> int:
+    """Return the maximum number of keys in a `(key cols) IN (...)` list of a single statement."""
+    return _MAX_KEY_LOOKUP_BIND_PARAMS // num_key_cols
+
+
 def log_stmt(logger: logging.Logger, stmt: sql.sql.ClauseElement) -> None:
     logger.debug(f'executing {stmt.compile(dialect=postgresql.dialect())}')
 
