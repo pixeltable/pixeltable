@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 import pixeltable as pxt
@@ -28,10 +30,38 @@ def skip_test_if_no_openllm() -> None:
         pytest.skip('OpenLLM daemon is not reachable.')
 
 
+def test_embedding_index_dimensions(uses_db: None) -> None:
+    from pixeltable.functions.openllm import embeddings
+
+    # An empty table checks fixed-size index creation without calling the provider.
+    t = pxt.create_table('test_index', {'text': pxt.String})
+    embed = embeddings.using(model='custom-model', model_kwargs={'dimensions': 256, 'user': 'pixeltable'})
+    t.add_embedding_index('text', idx_name='text_idx', embedding=embed)
+    assert t.get_metadata()['indexes']['text_idx']['index_type'] == 'embedding'
+
+
 @pytest.mark.expensive
 @pytest.mark.skip_merge_queue
 @rerun_on_network_error()
 class TestOpenLLM:
+    def test_embeddings(self, uses_db: None) -> None:
+        model = os.environ.get('OPENLLM_EMBEDDING_MODEL')
+        if not model:
+            pytest.skip('Set OPENLLM_EMBEDDING_MODEL to a configured model that supports 256 dimensions.')
+        skip_test_if_no_openllm()
+        from pixeltable.functions.openllm import embeddings
+
+        t = pxt.create_table('test_embeddings', {'text': pxt.String})
+        embed = embeddings.using(model=model, model_kwargs={'dimensions': 256})
+        t.add_computed_column(vector=embed(t.text))
+        t.add_embedding_index('text', embedding=embed)
+        text = 'An apple grows on a tree.'
+        validate_update_status(t.insert([{'text': text}, {'text': 'Saturn has rings.'}]), 2)
+        for row in t.collect():
+            assert row['vector'].shape == (256,)
+        similarity = t.text.similarity(string=text)
+        assert t.order_by(similarity, asc=False).limit(1).collect()[0]['text'] == text
+
     def test_chat_completions(self, uses_db: None) -> None:
         skip_test_if_no_openllm()
         from pixeltable.functions.openllm import chat_completions
