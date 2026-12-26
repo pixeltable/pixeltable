@@ -6,6 +6,7 @@ import dataclasses
 import datetime
 import enum
 import hashlib
+import importlib.metadata
 import io
 import json
 import logging
@@ -675,6 +676,28 @@ def _locked_pixeltable(project_dir: Path) -> tuple[str, str] | None:
     return None
 
 
+def _installed_git_commit() -> str | None:
+    """The commit the pixeltable distribution was installed from by git, according to direct_url.json."""
+    try:
+        text = importlib.metadata.distribution('pixeltable').read_text('direct_url.json')
+    except (importlib.metadata.PackageNotFoundError, OSError, UnicodeDecodeError):
+        return None
+    if text is None:
+        return None
+    try:
+        direct_url = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    vcs_info = direct_url.get('vcs_info') if isinstance(direct_url, dict) else None
+    if not isinstance(vcs_info, dict) or vcs_info.get('vcs') != 'git':
+        return None
+    commit = vcs_info.get('commit_id')
+    if not isinstance(commit, str):
+        return None
+    match = _COMMIT.match(commit.lower())
+    return match.group(0) if match is not None else None
+
+
 def _check_locked_pixeltable(project_dir: Path) -> None:
     """A hosted image runs the pixeltable this CLI runs: the control plane takes this CLI's metadata version as
     the release's, and refuses a project whose lockfile pins another pixeltable."""
@@ -687,6 +710,8 @@ def _check_locked_pixeltable(project_dir: Path) -> None:
     commit_match = _COMMIT.match(version.partition('+')[2].lower())
     commit = commit_match.group(0) if commit_match else ''
     if kind == 'git':
+        # a release tag has no local segment; direct_url.json records the commit of a git install
+        commit = commit or _installed_git_commit() or ''
         matches = bool(commit) and (value.startswith(commit) or commit.startswith(value))
     else:
         matches = value.lower() == version.lower()
