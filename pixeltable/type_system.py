@@ -617,17 +617,19 @@ class ColumnType:
                 return
         self._validate_literal(val)
 
-    def validate_media(self, val: Any) -> None:
+    def validate_media(self, val: Any) -> PIL.Image.Image | None:
         """
-        Raise TypeError if val is not a path to a valid media file (or a valid in-memory byte sequence) for this type
+        Raise an error if val is not a path to a valid media file (or a valid in-memory byte sequence) for this type.
+        Return the decoded image if this is an ImageType, otherwise None.
         """
         if self.is_media_type():
             raise NotImplementedError(f'validate_media() not implemented for {self.__class__.__name__}')
+        return None
 
-    def validate_media_file(self, path: str, url: str) -> None:
-        """Validate the media file at path. If it was downloaded, the error message has its redacted url, not path."""
+    def validate_media_file(self, path: str, url: str) -> PIL.Image.Image | None:
+        """Call validate_media(path). If the file was downloaded, the error message has its redacted url, not path."""
         try:
-            self.validate_media(path)
+            return self.validate_media(path)
         except excs.Error as e:
             if parse_local_file_path(url) is not None:
                 raise
@@ -1825,14 +1827,24 @@ class ImageType(ColumnType):
             return
         self._validate_file_path(val)
 
-    def validate_media(self, val: Any) -> None:
+    def validate_media(self, val: Any) -> PIL.Image.Image:
         assert isinstance(val, (str, bytes))
+        desc = f'{len(val)} bytes' if isinstance(val, bytes) else val
         try:
-            with PIL.Image.open(io.BytesIO(val) if isinstance(val, bytes) else val):
-                pass
+            img = PIL.Image.open(io.BytesIO(val) if isinstance(val, bytes) else val)
         except PIL.UnidentifiedImageError:
-            desc = f'{len(val)} bytes' if isinstance(val, bytes) else val
             raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {desc}') from None
+        try:
+            img.load()
+        except Exception as e:
+            # the exception type depends on the image format
+            img.close()
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_DATA_FORMAT,
+                f'Not a valid image: {desc}: the decoder failed: {e}. Check that the file is complete, or '
+                're-encode it.',
+            ) from None
+        return img
 
 
 class VideoType(ColumnType):

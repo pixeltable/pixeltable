@@ -10,7 +10,7 @@ import psycopg
 import sqlalchemy as sql
 from sqlalchemy.dialects import postgresql
 
-from pixeltable import catalog, exceptions as excs, exprs, telemetry, telemetry_schemas
+from pixeltable import catalog, exceptions as excs, telemetry, telemetry_schemas
 from pixeltable.catalog.update_status import RowCountStats
 from pixeltable.env import Env
 from pixeltable.exec import ExecNode
@@ -561,7 +561,7 @@ class StoreBase:
                 ):
                     for row in row_batch:
                         if not exec_plan.ctx.ignore_errors:
-                            self._raise_eval_error(row, row_builder)
+                            row_builder.raise_eval_error(row)
                         # a row of an insert from a query can contain a stored error
                         if abort_on_exc and row.has_exc():
                             exc = row.get_first_exc()
@@ -613,21 +613,6 @@ class StoreBase:
             )
 
             return cols_with_excs, row_counts, (inserted_rows if return_rows else None)
-
-    def _raise_eval_error(self, row: exprs.DataRow, row_builder: exprs.RowBuilder) -> None:
-        """Raise the first error in row's output columns, except for errors read from the store.
-
-        ExprEvalNode raises every other error itself, but records a media validation error in the row.
-        """
-        if not row.has_exc():
-            return
-        for col, slot_idx in row_builder.table_columns.items():
-            exc = row.get_exc(slot_idx) if slot_idx is not None else None
-            if exc is None or isinstance(exc, exprs.StoredError):
-                continue
-            if isinstance(exc, excs.Error) and col.name is not None:
-                raise exc.with_message(f'Column {col.name!r}: {exc.message}')
-            raise exc
 
     def sql_insert(
         self,
@@ -805,7 +790,7 @@ class StoreBase:
                 with telemetry.span('pixeltable.store.build_rows', level=telemetry.DEBUG, rows=len(row_batch)):
                     for row in row_batch:
                         if not exec_plan.ctx.ignore_errors:
-                            self._raise_eval_error(row, row_builder)
+                            row_builder.raise_eval_error(row)
                         assert len(row.pk) == num_pk_cols
                         table_row, num_row_exc = row_builder.create_store_table_row(row, cols_with_excs, row.pk)
                         num_excs += num_row_exc

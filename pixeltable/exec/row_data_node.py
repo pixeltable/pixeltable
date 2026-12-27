@@ -4,24 +4,11 @@ from typing import Any, AsyncGenerator, Iterable, Iterator
 from pixeltable import catalog, exprs
 from pixeltable.utils import fault_injection
 from pixeltable.utils.fault_injection import FaultLocation
-from pixeltable.utils.local_store import TempStore
 
 from .data_row_batch import DataRowBatch
 from .exec_node import ExecNode
 
 _logger = logging.getLogger(__name__)
-
-
-def input_slot_val(col: catalog.Column, val: Any) -> Any:
-    """Return the DataRow slot value for val, a value of col.
-
-    Image bytes are saved to a TempStore file, and the slot value is its path.
-    """
-    if col.col_type.is_image_type() and isinstance(val, bytes):
-        # a validating ColumnRef checks only a slot with a file
-        filepath, _ = TempStore.save_media_object(val, col.tbl_handle.id, col.id, col.get_tbl().version, format=None)
-        return str(filepath)
-    return val
 
 
 class RowDataNode(ExecNode):
@@ -93,7 +80,7 @@ class RowDataNode(ExecNode):
             for col_name, val in input_row.items():
                 col_info = user_cols_by_name.get(col_name)
                 assert col_info is not None
-                output_row[col_info.slot_idx] = input_slot_val(col_info.col, val)
+                output_row.set_input_val(col_info.slot_idx, col_info.col, val)
                 input_slot_idxs.add(col_info.slot_idx)
 
             # set the remaining output slots to their default values (presently None)

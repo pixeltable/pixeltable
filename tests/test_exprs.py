@@ -3064,7 +3064,8 @@ class TestExprs:
         # An insert decodes each image file once on the cpu pool. The thread of a decode is not visible through the
         # API, so this test tracks PIL.Image.open().
         validate_update_status(t.insert({'img': f} for f in files), expected_rows=len(files))
-        assert sum(name.startswith('pxt-cpu') for name in open_thread_names) == len(files)
+        assert len(open_thread_names) == len(files)
+        assert all(name.startswith('pxt-cpu') for name in open_thread_names)
 
         # a query decodes each image once on the cpu pool, although two UDF calls read it
         open_thread_names.clear()
@@ -3079,7 +3080,8 @@ class TestExprs:
         open_thread_names.clear()
         res = t_on_read.select(out=t_on_read.img.rotate(90)).collect()
         assert len(res) == len(files)
-        assert sum(name.startswith('pxt-cpu') for name in open_thread_names) == len(files)
+        assert len(open_thread_names) == len(files)
+        assert all(name.startswith('pxt-cpu') for name in open_thread_names)
 
         # a UDF that returns the path of an image file stores that file unchanged
         res = t.select(src=t.img.localpath, stored=t.same_file.localpath).collect()

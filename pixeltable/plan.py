@@ -70,18 +70,15 @@ class UpdatePlan(NamedTuple):
     set_cols: list[Column]
 
 
-class UpdateRows(NamedTuple):
-    """The rows of an update and their new values.
-
-    RowUpdateNode writes the constants among the new values into each row, looked up by the row's key. The plan
-    evaluates the other new values against the old row.
-    """
+class UpdateParams(NamedTuple):
+    """The parameters needed to construct a plan for an update()/batch_update()."""
 
     where: sql.ColumnElement[bool]
     new_val_exprs: Mapping[Column, exprs.Expr]
-    const_exprs: Mapping[Column, exprs.Expr]  # the expr whose slot receives each constant from RowUpdateNode
-    key: exec.RowKey | None  # how vals_by_key identifies a row; None: every row has the key ()
-    vals_by_key: dict[tuple, dict[Column, Any]]  # row key -> the constants of the rows with that key
+    const_exprs: Mapping[Column, exprs.Expr]
+    is_rowid_key: bool  # if True, row_dicts has rowids as keys, otherwise values of pk_cols
+    pk_cols: list[Column]  # empty if is_rowid_key; without pk_cols, every row has the key ()
+    row_dicts: dict[tuple, dict[Column, Any]]  # row key -> the constants of the rows with that key
 
 
 class Analyzer:
@@ -827,11 +824,12 @@ class Planner:
         where_clause = sql.true() if where is None else where.sql_expr(exprs.SqlElementCache())
         # sql_expr() returns None only for a predicate that needs Python evaluation
         assert where_clause is not None
-        rows = UpdateRows(
+        rows = UpdateParams(
             where=where_clause,
             new_val_exprs=new_val_exprs,
             const_exprs=literals,
-            key=None,
+            is_rowid_key=False,
+            pk_cols=[],
             vals_by_key={(): {col: e.val for col, e in literals.items()}},
         )
         return cls._create_row_update_plan(tbl, rows, recompute_targets, return_rows, ignore_errors=True)
@@ -840,7 +838,7 @@ class Planner:
     def _create_row_update_plan(
         cls,
         tbl: catalog.TableVersionPath,
-        rows: UpdateRows,
+        rows: UpdateParams,
         recompute_targets: list[Column],
         return_rows: bool,
         ignore_errors: bool,
@@ -908,7 +906,7 @@ class Planner:
         is_data_versioned = target.is_data_versioned
         # RowUpdateNode reads a primary key from cell_vals, so the scan fetches the primary key columns even if they
         # aren't identity cols
-        scan_cols = [*identity_cols, *target.primary_key_columns()] if rows.key == 'pk' else identity_cols
+        scan_cols = [*identity_cols, *rows.pk_cols]
         sql_node = exec.SqlScanNode(
             tbl,
             row_builder,
@@ -927,8 +925,9 @@ class Planner:
             tbl,
             row_builder,
             col_slot_idxs,
-            rows.key,
-            rows.vals_by_key,
+            rows.is_rowid_key,
+            rows.pk_cols,
+            rows.row_dicts,
             cls._add_cell_reconstruction_node(analyzer.all_exprs, sql_col_refs, sql_node),
         )
         plan: exec.ExecNode = row_update_node
@@ -1142,18 +1141,19 @@ class Planner:
         """
         assert isinstance(tbl, catalog.TableVersionPath)
         target = tbl.tbl_version.get()  # the one we need to update
+        is_rowid_key = len(rowids) > 0
+        pk_cols = [] if is_rowid_key else target.primary_key_columns()
         sa_key_cols: list[sql.Column]
         key_vals: list[tuple]
-        if len(rowids) > 0:
+        if is_rowid_key:
             sa_key_cols = target.store_tbl.rowid_columns()
             key_vals = rowids
         else:
-            pk_cols = target.primary_key_columns()
             sa_key_cols = [c.sa_col for c in pk_cols]
             key_vals = [tuple(row[col].val for col in pk_cols) for row in batch]
 
         assigned_cols = batch[0].keys() - target.primary_key_columns()
-        rows = UpdateRows(
+        rows = UpdateParams(
             where=sql.tuple_(*sa_key_cols).in_(key_vals),
             # the new values get the on-write media validation of insert() inputs
             new_val_exprs={
@@ -1163,7 +1163,8 @@ class Planner:
                 for col in assigned_cols
             },
             const_exprs={col: exprs.ColumnRef(col.column_version_md()) for col in assigned_cols},
-            key='rowid' if len(rowids) > 0 else 'pk',
+            is_rowid_key=is_rowid_key,
+            pk_cols=pk_cols,
             vals_by_key={key: {col: row[col].val for col in assigned_cols} for key, row in zip(key_vals, batch)},
         )
         return cls._create_row_update_plan(tbl, rows, [], return_rows, ignore_errors=False)

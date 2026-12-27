@@ -432,7 +432,7 @@ class TableProxy(Table):
     ) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('update')
-        bound_args['rows'] = list(rows)
+        bound_args['rows'] = self._convert_local_paths(rows)
         return self._dispatch('batch_update', bound_args)
 
     def recompute_columns(

@@ -3,10 +3,9 @@ from __future__ import annotations
 import abc
 import builtins
 import datetime
-import io
 import logging
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
 from uuid import UUID
 
 import pandas as pd
@@ -26,7 +25,7 @@ from pixeltable.metadata.utils import MetadataUtils
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
-from pixeltable.utils import image as image_utils, parse_local_file_path
+from pixeltable.utils import parse_local_file_path
 from pixeltable.utils.formatter import Formatter
 from pixeltable.utils.http import download_media
 
@@ -1198,7 +1197,6 @@ class LocalTable(Table):
                 # TODO(PXT-1884): validate the bytes of every media type
                 if isinstance(val, bytes) and col.col_type.is_image_type() and validate:
                     col.col_type.validate_media(val)
-                    self._validate_image_data(io.BytesIO(val))
                 elif isinstance(val, str):
                     path = parse_local_file_path(val)
                     if path is None:
@@ -1208,20 +1206,8 @@ class LocalTable(Table):
                             path = file_cache.add(col.get_tbl().id, col.id, val, download_media(val))
                     if validate:
                         col.col_type.validate_media_file(str(path), val)
-                        if col.col_type.is_image_type():
-                            self._validate_image_data(str(path))
             except excs.Error as e:
                 raise e.with_message(f'Column {col.name!r}: {e.message}') from None
-
-    def _validate_image_data(self, fp: str | IO[bytes]) -> None:
-        """Decode the image in fp; ImageType.validate_media() reads only the header."""
-        try:
-            image_utils.load(fp)
-        except Exception as e:
-            raise excs.RequestError(
-                excs.ErrorCode.INVALID_DATA_FORMAT,
-                f'Not a valid image: the decoder failed: {e}. Check that the file is complete, or re-encode it.',
-            ) from None
 
     @telemetry.spanned('pixeltable.batch_update', set_current=True)
     def batch_update(

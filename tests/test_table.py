@@ -2554,6 +2554,32 @@ class TestTable:
         rows = [{'media': r['img'], 'is_bad_media': r['is_bad_image']} for r in rows]
         self.check_bad_media(p, rows, pxt.Image, validate_local_path=False)
 
+    def test_validate_truncated_image(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
+        """An image with a valid header and incomplete pixel data is invalid."""
+        p = db_root.make_catalog_path
+        img_path = get_image_files()[0]
+        truncated_path = tmp_path / 'truncated.jpg'
+        truncated_path.write_bytes(Path(img_path).read_bytes()[:-1000])
+        msg = 'Not a valid image: .*: the decoder failed: image file is truncated'
+
+        t = pxt.create_table(p('on_write'), {'img': pxt.Image | None}, media_validation='on_write')
+        t.add_computed_column(w=t.img.width)
+        for val in (str(truncated_path), truncated_path.read_bytes()):
+            with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': {msg}"):
+                t.insert([{'img': img_path}, {'img': val}])
+        assert t.count() == 0
+        status = t.insert([{'img': str(truncated_path)}], on_error='ignore')
+        assert status.num_excs == 2
+        row = t.select(t.img, t.w, msg=t.img.errormsg).collect()[0]
+        assert row['img'] is None and row['w'] is None
+        assert re.match(msg, row['msg']) is not None
+
+        t = pxt.create_table(p('on_read'), {'id': pxt.Int, 'img': pxt.Image | None}, media_validation='on_read')
+        validate_update_status(t.insert([{'id': 0, 'img': img_path}, {'id': 1, 'img': str(truncated_path)}]))
+        rows = t.select(t.img).order_by(t.id).collect()
+        assert rows[0]['img'].size == PIL.Image.open(img_path).size
+        assert rows[1]['img'] is None
+
     def test_validate_video(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         files = get_video_files(include_bad_video=True)
@@ -3665,8 +3691,8 @@ class TestTable:
             (png_bytes.getvalue(), (31, 17)),
             (None, None),
         ]
-        if db_root.id == 'local':
-            # TODO(PXT-1720): proxy and hosted update() and batch_update() upload local files
+        if db_root.id == 'local' or method == 'batch_update':
+            # TODO(PXT-1720): proxy and hosted update() uploads local files
             new_vals.insert(1, (img_path, img_size))
         prev_size: tuple[int, int] | None = img_size
         for val, size in new_vals:
@@ -3708,15 +3734,15 @@ class TestTable:
         if media_validation == 'on_write' or method == 'batch_update':
             # with on_read validation, the error is in a computed column that reads the image
             err_col = 'img' if media_validation == 'on_write' else '(w|wn|url)'
-            truncated_code = (
-                pxt.ErrorCode.INVALID_DATA_FORMAT if method == 'update' else pxt.ErrorCode.UNSUPPORTED_OPERATION
-            )
             for bad_val, msg in bad_vals:
                 with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column '{err_col}': {msg}"):
                     update_row(img=bad_val)
             if media_validation == 'on_write':
                 # the header of a truncated image is valid
-                with pxt_raises(truncated_code, match='image file is truncated'):
+                with pxt_raises(
+                    pxt.ErrorCode.INVALID_DATA_FORMAT,
+                    match=r"Column 'img': Not a valid image: .*image file is truncated",
+                ):
                     update_row(img=png_bytes.getvalue()[:-30])
             assert t.select(t.url, t.w).collect()[0] == {'url': img_url, 'w': url_img_size[0]}
         else:
@@ -3792,8 +3818,8 @@ class TestTable:
                 doc_paths[1],
             )
         ]
-        if db_root.id == 'local':
-            # TODO(PXT-1720): proxy and hosted update() and batch_update() upload local files
+        if db_root.id == 'local' or method == 'batch_update':
+            # TODO(PXT-1720): proxy and hosted update() uploads local files
             new_vals.append((video_paths[0], video_paths[0], doc_paths[0], doc_paths[0]))
         for video, video_path, doc, doc_path in new_vals:
             validate_update_status(update_row(video=video, doc=doc), expected_rows=1)
@@ -3823,8 +3849,6 @@ class TestTable:
         """batch_update(if_not_exists='insert') stores the media of new rows and of existing rows."""
         p = db_root.make_catalog_path
         img_paths = get_image_files()[:3]
-        # TODO(PXT-1720): proxy and hosted update() and batch_update() upload local files
-        imgs = img_paths if db_root.id == 'local' else [sample_file_server.url(f, db_root) for f in img_paths]
         t = pxt.create_table(
             p('posters'),
             {'item_id': pxt.String, 'img': pxt.Image},
@@ -3833,9 +3857,11 @@ class TestTable:
         )
         t.add_computed_column(w=t.img.width)
 
-        validate_update_status(t.batch_update([{'item_id': 'a', 'img': imgs[0]}], if_not_exists='insert'))
+        validate_update_status(t.batch_update([{'item_id': 'a', 'img': img_paths[0]}], if_not_exists='insert'))
         validate_update_status(
-            t.batch_update([{'item_id': 'a', 'img': imgs[1]}, {'item_id': 'b', 'img': imgs[2]}], if_not_exists='insert')
+            t.batch_update(
+                [{'item_id': 'a', 'img': img_paths[1]}, {'item_id': 'b', 'img': img_paths[2]}], if_not_exists='insert'
+            )
         )
         rows = t.select(t.item_id, t.img, t.w).order_by(t.item_id).collect()
         assert [row['item_id'] for row in rows] == ['a', 'b']
@@ -3851,7 +3877,8 @@ class TestTable:
                 pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': Not a valid image: {re.escape(bad_img)}"
             ):
                 t.batch_update(
-                    [{'item_id': good_id, 'img': imgs[0]}, {'item_id': bad_id, 'img': bad_img}], if_not_exists='insert'
+                    [{'item_id': good_id, 'img': img_paths[0]}, {'item_id': bad_id, 'img': bad_img}],
+                    if_not_exists='insert',
                 )
             assert t.select(t.w).order_by(t.item_id).collect()['w'] == rows['w']
 

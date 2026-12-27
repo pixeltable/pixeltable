@@ -558,9 +558,15 @@ class ColumnRef(Expr):
                 return
 
             try:
-                col.col_type.validate_media_file(
-                    data_row.file_paths[unvalidated_slot_idx], data_row.file_urls[unvalidated_slot_idx]
-                )
+                # ImageLoadEvaluator usually decodes the image before this call; a decoded image is valid
+                is_decoded = col.col_type.is_image_type() and data_row.vals[unvalidated_slot_idx] is not None
+                if not is_decoded:
+                    img = col.col_type.validate_media_file(
+                        data_row.file_paths[unvalidated_slot_idx], data_row.file_urls[unvalidated_slot_idx]
+                    )
+                    if img is not None:
+                        # without a value in this slot, DataRow.__getitem__() would decode the file again
+                        data_row.vals[unvalidated_slot_idx] = img
                 # access the value only after successful validation
                 val = data_row[unvalidated_slot_idx]
                 data_row.vals[self.slot_idx] = val

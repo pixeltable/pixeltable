@@ -10,7 +10,6 @@ from pixeltable import catalog, exprs
 
 from .data_row_batch import DataRowBatch
 from .exec_node import ExecNode
-from .row_data_node import input_slot_val
 
 if TYPE_CHECKING:
     from pixeltable.io.data_sources import SqlDataSource
@@ -84,7 +83,7 @@ class SqlDataNode(ExecNode):
                         f'Error in column {col.name}: expected non-None value. {catalog.globals.NULLABLE_HINT}',
                         guide='tables',
                     )
-                output_row[col_info.slot_idx] = input_slot_val(col, val)
+                output_row.set_input_val(col_info.slot_idx, col, val)
             for slot_idx in self._unmapped_slot_idxs:
                 output_row[slot_idx] = None
             output_batch.add_row(output_row)

@@ -15,7 +15,7 @@ from pixeltable.row import CellError, RowBatch
 from pixeltable.type_system import ColumnType
 from pixeltable.utils.misc import non_none_dict_factory
 
-from .data_row import DataRow
+from .data_row import DataRow, StoredError
 from .expr import Expr, ExprScope
 from .expr_dict import ExprDict
 from .expr_set import ExprSet
@@ -504,6 +504,21 @@ class RowBuilder:
         data_row.set_exc(slot_idx, exc)
         for idx in self._exc_dependents[slot_idx]:
             data_row.set_exc(idx, exc)
+
+    def raise_eval_error(self, data_row: DataRow) -> None:
+        """Raise the first error in data_row's table columns, except for errors read from the store.
+
+        ExprEvalNode raises every other error itself, but records a media validation error in the row.
+        """
+        if not data_row.has_exc():
+            return
+        for col, slot_idx in self.table_columns.items():
+            exc = data_row.get_exc(slot_idx) if slot_idx is not None else None
+            if exc is None or isinstance(exc, StoredError):
+                continue
+            if isinstance(exc, excs.Error) and col.name is not None:
+                raise exc.with_message(f'Column {col.name!r}: {exc.message}')
+            raise exc
 
     def eval(
         self,

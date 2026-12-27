@@ -17,6 +17,7 @@ import sqlalchemy as sql
 import pixeltable.utils.image as image_utils
 from pixeltable import catalog, env
 from pixeltable.telemetry import SpanHandle
+from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.misc import non_none_dict_factory
 
 
@@ -366,6 +367,14 @@ class DataRow:
         else:
             self.vals[idx] = val
         self.has_val[idx] = True
+
+    def set_input_val(self, idx: int, col: catalog.Column, val: Any) -> None:
+        """Assign val, a user-supplied value of col, to slot idx. Image bytes are saved to a TempStore file first."""
+        if col.col_type.is_image_type() and isinstance(val, bytes):
+            # a validating ColumnRef checks only a slot with a file
+            path, _ = TempStore.save_media_object(val, col.tbl_handle.id, col.id, col.get_tbl().version, format=None)
+            val = str(path)
+        self[idx] = val
 
     def prepare_col_val_for_save(self, index: int, col: catalog.Column | None = None) -> bool:
         """
