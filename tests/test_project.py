@@ -15,6 +15,7 @@ from pixeltable.config import ConfigSections, DatabaseConfig
 from pixeltable.utils.project import (
     ProjectPart,
     _archive_files,
+    _locked_pixeltable,
     archive_object_name,
     create_image_context,
     digest,
@@ -293,6 +294,20 @@ class TestProject:
         with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='not valid TOML'):
             create_image_context(project)
         with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='pyproject.toml is not valid TOML'):
+            project_fingerprint(project, None)
+
+    def test_non_utf8_project_files(self, project: pathlib.Path) -> None:
+        (project / 'requirements.txt').write_bytes(b'pixeltable==0.1.0\xff\n')
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='requirements.txt is not valid UTF-8'):
+            project_fingerprint(project, None)
+
+        (project / 'uv.lock').unlink()
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='requirements.txt is not valid UTF-8'):
+            _locked_pixeltable(project)
+
+        (project / 'requirements.txt').unlink()
+        (project / '.gitignore').write_bytes(b'*.pyc\xff\n')
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match=r'\.gitignore is not valid UTF-8'):
             project_fingerprint(project, None)
 
     def test_object_names(self, project: pathlib.Path) -> None:

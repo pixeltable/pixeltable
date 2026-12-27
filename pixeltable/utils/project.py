@@ -57,9 +57,11 @@ def _gitignore_spec(dir_path: Path) -> PathSpec | None:
     if not os.path.isfile(gitignore):
         return None
     try:
-        lines = gitignore.read_text().splitlines()
+        lines = gitignore.read_text(encoding='utf-8').splitlines()
     except FileNotFoundError:
         return None  # removed after is_file()
+    except UnicodeDecodeError as e:
+        raise excs.RequestError(excs.ErrorCode.INVALID_CONFIGURATION, f'{gitignore} is not valid UTF-8: {e}') from e
     except OSError as e:
         raise _unreadable_error(gitignore, e) from e
     return PathSpec.from_lines('gitignore', lines)
@@ -484,10 +486,19 @@ def _find_links_target(line: str) -> str | None:
     return None
 
 
+def _read_requirements_text(requirements: Path) -> str:
+    try:
+        return requirements.read_text(encoding='utf-8')
+    except UnicodeDecodeError as exc:
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_CONFIGURATION, f'{requirements.name} is not valid UTF-8: {exc}'
+        ) from exc
+
+
 def _local_requirement_files(project_dir: Path, requirements: Path) -> list[Path]:
     """The files requirements.txt installs from a path in the project, rather than from an index or a url."""
     files: list[Path] = []
-    for raw in _requirement_lines(requirements.read_text(encoding='utf-8')):
+    for raw in _requirement_lines(_read_requirements_text(requirements)):
         line = raw.split('#', 1)[0].strip()
         if line == '':
             continue
@@ -664,7 +675,7 @@ def _locked_pixeltable(project_dir: Path) -> tuple[str, str] | None:
         return ('version', ', '.join(versions)) if versions else None
     requirements = project_dir / 'requirements.txt'
     if requirements.is_file():
-        for line in requirements.read_text().splitlines():
+        for line in _read_requirements_text(requirements).splitlines():
             stripped = line.strip()
             if (match := _REQUIREMENT_PIN.match(stripped) or _REQUIREMENT_WHEEL.match(stripped)) is not None:
                 return 'version', match.group(1)
