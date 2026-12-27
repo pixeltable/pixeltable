@@ -1,7 +1,11 @@
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
 import PIL.Image
 import pytest
 
 import pixeltable as pxt
+from pixeltable.functions.bfl import BflUnexpectedError, _BflClient
 
 from ..utils import TESTS_DIR, rerun_on_network_error, skip_test_if_no_client, validate_update_status
 
@@ -124,3 +128,23 @@ class TestBfl:
         result = t.collect()
         assert result['expanded'][0] is not None
         assert result['expanded_with_opts'][0] is not None
+
+
+class TestBflClient:
+    @pytest.mark.parametrize('payload', [{'status': 'Ready', 'result': None}, {'status': 'Ready', 'result': {}}])
+    def test_poll_result_missing_sample(self, payload: dict) -> None:
+        resp = MagicMock()
+        resp.status = 200
+        resp.json = AsyncMock(return_value=payload)
+        resp_cm = MagicMock()
+        resp_cm.__aenter__ = AsyncMock(return_value=resp)
+        resp_cm.__aexit__ = AsyncMock(return_value=None)
+
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp_cm)
+
+        client = _BflClient(api_key='test-key')
+        client._session = session
+
+        with pytest.raises(BflUnexpectedError, match='missing sample URL in result'):
+            asyncio.run(client._poll_result('task-123', 'https://api.bfl.ai/v1/get_result?id=task-123'))
