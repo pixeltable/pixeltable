@@ -3308,7 +3308,10 @@ class TestFastAPI:
             router.add_update_route(t, path='/e', inputs=['text_upper'])
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match="'id' is a primary key column"):
             router.add_update_route(t, path='/e', inputs=['id'])
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="'image' is a media column"):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="'image' is a media column; an update route does not accept media inputs",
+        ):
             router.add_update_route(t, path='/e', inputs=['image'])
         with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match="unknown input column 'doesnotexist'"):
             router.add_update_route(t, path='/e', inputs=['doesnotexist'])

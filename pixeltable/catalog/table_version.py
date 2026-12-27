@@ -1452,22 +1452,18 @@ class TableVersion:
         )
 
     def update(
-        self, value_spec: dict[str, Any], where: exprs.Expr | None = None, return_rows: bool = False
+        self, update_spec: dict[Column, exprs.Expr], where: exprs.Expr | None = None, return_rows: bool = False
     ) -> UpdateStatus:
         """Update rows in this TableVersionPath, and all computed columns that transitively depend on the assigned
         columns, including within views.
         Args:
-            value_spec: a list of (column, value) pairs specifying the columns to update and their new values.
-            where: a predicate to filter rows to update.
+            update_spec: the new value of each updated column, as returned by _validate_update_spec()
+            where: a predicate to filter rows to update, already checked by _validate_where_clause()
             return_rows: if True, capture the post-update row state in UpdateStatus.rows.
         """
         from pixeltable.plan import Planner
 
         assert self.is_mutable
-
-        update_spec = self._validate_update_spec(value_spec, allow_pk=False, allow_exprs=True, allow_media=True)
-        if where is not None:
-            self._validate_where_clause(where, error_prefix='`where` argument')
 
         with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
             update_plan = Planner.create_update_plan(
@@ -1525,7 +1521,6 @@ class TableVersion:
             self.bump_version(timestamp, bump_schema_version=False)
         result = self._update_rows(update_plan, return_rows=return_rows)
 
-        assert update_plan.row_update_node is not None
         unmatched_rows = update_plan.row_update_node.unmatched_rows()
         insert_plan: exec.ExecNode | None = None
         if len(unmatched_rows) > 0:
@@ -1542,7 +1537,7 @@ class TableVersion:
                     )
                 Planner.check_required_input_columns(self.path, unmatched_rows, None)
                 insert_plan = self._create_insert_plan(
-                    unmatched_rows, None, fail_on_exception=False, skip_existing_keys=False
+                    unmatched_rows, None, fail_on_exception=True, skip_existing_keys=False
                 )
 
         with get_runtime().report_progress():
@@ -1551,7 +1546,7 @@ class TableVersion:
                 new_rowids: Iterator[int] | None = None
                 if self.is_data_versioned:
                     first_inserted_rowid, new_rowids = self._new_rowids()
-                result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
+                result += self._insert_rows(insert_plan, rowids=new_rowids, abort_on_exc=True, return_rows=return_rows)
             if self.is_data_versioned:
                 propagate = ViewPropagationInfo(
                     updated_cols=update_plan.updated_cols,
@@ -1566,7 +1561,7 @@ class TableVersion:
         )
 
     def _validate_update_spec(
-        self, value_spec: dict[str, Any], allow_pk: bool, allow_exprs: bool, allow_media: bool
+        self, value_spec: dict[str, Any], allow_pk: bool, allow_exprs: bool
     ) -> dict[Column, exprs.Expr]:
         update_targets: dict[Column, exprs.Expr] = {}
         for raw_col_name in value_spec:
@@ -1608,11 +1603,6 @@ class TableVersion:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {col_name!r} is a primary key column and cannot be updated',
-                )
-            if col.col_type.is_media_type() and not allow_media:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'batch_update() cannot update the media column {col_name!r}; use update() with `where=` instead.',
                 )
 
             # make sure that the value is compatible with the column type, whose dict schemas are closed on update

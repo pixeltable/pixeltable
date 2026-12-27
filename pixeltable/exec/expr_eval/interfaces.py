@@ -162,7 +162,7 @@ class ExprEvalCtx:
     eval_ctx: np.ndarray  # bool per slot; EvalCtx.slot_idxs as a mask
     literals: dict[int, Any]  # key: slot idx; value: literal value for this slot; used to pre-populate rows
     all_exprs: list[exprs.Expr]  # all evaluated exprs; needed for cleanup
-    image_decode_slot_idxs: list[int]  # stored image slots that an ImageLoadEvaluator decodes
+    image_decode_slot_idxs: list[int]  # image file slots that an ImageLoadEvaluator decodes
 
     def __init__(
         self,
@@ -187,32 +187,34 @@ class ExprEvalCtx:
         self.set_gc(True)
 
     def _get_image_decode_slot_idxs(self) -> list[int]:
-        """Return the slots of the stored image ColumnRefs that a UDF call or a validating ColumnRef reads.
+        """Return the slots of the image ColumnRefs and Literals that a UDF call or a validating ColumnRef reads.
 
         A validating ColumnRef and an unstored iterator column compute their own image and are left out. A slot that
         the args of an unstored iterator column read is also left out: RowBuilder.eval() evaluates those args outside
         the dispatch order, and it would overwrite an undecoded image with None.
         """
-        image_refs: list[exprs.ColumnRef] = []
+        image_refs: list[exprs.ColumnRef | exprs.Literal] = []
         iter_arg_slot_idxs: set[int] = set()
         for expr in self.all_exprs:
             if isinstance(expr, exprs.ColumnRef):
                 if expr.perform_validation and expr.col_type.is_image_type():
-                    # a validating ColumnRef reads the image of its unvalidated ColumnRef
-                    unvalidated_ref = expr.components[0]
-                    assert isinstance(unvalidated_ref, exprs.ColumnRef)
-                    image_refs.append(unvalidated_ref)
+                    # an update substitutes its new value for the input ColumnRef
+                    input_expr = expr.components[0]
+                    if isinstance(input_expr, (exprs.ColumnRef, exprs.Literal)):
+                        image_refs.append(input_expr)
                 if expr.iter_arg_ctx is not None:
                     iter_arg_slot_idxs.update(expr.iter_arg_ctx.slot_idxs)
             elif isinstance(expr, exprs.FunctionCall) and isinstance(expr.fn, func.CallableFunction):
                 for component_idx in [*expr.arg_idxs, *expr.kwarg_idxs.values()]:
                     arg = expr.components[component_idx]
-                    if isinstance(arg, exprs.ColumnRef) and arg.col_type.is_image_type():
+                    if isinstance(arg, (exprs.ColumnRef, exprs.Literal)) and arg.col_type.is_image_type():
                         image_refs.append(arg)
-        stored_slot_idxs = {
-            ref.slot_idx for ref in image_refs if not ref.perform_validation and not ref.needs_iterator_evaluation
+        file_slot_idxs = {
+            ref.slot_idx
+            for ref in image_refs
+            if isinstance(ref, exprs.Literal) or not (ref.perform_validation or ref.needs_iterator_evaluation)
         }
-        return sorted(stored_slot_idxs - iter_arg_slot_idxs)
+        return sorted(file_slot_idxs - iter_arg_slot_idxs)
 
     def set_gc(self, gc: bool) -> None:
         if gc:

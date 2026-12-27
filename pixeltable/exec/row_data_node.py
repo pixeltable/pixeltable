@@ -12,6 +12,18 @@ from .exec_node import ExecNode
 _logger = logging.getLogger(__name__)
 
 
+def input_slot_val(col: catalog.Column, val: Any) -> Any:
+    """Return the DataRow slot value for val, a value of col.
+
+    Image bytes are saved to a TempStore file, and the slot value is its path.
+    """
+    if col.col_type.is_image_type() and isinstance(val, bytes):
+        # a validating ColumnRef checks only a slot with a file
+        filepath, _ = TempStore.save_media_object(val, col.tbl_handle.id, col.id, col.get_tbl().version, format=None)
+        return str(filepath)
+    return val
+
+
 class RowDataNode(ExecNode):
     """
     Outputs a stream of row dicts as DataRowBatches of a particular table, ctx.batch_size rows at a time (or all in one
@@ -81,16 +93,7 @@ class RowDataNode(ExecNode):
             for col_name, val in input_row.items():
                 col_info = user_cols_by_name.get(col_name)
                 assert col_info is not None
-                col = col_info.col
-                if col.col_type.is_image_type() and isinstance(val, bytes):
-                    # this is a literal media file, ie, a sequence of bytes; save it as a binary file and store the path
-                    filepath, _ = TempStore.save_media_object(
-                        val, col.tbl_handle.id, col.id, col.get_tbl().version, format=None
-                    )
-                    output_row[col_info.slot_idx] = str(filepath)
-                else:
-                    output_row[col_info.slot_idx] = val
-
+                output_row[col_info.slot_idx] = input_slot_val(col_info.col, val)
                 input_slot_idxs.add(col_info.slot_idx)
 
             # set the remaining output slots to their default values (presently None)

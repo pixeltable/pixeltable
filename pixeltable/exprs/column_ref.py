@@ -558,7 +558,9 @@ class ColumnRef(Expr):
                 return
 
             try:
-                col.col_type.validate_media(data_row.file_paths[unvalidated_slot_idx])
+                col.col_type.validate_media_file(
+                    data_row.file_paths[unvalidated_slot_idx], data_row.file_urls[unvalidated_slot_idx]
+                )
                 # access the value only after successful validation
                 val = data_row[unvalidated_slot_idx]
                 data_row.vals[self.slot_idx] = val

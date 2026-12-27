@@ -3,9 +3,10 @@ from __future__ import annotations
 import abc
 import builtins
 import datetime
+import io
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
+from typing import IO, TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
 from uuid import UUID
 
 import pandas as pd
@@ -25,7 +26,9 @@ from pixeltable.metadata.utils import MetadataUtils
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
 from pixeltable.types import ColumnSpec
+from pixeltable.utils import image as image_utils, parse_local_file_path
 from pixeltable.utils.formatter import Formatter
+from pixeltable.utils.http import download_media
 
 from ..exprs import ColumnRef
 from ..utils.description_helper import DescriptionHelper
@@ -1173,11 +1176,52 @@ class LocalTable(Table):
         with get_runtime().catalog.begin_data_write_xact(tvps=[self._tbl_version_path]):
             self._check_mutable('update')
             tv = self._tbl_version.get()
-            result = tv.update(value_spec, where, return_rows=return_rows)
+            update_spec = tv._validate_update_spec(value_spec, allow_pk=False, allow_exprs=True)
+            if where is not None:
+                tv._validate_where_clause(where, error_prefix='`where` argument')
+            self._prepare_media_vals(update_spec)
+            result = tv.update(update_spec, where, return_rows=return_rows)
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.op_attrs_from_update_status(result))
             FileCache.get().emit_eviction_warnings()
             return result
+
+    def _prepare_media_vals(self, update_spec: dict[Column, exprs.Expr]) -> None:
+        """Download the constant media values of update_spec, and validate those with on-write media validation."""
+        file_cache = FileCache.get()
+        for col, val_expr in update_spec.items():
+            if not col.col_type.is_media_type() or not isinstance(val_expr, exprs.Literal):
+                continue
+            val = val_expr.val
+            validate = col.media_validation == MediaValidation.ON_WRITE
+            try:
+                # TODO(PXT-1884): validate the bytes of every media type
+                if isinstance(val, bytes) and col.col_type.is_image_type() and validate:
+                    col.col_type.validate_media(val)
+                    self._validate_image_data(io.BytesIO(val))
+                elif isinstance(val, str):
+                    path = parse_local_file_path(val)
+                    if path is None:
+                        path = file_cache.lookup(val)
+                        if path is None:
+                            # TODO: parallelize the downloads
+                            path = file_cache.add(col.get_tbl().id, col.id, val, download_media(val))
+                    if validate:
+                        col.col_type.validate_media_file(str(path), val)
+                        if col.col_type.is_image_type():
+                            self._validate_image_data(str(path))
+            except excs.Error as e:
+                raise e.with_message(f'Column {col.name!r}: {e.message}') from None
+
+    def _validate_image_data(self, fp: str | IO[bytes]) -> None:
+        """Decode the image in fp; ImageType.validate_media() reads only the header."""
+        try:
+            image_utils.load(fp)
+        except Exception as e:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_DATA_FORMAT,
+                f'Not a valid image: the decoder failed: {e}. Check that the file is complete, or re-encode it.',
+            ) from None
 
     @telemetry.spanned('pixeltable.batch_update', set_current=True)
     def batch_update(
@@ -1214,7 +1258,7 @@ class LocalTable(Table):
 
             for row_spec in rows:
                 col_vals = self._tbl_version.get()._validate_update_spec(
-                    row_spec, allow_pk=not has_rowid, allow_exprs=False, allow_media=False
+                    row_spec, allow_pk=not has_rowid, allow_exprs=False
                 )
                 if has_rowid:
                     # every row must specify _rowid if any does
@@ -1235,13 +1279,16 @@ class LocalTable(Table):
                 row_updates.append(col_vals)
 
             tv = self._tbl_version.get()
-            result = tv.batch_update(
-                row_updates,
-                rowids,
-                error_if_not_exists=if_not_exists == 'error',
-                insert_if_not_exists=if_not_exists == 'insert',
-                return_rows=return_rows,
-            )
+            try:
+                result = tv.batch_update(
+                    row_updates,
+                    rowids,
+                    error_if_not_exists=if_not_exists == 'error',
+                    insert_if_not_exists=if_not_exists == 'insert',
+                    return_rows=return_rows,
+                )
+            except excs.ExprEvalError as e:
+                excs.raise_from_expr_eval_err(e)
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.op_attrs_from_update_status(result))
             FileCache.get().emit_eviction_warnings()

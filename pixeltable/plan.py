@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from textwrap import dedent
-from typing import TYPE_CHECKING, Any, Iterable, Literal, NamedTuple, Sequence, cast
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, NamedTuple, Sequence, cast
 from uuid import UUID
 
 import sqlalchemy as sql
@@ -52,9 +52,8 @@ class UpdatePlan(NamedTuple):
     """A plan that produces the new values of the existing rows."""
 
     root: exec.ExecNode
-    # For batch updates: the node of the root's tree that records which rows of the batch it matched.
-    # None for other updates
-    row_update_node: exec.RowUpdateNode | None
+    # the node of the root's tree that records which row keys it matched
+    row_update_node: exec.RowUpdateNode
     # Data-versioned tables only: the rows to soft-delete before inserting their new versions
     # None for operational tables
     soft_delete_where_clause: sql.ColumnElement[bool] | None
@@ -69,6 +68,20 @@ class UpdatePlan(NamedTuple):
 
     # columns for which the plan produces new values
     set_cols: list[Column]
+
+
+class UpdateRows(NamedTuple):
+    """The rows of an update and their new values.
+
+    RowUpdateNode writes the constants among the new values into each row, looked up by the row's key. The plan
+    evaluates the other new values against the old row.
+    """
+
+    where: sql.ColumnElement[bool]
+    new_val_exprs: Mapping[Column, exprs.Expr]
+    const_exprs: Mapping[Column, exprs.Expr]  # the expr whose slot receives each constant from RowUpdateNode
+    key: exec.RowKey | None  # how vals_by_key identifies a row; None: every row has the key ()
+    vals_by_key: dict[tuple, dict[Column, Any]]  # row key -> the constants of the rows with that key
 
 
 class Analyzer:
@@ -807,64 +820,154 @@ class Planner:
         # Either we are doing an update or recompute, but not both
         assert len(update_targets) == 0 or len(recompute_targets) == 0
 
-        target = tbl.tbl_version.get()  # the one we need to update
-        assigned_cols = set(update_targets.keys())
-        target_cols = [*update_targets.keys(), *recompute_targets]
+        # an expression value can be the user's Expr, and planning sets slot idxs
+        new_val_exprs = {col: e.copy() for col, e in update_targets.items()}
+        # an expression is evaluated against the old row, so RowUpdateNode writes only the literals
+        literals = {col: e for col, e in new_val_exprs.items() if isinstance(e, exprs.Literal)}
+        where_clause = sql.true() if where is None else where.sql_expr(exprs.SqlElementCache())
+        # sql_expr() returns None only for a predicate that needs Python evaluation
+        assert where_clause is not None
+        rows = UpdateRows(
+            where=where_clause,
+            new_val_exprs=new_val_exprs,
+            const_exprs=literals,
+            key=None,
+            vals_by_key={(): {col: e.val for col, e in literals.items()}},
+        )
+        return cls._create_row_update_plan(tbl, rows, recompute_targets, return_rows, ignore_errors=True)
+
+    @classmethod
+    def _create_row_update_plan(
+        cls,
+        tbl: catalog.TableVersionPath,
+        rows: UpdateRows,
+        recompute_targets: list[Column],
+        return_rows: bool,
+        ignore_errors: bool,
+    ) -> UpdatePlan:
+        """Creates a plan that outputs the new versions of the rows selected by rows.where.
+
+        The plan writes the new values into the rows and recomputes recompute_targets. It also recomputes the computed
+        columns and index values that transitively depend on either, and copies the other stored columns.
+
+        ExecNode tree (from bottom to top):
+        - SqlScanNode
+        - CellReconstructionNode, if needed
+        - RowUpdateNode, which writes the constants of rows into their slots
+        - CachePrefetchNode for the media files of the new values and of the stored values
+        - ExprEvalNode for the remaining new values and the recomputed columns
+
+        Args:
+            return_rows: if True, the plan produces complete rows to be returned to the user
+        """
+        target = tbl.tbl_version.get()
+        assigned_cols = set(rows.new_val_exprs.keys())
+        target_cols = [*rows.new_val_exprs.keys(), *recompute_targets]
         # all transitively updated cols
         updated_cols = list(dict.fromkeys([*target_cols, *target.get_dependent_columns(target_cols)]))
         # a new set: _build_update_columns() mutates it
         recomputed_cols = set(updated_cols) - assigned_cols
-
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, assigned_cols, recomputed_cols, return_rows
         )
-
         cls.__check_valid_columns(target, recomputed_cols, 'updated in')
 
-        # Substitute update target exprs into recomputed exprs before building select_list
         spec = exprs.ExprDict[exprs.Expr](
-            (exprs.ColumnRef(col.column_version_md()), e) for col, e in update_targets.items()
+            (exprs.ColumnRef(col.column_version_md()), e) for col, e in rows.new_val_exprs.items()
         )
         exprs.Expr.list_substitute(eval_exprs, spec)
-        evaluated_cols: list[Column] = list(update_targets.keys()) + eval_cols
-        select_list: list[exprs.Expr] = list(update_targets.values()) + eval_exprs
+        evaluated_cols: list[Column] = list(rows.new_val_exprs.keys()) + eval_cols
+        select_list: list[exprs.Expr] = list(rows.new_val_exprs.values()) + eval_exprs
+        for e in select_list:
+            e.bind_rel_paths()
+
+        analyzer = Analyzer(FromClause(tbls=[tbl]), select_list)
+        const_exprs = exprs.ExprSet[exprs.Expr](rows.const_exprs.values())
+
+        # an expr that reads a slot written by RowUpdateNode is evaluated after it
+        def is_sql_expr(e: exprs.Expr) -> bool:
+            return (
+                analyzer.sql_elements.contains(e)
+                and not isinstance(e, exprs.Literal)
+                and not any(subexpr in const_exprs for subexpr in e.subexprs())
+            )
+
+        sql_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_expr, traverse_matches=False))
+        input_exprs = exprs.ExprSet[exprs.Expr]([*sql_exprs, *const_exprs])
+        row_builder = exprs.RowBuilder(
+            analyzer.all_exprs, [], input_exprs, iter_args=cls._iter_args(analyzer.from_clause)
+        )
+        analyzer.finalize(row_builder)
+        row_builder.set_slot_idxs(select_list, remove_duplicates=False)
+        row_builder.set_slot_idxs(list(rows.const_exprs.values()), remove_duplicates=False)
 
         # A data-versioned table never modifies a row in place: the update "soft-deletes" the current versions of the
-        # matching rows (sets their v_max to the new table version, which keeps them visible to older versions) and
-        # inserts the plan's output as new row versions. An operational table updates its rows in place, so it needs
-        # no soft-delete predicate and applies `where` in the query plan instead.
-        soft_delete_where_clause: sql.ColumnElement[bool] | None = None
-        if target.is_data_versioned:
-            soft_delete_where_clause = sql.true() if where is None else where.sql_expr(exprs.SqlElementCache())
-            # sql_expr() returns None only for a predicate that needs Python evaluation
-            assert soft_delete_where_clause is not None
-        plan = cls.create_query_plan(
-            FromClause(tbls=[tbl]),
-            select_list=select_list,
-            columns=identity_cols,
-            where_clause=None if target.is_data_versioned else where,
-            ignore_errors=True,
-            deleted_at_current_version=[tbl.tbl_version] if target.is_data_versioned else None,
+        # selected rows (sets their v_max to the new table version, which keeps them visible to older versions), the
+        # scan reads the rows deleted at the current version, and the plan's output becomes their new versions. An
+        # operational table updates its rows in place, and the scan applies rows.where.
+        is_data_versioned = target.is_data_versioned
+        # RowUpdateNode reads a primary key from cell_vals, so the scan fetches the primary key columns even if they
+        # aren't identity cols
+        scan_cols = [*identity_cols, *target.primary_key_columns()] if rows.key == 'pk' else identity_cols
+        sql_node = exec.SqlScanNode(
+            tbl,
+            row_builder,
+            select_list=sql_exprs,
+            columns=scan_cols,
+            cell_md_col_refs=cls._cell_md_col_refs(sql_exprs),
+            set_pk=True,
+            deleted_at_current_version=[tbl.tbl_version] if is_data_versioned else None,
+            where_clause_element=None if is_data_versioned else rows.where,
         )
+        sql_col_refs = exprs.ExprSet(e for e in sql_node.select_list if isinstance(e, exprs.ColumnRef))
+        # two columns with the same literal value share its slot, which RowUpdateNode writes once
+        cols_by_slot_idx = {e.slot_idx: col for col, e in rows.const_exprs.items()}
+        col_slot_idxs = {col: slot_idx for slot_idx, col in cols_by_slot_idx.items()}
+        row_update_node = exec.RowUpdateNode(
+            tbl,
+            row_builder,
+            col_slot_idxs,
+            rows.key,
+            rows.vals_by_key,
+            cls._add_cell_reconstruction_node(analyzer.all_exprs, sql_col_refs, sql_node),
+        )
+        plan: exec.ExecNode = row_update_node
 
-        # Register output columns with the row builder
-        plan.row_builder.set_table_output(
+        media_slots = {
+            e.slot_idx: exprs.ColumnSlotIdx(e.col, e.slot_idx)
+            for e in row_builder.unique_exprs
+            if isinstance(e, exprs.ColumnRef) and e.col_type.is_media_type()
+        }
+        media_slots.update(
+            (slot_idx, exprs.ColumnSlotIdx(col, slot_idx))
+            for col, slot_idx in col_slot_idxs.items()
+            if col.col_type.is_media_type()
+        )
+        if len(media_slots) > 0:
+            plan = exec.CachePrefetchNode(target.id, list(media_slots.values()), plan)
+
+        # ExprEvalNode would overwrite the Literals from RowUpdateNode among its output exprs
+        output_exprs = [e for e in analyzer.select_list if e not in input_exprs]
+        if len(output_exprs) > 0:
+            plan = exec.ExprEvalNode(row_builder, output_exprs, input_exprs, input=plan, maintain_input_order=False)
+
+        row_builder.set_table_output(
             target,
             identity_cols=identity_cols,
             expr_cols=[(col, select_list[i].slot_idx) for i, col in enumerate(evaluated_cols)],
         )
-
+        plan.set_ctx(exec.ExecContext(row_builder, ignore_errors=ignore_errors))
         plan = cls._add_cell_materialization_node(plan)
         plan = cls._add_save_node(plan)
 
         recomputed_user_cols = [c for c in recomputed_cols if c.name is not None]
         return UpdatePlan(
             root=plan,
-            soft_delete_where_clause=soft_delete_where_clause,
+            soft_delete_where_clause=rows.where if is_data_versioned else None,
             updated_cols=updated_cols,
             recomputed_cols=recomputed_user_cols,
             set_cols=evaluated_cols,
-            row_update_node=None,
+            row_update_node=row_update_node,
         )
 
     @classmethod
@@ -985,12 +1088,12 @@ class Planner:
             if isinstance(e, exprs.JsonPath):
                 return isinstance(e.anchor, exprs.ColumnRef)
             if isinstance(e, exprs.ColumnPropertyRef):
-                return e.col_ref.col.col_type.is_json_type()
+                return e.components[0].col_type.is_json_type()
             return isinstance(e, exprs.ColumnRef) and e.col.col_type.is_json_type()
 
         def array_filter(e: exprs.Expr) -> bool:
             if isinstance(e, exprs.ColumnPropertyRef):
-                return e.col_ref.col.col_type.is_array_type()
+                return e.components[0].col_type.is_array_type()
             if not isinstance(e, exprs.ColumnRef):
                 return False
             # Vector-typed array columns are used for vector indexes, and are stored in the db
@@ -1049,89 +1152,21 @@ class Planner:
             sa_key_cols = [c.sa_col for c in pk_cols]
             key_vals = [tuple(row[col].val for col in pk_cols) for row in batch]
 
-        # retrieve all stored cols and all target exprs
         assigned_cols = batch[0].keys() - target.primary_key_columns()
-        # Materialize as a list once for stable iteration order across parallel lists
-        assigned_cols_list = list(assigned_cols)
-        # all transitively updated cols
-        updated_cols = [*assigned_cols_list, *target.get_dependent_columns(assigned_cols)]
-        # a new set: _build_update_columns() mutates it
-        recomputed_cols = set(updated_cols) - assigned_cols
-
-        eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
-            target, assigned_cols, recomputed_cols, return_rows
+        rows = UpdateRows(
+            where=sql.tuple_(*sa_key_cols).in_(key_vals),
+            # the new values get the on-write media validation of insert() inputs
+            new_val_exprs={
+                col: exprs.ColumnRef(
+                    col.column_version_md(), perform_validation=col.media_validation == catalog.MediaValidation.ON_WRITE
+                )
+                for col in assigned_cols
+            },
+            const_exprs={col: exprs.ColumnRef(col.column_version_md()) for col in assigned_cols},
+            key='rowid' if len(rowids) > 0 else 'pk',
+            vals_by_key={key: {col: row[col].val for col in assigned_cols} for key, row in zip(key_vals, batch)},
         )
-
-        # Prepend assigned cols as ColumnRefs (RowUpdateNode modifies them in-place; no further substitution needed)
-        evaluated_cols: list[Column] = assigned_cols_list + eval_cols
-        select_list: list[exprs.Expr] = [
-            exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list
-        ] + eval_exprs
-
-        # ExecNode tree (from bottom to top):
-        # - SqlLookupNode to retrieve the existing rows
-        # - RowUpdateNode to update the retrieved rows
-        # - ExprEvalNode to evaluate the remaining output exprs
-        analyzer = Analyzer(FromClause(tbls=[tbl]), select_list)
-
-        # SqlLookupNode reads the old row values, and RowUpdateNode then writes the new values of the assigned cols
-        # into their ColumnRef slots. Anything else that reads an assigned col must therefore be evaluated by
-        # ExprEvalNode; excluding it here makes the traversal descend into it and fetch its inputs instead.
-        def is_sql_expr(e: exprs.Expr) -> bool:
-            if not analyzer.sql_elements.contains(e):
-                return False
-            if isinstance(e, exprs.ColumnRef):
-                return True
-            return not any(ref.col in assigned_cols for ref in e.subexprs(expr_class=exprs.ColumnRef))
-
-        sql_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_expr, traverse_matches=False))
-        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], sql_exprs)
-        analyzer.finalize(row_builder)
-
-        cell_md_col_refs = cls._cell_md_col_refs(sql_exprs)
-        # when the batch is matched by primary key, RowUpdateNode reads the key from cell_vals, so the lookup must
-        # fetch the primary key columns even if they aren't identity cols
-        lookup_cols = identity_cols if len(rowids) > 0 else [*identity_cols, *target.primary_key_columns()]
-        sql_lookup_node = exec.SqlLookupNode(
-            tbl,
-            row_builder,
-            sql_exprs,
-            columns=lookup_cols,
-            sa_key_cols=sa_key_cols,
-            key_vals=key_vals,
-            cell_md_col_refs=cell_md_col_refs,
-            deleted_at_current_version=[tbl.tbl_version] if target.is_data_versioned else None,
-        )
-        col_vals = [{col: row[col].val for col in assigned_cols} for row in batch]
-        row_update_node = exec.RowUpdateNode(tbl, key_vals, len(rowids) > 0, col_vals, row_builder, sql_lookup_node)
-        plan: exec.ExecNode = row_update_node
-        if not cls._is_contained_in(analyzer.select_list, sql_exprs):
-            # we need an ExprEvalNode to evaluate the remaining output exprs
-            plan = exec.ExprEvalNode(row_builder, analyzer.select_list, sql_exprs, input=plan)
-
-        # Register output columns with the row builder
-        row_builder.set_slot_idxs(select_list, remove_duplicates=False)
-        plan.row_builder.set_table_output(
-            target,
-            identity_cols=identity_cols,
-            expr_cols=[(col, select_list[i].slot_idx) for i, col in enumerate(evaluated_cols)],
-        )
-        ctx = exec.ExecContext(row_builder)
-        # TODO: correct batch size?
-        ctx.batch_size = 0
-        plan.set_ctx(ctx)
-
-        plan = cls._add_cell_materialization_node(plan)
-        plan = cls._add_save_node(plan)
-        recomputed_user_cols = [c for c in recomputed_cols if c.name is not None]
-        return UpdatePlan(
-            root=plan,
-            soft_delete_where_clause=sql_lookup_node.where_clause_element if target.is_data_versioned else None,
-            updated_cols=updated_cols,
-            recomputed_cols=recomputed_user_cols,
-            set_cols=evaluated_cols,
-            row_update_node=row_update_node,
-        )
+        return cls._create_row_update_plan(tbl, rows, [], return_rows, ignore_errors=False)
 
     @classmethod
     def create_view_update_plan(
@@ -1443,16 +1478,7 @@ class Planner:
             order_by_clause=order_by_clause,
             sample_clause=sample_clause,
         )
-        # Component views with unstored iterator columns need their (stored, live-versioned) iterator args retargeted
-        # to the instances this query uses. Resolve each view against the from-clause path it is reached through, so
-        # a base table appearing at different versions in different join branches binds correctly per branch.
-        iter_args: dict[UUID, exprs.Expr] = {}
-        for p in from_clause.tvps:
-            for h in p.get_tbl_versions():
-                args = h.get().iterator_args_expr()
-                if args is not None:
-                    iter_args[h.id] = args.retarget_path(p)
-        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], [], iter_args=iter_args)
+        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], [], iter_args=cls._iter_args(from_clause))
 
         analyzer.finalize(row_builder)
         # select_list: we need to materialize everything that's been collected
@@ -1473,6 +1499,22 @@ class Planner:
         select_list.clear()
         select_list.extend(analyzer.select_list)
         return plan
+
+    @classmethod
+    def _iter_args(cls, from_clause: FromClause) -> dict[UUID, exprs.Expr]:
+        """Return the iterator args of the component views in from_clause, by table id.
+
+        Component views with unstored iterator columns need their (stored, live-versioned) iterator args retargeted
+        to the table versions of from_clause. Each view's args are retargeted to its own from-clause path, so a base
+        table at different versions in different join branches binds correctly per branch.
+        """
+        iter_args: dict[UUID, exprs.Expr] = {}
+        for p in from_clause.tvps:
+            for h in p.get_tbl_versions():
+                args = h.get().iterator_args_expr()
+                if args is not None:
+                    iter_args[h.id] = args.retarget_path(p)
+        return iter_args
 
     @classmethod
     def _create_query_plan(

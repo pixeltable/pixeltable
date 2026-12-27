@@ -9,6 +9,7 @@ import numpy as np
 import sqlalchemy as sql
 from pgvector import HalfVector
 from sqlalchemy.sql import visitors
+from sqlalchemy.sql.util import find_tables
 
 from pixeltable import catalog, exprs, telemetry
 from pixeltable.metadata import schema
@@ -570,6 +571,7 @@ class SqlScanNode(SqlNode):
     Args:
         select_list: output of the query
         set_pk: if True, sets the primary for each DataRow
+        where_clause_element: a Where clause in SQL, in place of set_where()
     """
 
     # tables for which we only want to see rows created at the current version
@@ -593,6 +595,7 @@ class SqlScanNode(SqlNode):
         exclude_deleted_at_current_version: catalog.TableVersionHandle | None = None,
         min_rowid: int | None = None,
         max_rowid: int | None = None,
+        where_clause_element: sql.ColumnElement[bool] | None = None,
     ):
         sql_elements = exprs.SqlElementCache()
         super().__init__(
@@ -604,6 +607,7 @@ class SqlScanNode(SqlNode):
             set_pk=set_pk,
             cell_md_col_refs=cell_md_col_refs,
         )
+        self.where_clause_element = where_clause_element
         # create Select stmt
         if created_at_current_version is None:
             created_at_current_version = []
@@ -618,7 +622,14 @@ class SqlScanNode(SqlNode):
 
     def _create_stmt(self) -> sql.Select:
         stmt = super()._create_stmt()
-        where_clause_tbl_ids = self.where_clause.tbl_ids() if self.where_clause is not None else set()
+        where_clause_tbl_ids: set[UUID] = set()
+        if self.where_clause is not None:
+            where_clause_tbl_ids = self.where_clause.tbl_ids()
+        elif self.where_clause_element is not None:
+            where_sa_tbls = find_tables(self.where_clause_element, check_columns=True)
+            where_clause_tbl_ids = {
+                t.id for t in self.tbl.get_tbl_versions() if t.get().store_tbl.sa_tbl in where_sa_tbls
+            }
         refd_tbl_ids = exprs.Expr.list_tbl_ids(self.select_list) | where_clause_tbl_ids | self._ordering_tbl_ids()
         stmt = self.create_from_clause(
             self.tbl,
@@ -629,55 +640,6 @@ class SqlScanNode(SqlNode):
             exclude_deleted_at_current_version=self.exclude_deleted_at_current_version,
             min_rowid=self.min_rowid,
             max_rowid=self.max_rowid,
-        )
-        return stmt
-
-
-class SqlLookupNode(SqlNode):
-    """
-    Materializes data from the store via a Select stmt with a WHERE clause that matches a list of key values
-
-    Args:
-        select_list: output of the query
-        sa_key_cols: list of key columns in the store table
-        key_vals: list of key values to look up
-    """
-
-    # tables for which we only want to see rows deleted at the current version
-    deleted_at_current_version: list[catalog.TableVersionHandle]
-
-    def __init__(
-        self,
-        tbl: catalog.TableVersionPath,
-        row_builder: exprs.RowBuilder,
-        select_list: Iterable[exprs.Expr],
-        columns: list[catalog.Column],
-        sa_key_cols: list[sql.Column],
-        key_vals: list[tuple],
-        cell_md_col_refs: list[exprs.ColumnRef] | None = None,
-        deleted_at_current_version: list[catalog.TableVersionHandle] | None = None,
-    ):
-        sql_elements = exprs.SqlElementCache()
-        super().__init__(
-            tbl,
-            row_builder,
-            select_list,
-            columns=columns,
-            sql_elements=sql_elements,
-            set_pk=True,
-            cell_md_col_refs=cell_md_col_refs,
-        )
-        # Where clause: (key-col-1, key-col-2, ...) IN ((val-1, val-2, ...), ...)
-        self.where_clause_element = sql.tuple_(*sa_key_cols).in_(key_vals)
-        if deleted_at_current_version is None:
-            deleted_at_current_version = []
-        self.deleted_at_current_version = deleted_at_current_version
-
-    def _create_stmt(self) -> sql.Select:
-        stmt = super()._create_stmt()
-        refd_tbl_ids = exprs.Expr.list_tbl_ids(self.select_list) | self._ordering_tbl_ids()
-        stmt = self.create_from_clause(
-            self.tbl, stmt, refd_tbl_ids, deleted_at_current_version={t.id for t in self.deleted_at_current_version}
         )
         return stmt
 

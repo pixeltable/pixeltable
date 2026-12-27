@@ -59,7 +59,7 @@ class DefaultExprEvaluator(Evaluator):
 
 class ImageLoadEvaluator(Evaluator):
     """
-    Decodes the stored image file of a ColumnRef slot on Env.cpu_pool.
+    Decodes the image file of a ColumnRef or Literal slot on Env.cpu_pool.
     """
 
     default_evaluator: DefaultExprEvaluator

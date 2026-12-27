@@ -2191,6 +2191,8 @@ class TestFunction:
                     t.insert(c1='abc')
                 with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=update_error_regex(validation_error)):
                     t.where(t.c1 == 'xyz').update({'c1': 'def'})
+                with pxt_raises(pxt.ErrorCode.INVALID_STATE, match=update_error_regex(validation_error)):
+                    t.batch_update([{'c1': 'def', '_rowid': (0,)}])
 
         def warning_regex(msg: str) -> str:
             regex = '\n'.join(

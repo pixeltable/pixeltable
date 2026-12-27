@@ -1654,8 +1654,7 @@ class FastAPIRouter(fastapi.APIRouter):
             t: The table to update, or the model that defines it.
             path: The URL path for the endpoint.
             inputs: Columns to accept as request fields, excluding primary key and media-typed
-                columns (which cannot be updated). Defaults to all non-computed, non-primary-key,
-                non-media columns.
+                columns. Defaults to all non-computed, non-primary-key, non-media columns.
             outputs: Columns to include in the response. Defaults to all columns (including
                 inputs).
             return_fileresponse: If True, return the single media-typed output column as a
@@ -2647,11 +2646,11 @@ class FastAPIRouter(fastapi.APIRouter):
                     '`inputs`: the request body of an update route always has the primary key fields.',
                 )
 
-            # media columns cannot be updated
             if route_type == 'update' and name in cols_by_name and cols_by_name[name].col_type.is_media_type():
                 raise pxt.RequestError(
                     pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{error_prefix}: {name!r} is a media column and cannot be updated',
+                    f'{error_prefix}: {name!r} is a media column; an update route does not accept media inputs. '
+                    'Leave it out of `inputs`.',
                 )
 
         # input_schema: non-computed columns; for updates, also exclude PK and media columns

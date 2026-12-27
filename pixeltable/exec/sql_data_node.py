@@ -7,10 +7,10 @@ import sqlalchemy as sql
 
 import pixeltable.exceptions as excs
 from pixeltable import catalog, exprs
-from pixeltable.utils.local_store import TempStore
 
 from .data_row_batch import DataRowBatch
 from .exec_node import ExecNode
+from .row_data_node import input_slot_val
 
 if TYPE_CHECKING:
     from pixeltable.io.data_sources import SqlDataSource
@@ -84,15 +84,7 @@ class SqlDataNode(ExecNode):
                         f'Error in column {col.name}: expected non-None value. {catalog.globals.NULLABLE_HINT}',
                         guide='tables',
                     )
-                if col.col_type.is_image_type() and isinstance(val, bytes):
-                    # Mirror RowDataNode: spill image bytes to TempStore and assign the resulting path.
-                    # DataRow.__setitem__ only runs on-write media validation when given a path/URL, not bytes.
-                    filepath, _ = TempStore.save_media_object(
-                        val, col.tbl_handle.id, col.id, col.get_tbl().version, format=None
-                    )
-                    output_row[col_info.slot_idx] = str(filepath)
-                else:
-                    output_row[col_info.slot_idx] = val
+                output_row[col_info.slot_idx] = input_slot_val(col, val)
             for slot_idx in self._unmapped_slot_idxs:
                 output_row[slot_idx] = None
             output_batch.add_row(output_row)

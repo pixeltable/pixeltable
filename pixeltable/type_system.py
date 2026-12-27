@@ -24,6 +24,7 @@ from typing_extensions import TypeForm, TypeIs
 
 import pixeltable.exceptions as excs
 from pixeltable.utils import parse_local_file_path
+from pixeltable.utils.http import redact_url
 
 
 def is_type_form(x: object) -> TypeIs[TypeForm]:
@@ -622,6 +623,15 @@ class ColumnType:
         """
         if self.is_media_type():
             raise NotImplementedError(f'validate_media() not implemented for {self.__class__.__name__}')
+
+    def validate_media_file(self, path: str, url: str) -> None:
+        """Validate the media file at path. If it was downloaded, the error message has its redacted url, not path."""
+        try:
+            self.validate_media(path)
+        except excs.Error as e:
+            if parse_local_file_path(url) is not None:
+                raise
+            raise e.with_message(e.message.replace(path, redact_url(url))) from None
 
     def _validate_file_path(self, val: Any) -> None:
         """Raises TypeError if not a valid local file path or not a path/byte sequence"""
@@ -1816,12 +1826,13 @@ class ImageType(ColumnType):
         self._validate_file_path(val)
 
     def validate_media(self, val: Any) -> None:
-        assert isinstance(val, str)
+        assert isinstance(val, (str, bytes))
         try:
-            with PIL.Image.open(val):
+            with PIL.Image.open(io.BytesIO(val) if isinstance(val, bytes) else val):
                 pass
         except PIL.UnidentifiedImageError:
-            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {val}') from None
+            desc = f'{len(val)} bytes' if isinstance(val, bytes) else val
+            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {desc}') from None
 
 
 class VideoType(ColumnType):

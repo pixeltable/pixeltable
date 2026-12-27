@@ -24,9 +24,9 @@ def default_format(img: PIL.Image.Image) -> str:
     return 'tiff'
 
 
-def load(path: str) -> PIL.Image.Image:
-    """Return the decoded image stored in the file at path."""
-    img = PIL.Image.open(path)
+def load(fp: str | IO[bytes]) -> PIL.Image.Image:
+    """Return the decoded image stored in fp, a path or a file object."""
+    img = PIL.Image.open(fp)
     # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
     img.load()
     return img
