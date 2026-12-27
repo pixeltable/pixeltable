@@ -12,6 +12,7 @@ For more information on Fabric AI services, see:
 """
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from synapse.ml.fabric.service_discovery import FabricEnvConfig  # type: ignore[import-not-found]
 
 _logger = logging.getLogger(__name__)
+_O_SERIES_MODEL_RE = re.compile(r'^o[1-9](?:$|[-_.])')
 
 
 def _get_fabric_config() -> tuple['FabricEnvConfig', str]:
@@ -52,7 +54,7 @@ def _get_fabric_config() -> tuple['FabricEnvConfig', str]:
 
 
 def _is_reasoning_model(model: str) -> bool:
-    """Detect if a model is a reasoning model (e.g., gpt-5 family).
+    """Detect if a model is a reasoning model (e.g., gpt-5 or o-series).
 
     Reasoning models have different parameter requirements:
     - Use max_completion_tokens instead of max_tokens
@@ -64,8 +66,8 @@ def _is_reasoning_model(model: str) -> bool:
     Returns:
         bool: True if the model is a reasoning model.
     """
-    # Future-proof: handles gpt-5, gpt-5-turbo, etc.
-    return model.startswith('gpt-5') or 'reasoning' in model.lower()
+    lower = model.lower()
+    return lower.startswith('gpt-5') or bool(_O_SERIES_MODEL_RE.match(lower)) or 'reasoning' in lower
 
 
 @pxt.udf(is_deterministic=False, resource_pool='request-rate:fabric:chat')
