@@ -1,6 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -384,3 +385,29 @@ class TestVlmrunGateway:
         row = t.collect()[0]
         cols = ('doc_ocr', 'img_ocr', 'img_regions', 'video_regions', 'text_vec', 'other_vec', 'transcript')
         assert all(row[c] is None for c in cols), row
+
+
+class TestVlmrunGatewayUnit:
+    @pytest.mark.parametrize(
+        'response',
+        [
+            SimpleNamespace(choices=[]),
+            SimpleNamespace(choices=None),
+            SimpleNamespace(choices=[SimpleNamespace(message=None)]),
+            SimpleNamespace(),
+        ],
+        ids=['empty-choices', 'none-choices', 'none-message', 'missing-choices'],
+    )
+    def test_parse_json_content_unexpected_structure(self, response: Any) -> None:
+        from pixeltable.functions.vlmrun_gateway import _parse_json_content
+
+        with pxt_raises(pxt.ErrorCode.PROVIDER_UNEXPECTED_RESPONSE, match='unexpected response structure') as exc_info:
+            _parse_json_content(response)
+        assert isinstance(exc_info.value, pxt.ExternalServiceError)
+        assert exc_info.value.provider == 'vlmrun'
+
+    def test_parse_json_content_valid(self) -> None:
+        from pixeltable.functions.vlmrun_gateway import _parse_json_content
+
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))])
+        assert _parse_json_content(response) == {'ok': True}

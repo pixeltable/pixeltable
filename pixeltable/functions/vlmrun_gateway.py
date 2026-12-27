@@ -335,7 +335,14 @@ async def _call(fn: Any, **kwargs: Any) -> Any:
 
 
 def _parse_json_content(response: Any) -> dict:
-    content = response.choices[0].message.content
+    try:
+        content = response.choices[0].message.content
+    except (IndexError, AttributeError, TypeError) as exc:
+        raise excs.ExternalServiceError(
+            excs.ErrorCode.PROVIDER_UNEXPECTED_RESPONSE,
+            'VLM Run Gateway returned unexpected response structure.',
+            provider=_PROVIDER,
+        ) from exc
     try:
         result = json.loads(content)
     except (TypeError, json.JSONDecodeError) as exc:
