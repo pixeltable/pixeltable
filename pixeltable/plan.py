@@ -74,11 +74,15 @@ class UpdateParams(NamedTuple):
     """The parameters needed to construct a plan for an update()/batch_update()."""
 
     where: sql.ColumnElement[bool]
+    # the expr that produces each assigned column's new value
     new_val_exprs: Mapping[Column, exprs.Expr]
+    # The subset of columns with constant new values, and the expr whose slot receives the constant from RowUpdateNode:
+    # new_val_exprs[col] itself, or its input if new_val_exprs[col] is a validating ColumnRef.
     const_exprs: Mapping[Column, exprs.Expr]
     is_rowid_key: bool  # if True, row_dicts has rowids as keys, otherwise values of pk_cols
     pk_cols: list[Column]  # empty if is_rowid_key; without pk_cols, every row has the key ()
-    row_dicts: dict[tuple, dict[Column, Any]]  # row key -> the constants of the rows with that key
+    # row key -> the constants of the rows with that key, one for each column in const_exprs
+    row_dicts: dict[tuple, dict[Column, Any]]
 
 
 class Analyzer:
@@ -830,7 +834,7 @@ class Planner:
             const_exprs=literals,
             is_rowid_key=False,
             pk_cols=[],
-            vals_by_key={(): {col: e.val for col, e in literals.items()}},
+            row_dicts={(): {col: e.val for col, e in literals.items()}},
         )
         return cls._create_row_update_plan(tbl, rows, recompute_targets, return_rows, ignore_errors=True)
 
@@ -1165,7 +1169,7 @@ class Planner:
             const_exprs={col: exprs.ColumnRef(col.column_version_md()) for col in assigned_cols},
             is_rowid_key=is_rowid_key,
             pk_cols=pk_cols,
-            vals_by_key={key: {col: row[col].val for col in assigned_cols} for key, row in zip(key_vals, batch)},
+            row_dicts={key: {col: row[col].val for col in assigned_cols} for key, row in zip(key_vals, batch)},
         )
         return cls._create_row_update_plan(tbl, rows, [], return_rows, ignore_errors=False)
 

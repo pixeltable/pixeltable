@@ -2576,9 +2576,14 @@ class TestTable:
 
         t = pxt.create_table(p('on_read'), {'id': pxt.Int, 'img': pxt.Image | None}, media_validation='on_read')
         validate_update_status(t.insert([{'id': 0, 'img': img_path}, {'id': 1, 'img': str(truncated_path)}]))
-        rows = t.select(t.img).order_by(t.id).collect()
+        rows = t.select(t.img, msg=t.img.errormsg, err=t.img.errortype).order_by(t.id).collect()
         assert rows[0]['img'].size == PIL.Image.open(img_path).size
-        assert rows[1]['img'] is None
+        assert rows[0]['msg'] is None and rows[0]['err'] is None
+        assert rows[1]['img'] is None and rows[1]['err'] == 'RequestError'
+        assert re.match(msg, rows[1]['msg']) is not None
+        # the error properties also work without the image in the select list
+        assert re.match(msg, t.where(t.id == 1).select(msg=t.img.errormsg).collect()[0]['msg']) is not None
+        assert t.where(t.img.errortype != None).select(t.id).collect()['id'] == [1]
 
     def test_validate_video(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
@@ -3751,7 +3756,7 @@ class TestTable:
                 status = update_row(img=bad_val)
                 assert status.num_excs > 0
                 row = t.select(t.img.errormsg, t.w.errormsg).collect()[0]
-                assert row['img_errormsg'] is None
+                assert re.match(msg, row['img_errormsg']) is not None
                 assert re.match(msg, row['w_errormsg']) is not None
 
     def test_update_media_old_value(

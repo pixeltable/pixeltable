@@ -101,6 +101,7 @@ class RowBuilder:
 
     # dependents[i] = direct dependents of expr with slot idx i; dependents[i, j] == True: expr j depends on expr i
     dependents: np.ndarray  # of bool
+    # _exc_dependents as a matrix
     transitive_dependents: np.ndarray  # of bool
     # dependencies[i] = direct dependencies of expr with slot idx i; transpose of dependents
     dependencies: np.ndarray  # of bool
@@ -261,30 +262,30 @@ class RowBuilder:
 
         # determine transitive dependencies for the purpose of exception propagation
         # (list of set of slot_idxs, indexed by slot_idx)
-        # self.dependents = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
         self.dependencies = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
-        exc_dependencies: list[set[int]] = [set() for _ in range(self.num_materialized)]
+        exc_dependencies: list[set[int]] = [set() for _ in range(self.num_materialized)]  # indexed by slot_idx
 
         for expr in self.unique_exprs:
             if expr.slot_idx in self.input_expr_slot_idxs:
                 # this is input and therefore doesn't depend on other exprs
                 continue
-            # error properties don't have exceptions themselves
-            if isinstance(expr, ColumnPropertyRef) and expr.is_cellmd_prop():
-                continue
             dependency_idxs = [d.slot_idx for d in expr.dependencies()]
             self.dependencies[expr.slot_idx, dependency_idxs] = True
+
+            # an error property is evaluated after its column, but doesn't receive the column's exception
+            if isinstance(expr, ColumnPropertyRef) and expr.is_cellmd_prop():
+                continue
             for d in expr.dependencies():
                 exc_dependencies[expr.slot_idx].add(d.slot_idx)
                 exc_dependencies[expr.slot_idx].update(exc_dependencies[d.slot_idx])
 
         self.num_dependencies = np.sum(self.dependencies, axis=1)
         self.dependents = self.dependencies.T
+
+        # transitive exception propagation
         self.transitive_dependents = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
-        for i in reversed(range(self.num_materialized)):
-            self.transitive_dependents[i] = self.dependents[i] | np.any(
-                self.transitive_dependents[self.dependents[i]], axis=0
-            )
+        for slot_idx, dependency_slot_idxs in enumerate(exc_dependencies):
+            self.transitive_dependents[list(dependency_slot_idxs), slot_idx] = True
 
         self._exc_dependents = [set() for _ in range(self.num_materialized)]
         for expr in self.unique_exprs:
