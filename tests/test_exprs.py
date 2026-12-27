@@ -1330,9 +1330,17 @@ class TestExprs:
             _ = t.col.f4.upper()
 
     def test_json_method_call_hints(self, db_root: DatabaseRoot) -> None:
-        """Calling a String or Timestamp method on untyped Json suggests a cast that works."""
+        """Calling a method of another type on untyped Json suggests a cast that works."""
         t = pxt.create_table(db_root.make_catalog_path('test_tbl'), {'j': pxt.Json})
-        t.insert([{'j': {'name': 'abc', 'at': '2026-01-02T00:00:00', 'tags': ['a', 'b'], 'items': [{'name': 'a'}]}}])
+        row = {
+            'name': 'abc',
+            'at': '2026-01-02T00:00:00',
+            'ratio': 1.5,
+            'qty': 3,
+            'tags': ['a', 'b'],
+            'items': [{'name': 'a'}],
+        }
+        t.insert([{'j': row}])
 
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
@@ -1362,6 +1370,21 @@ class TestExprs:
             year=t.j.at.astype(pxt.Timestamp | None).year,
         ).collect()
         assert list(res) == [{'upper': 'ABC', 'starts': True, 'year': 2026}]
+
+        # a Float method works on ints and floats; bitwise_and() is an Int method
+        for call, hint in (
+            (lambda: t.j.ratio.floor(), 'j.ratio.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.floor(), 'j.qty.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.bitwise_and(2), 'j.qty.astype(pxt.Int | None).bitwise_and(...)'),
+        ):
+            with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=re.escape(f'as in `{hint}`.'), guide='json'):
+                _ = call()
+        res = t.select(
+            ratio=t.j.ratio.astype(pxt.Float | None).floor(),
+            qty=t.j.qty.astype(pxt.Float | None).floor(),
+            bits=t.j.qty.astype(pxt.Int | None).bitwise_and(2),
+        ).collect()
+        assert list(res) == [{'ratio': 1.0, 'qty': 3.0, 'bits': 2}]
 
         # a slice or '*' returns a list, which can't be cast to String
         assert t.select(names=t.j['items'][:].name).collect()['names'] == [['a']]

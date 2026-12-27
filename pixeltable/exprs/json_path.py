@@ -338,9 +338,10 @@ class JsonPath(Expr):
             return super().__call__(*args, **kwargs)
         msg = f'{self!s}() calls the key {key!r} of a Json value, which is not callable'
         value_path = self.path_elements[:-1]
+        # Float comes before Int: Int also has the Float methods, but a cast to Int fails for a float value
         methods = [
             (t, method)
-            for t in (ts.StringType(), ts.IntType(), ts.FloatType(), ts.TimestampType(), ts.DateType())
+            for t in (ts.StringType(), ts.FloatType(), ts.IntType(), ts.TimestampType(), ts.DateType())
             if (method := func.FunctionRegistry.get().lookup_type_method(t.type_enum, key)) is not None
         ]
         # a path with a slice or '*' returns a list, which can't be cast to a scalar type
