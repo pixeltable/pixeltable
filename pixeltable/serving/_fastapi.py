@@ -61,6 +61,7 @@ from pixeltable.utils import image as image_utils
 from pixeltable.utils.app_module import validate_models
 from pixeltable.utils.http import fetch_url
 from pixeltable.utils.local_store import LocalStore, TempStore
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps, ObjectPath, StorageTarget
 from pixeltable_cli.types import RouteSpec, ServiceSpec
 
@@ -200,6 +201,7 @@ class _Job:
     """A background job submitted to a router."""
 
     future: Future
+    uploads: dict[Path, str]  # temp path -> client's file name
     finished_at: float | None = None  # time.monotonic()
     fetched_at: float | None = None  # time.monotonic() of the first poll that returned the final status
 
@@ -531,8 +533,17 @@ class _ResponseMedia:
             self._sink.flush()
 
 
-def _unlink_tmp_paths(tmp_paths: list[Path]) -> None:
-    for p in tmp_paths:
+def _restore_client_names(text: str, uploads: dict[Path, str]) -> str:
+    """Replace the temp path of each upload in text with the client's file name."""
+    text = replace_paths(text, {str(path): client_name for path, client_name in uploads.items()})
+    for path, client_name in uploads.items():
+        # an error from a table proxy has only the name of the temp file
+        text = text.replace(path.name, client_name)
+    return text
+
+
+def _unlink_uploads(uploads: dict[Path, str]) -> None:
+    for p in uploads:
         try:
             p.unlink(missing_ok=True)
         except Exception:
@@ -543,7 +554,7 @@ def _run_endpoint_op(
     endpoint_op: Callable[..., T],
     route: _RegisteredRoute,
     kwargs: dict[str, Any],
-    tmp_paths: list[Path],
+    uploads: dict[Path, str],
     media: _ResponseMedia,
     telemetry_ctx: telemetry.CtxSnapshot | None = None,
 ) -> T:
@@ -558,19 +569,26 @@ def _run_endpoint_op(
             media.flush()
         return result
     except Exception as e:
-        _unlink_tmp_paths(tmp_paths)
+        _unlink_uploads(uploads)
         if isinstance(e, pxt.Error):
-            raise _http_exception(e) from e
+            raise _http_exception(e, uploads) from e
         raise
     finally:
         telemetry.exit_context(ctx_token)
 
 
-def _http_exception(e: pxt.Error) -> HTTPException:
-    """The response for e: its status, its to_dict() as detail, and Retry-After when it has a retry_after."""
+def _http_exception(e: pxt.Error, uploads: dict[Path, str] | None = None) -> HTTPException:
+    """The response for e: its status, its to_dict() as detail, and Retry-After when it has a retry_after.
+
+    The detail has the client's file names in place of the temp paths of uploads.
+    """
+    detail = e.to_dict()
+    for key in ('message', 'cause'):
+        if key in detail:
+            detail[key] = _restore_client_names(detail[key], uploads or {})
     # Retry-After takes whole seconds
     headers = None if e.retry_after is None else {'Retry-After': str(math.ceil(e.retry_after))}
-    return HTTPException(status_code=e.http_status, detail=e.to_dict(), headers=headers)
+    return HTTPException(status_code=e.http_status, detail=detail, headers=headers)
 
 
 class PxtEndpoint:
@@ -608,14 +626,15 @@ class PxtEndpoint:
         media = _ResponseMedia(request, self.router._home_dir)
 
         # write out uploads while the request is still alive
-        tmp_paths: list[Path] = []
+        uploads: dict[Path, str] = {}
         if len(self.route.spec.uploadfile_inputs) > 0:
             # list(...): make sure that the sequence of name/val pairs can't change underneath us
             for input_name, val in list(kwargs.items()):
                 # val is None: the request left out a nullable input
                 if input_name in self.route.spec.uploadfile_inputs and val is not None:
                     path = self.router._write_to_temp(val)
-                    tmp_paths.append(path)
+                    has_name = val.filename is not None and val.filename != ''
+                    uploads[path] = val.filename if has_name else f'upload for {input_name!r}'
                     kwargs[input_name] = str(path)
 
         if self.route.spec.background:
@@ -627,10 +646,10 @@ class PxtEndpoint:
                 if origin.scheme != 'https' or not origin.netloc or origin.path or origin.query or origin.fragment:
                     raise ValueError('PIXELTABLE_PUBLIC_ORIGIN must be an HTTPS origin')
                 job_url = f'{public_origin}{urllib.parse.urlsplit(job_url).path}'
-            self.router._submit_job(job_id, self.endpoint_op, self.route, kwargs, tmp_paths, media)
+            self.router._submit_job(job_id, self.endpoint_op, self.route, kwargs, uploads, media)
             return BackgroundJobResponse(id=job_id, job_url=job_url)
         else:
-            return _run_endpoint_op(self.endpoint_op, self.route, kwargs, tmp_paths, media)
+            return _run_endpoint_op(self.endpoint_op, self.route, kwargs, uploads, media)
 
 
 class FastAPIRouter(fastapi.APIRouter):
@@ -2952,7 +2971,7 @@ class FastAPIRouter(fastapi.APIRouter):
         endpoint_op: Callable[..., Any],
         route: _RegisteredRoute,
         kwargs: dict[str, Any],
-        tmp_paths: list[Path],
+        uploads: dict[Path, str],
         media: _ResponseMedia,
     ) -> None:
         """Run endpoint_op as the background job job_id. Raises a 503 if this router takes no more jobs."""
@@ -2979,12 +2998,13 @@ class FastAPIRouter(fastapi.APIRouter):
                 )
             else:
                 job = _Job(
-                    self._executor.submit(_run_endpoint_op, endpoint_op, route, kwargs, tmp_paths, media, telemetry_ctx)
+                    self._executor.submit(_run_endpoint_op, endpoint_op, route, kwargs, uploads, media, telemetry_ctx),
+                    uploads,
                 )
                 self._jobs[job_id] = job
                 self._has_run_jobs = True
         if refusal is not None:
-            _unlink_tmp_paths(tmp_paths)
+            _unlink_uploads(uploads)
             raise refusal
         # outside the lock: for a finished future, add_done_callback() calls _finish_job() at once, which takes the lock
         job.future.add_done_callback(lambda _: self._finish_job(job))
@@ -3019,7 +3039,8 @@ class FastAPIRouter(fastapi.APIRouter):
         if exc is not None:
             # _run_endpoint_op() already turned a Pixeltable error into its HTTPException
             error_detail = exc.detail if isinstance(exc, HTTPException) else None
-            return JobStatusResponse(status='error', error=str(exc), error_detail=error_detail)
+            error = _restore_client_names(str(exc), job.uploads)
+            return JobStatusResponse(status='error', error=error, error_detail=error_detail)
         # FileResponse cannot be JSON-serialized; only response_model instances make it here
         # in practice (background+return_fileresponse is rejected at registration).
         return JobStatusResponse(status='done', result=job.future.result())

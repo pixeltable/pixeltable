@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import threading
@@ -57,6 +58,11 @@ if TYPE_CHECKING:
 @pxt.udf
 def json_embed_ndarray(i: int) -> pxt.Json:
     return {'vec': np.zeros(3, dtype=np.float32), 'k': i}
+
+
+@pxt.udf
+def fail_on_path(path: str) -> int:
+    raise ValueError(f'cannot parse {path} or {pathlib.Path(path).as_uri()}')
 
 
 @pxt.udf
@@ -211,6 +217,42 @@ def wait_until(condition: Callable[[], bool], timeout: float) -> bool:
             return False
         time.sleep(0.05)
     return True
+
+
+def assert_upload_errors(
+    client: Any, path: str, content: bytes, *, background: bool = False, fields: dict[str, Any] | None = None
+) -> None:
+    """Assert that the error response to an 'image' upload of content has the client's file name and no server path."""
+    for file_name, expected_name in (('my photo.png', 'my photo.png'), ('', "upload for 'image'")):
+        # TestClient can't send an empty file name
+        body = b''.join(
+            f'--sep\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode()
+            for name, val in (fields or {}).items()
+        )
+        disposition = f'form-data; name="image"; filename="{file_name}"'
+        body += f'--sep\r\nContent-Disposition: {disposition}\r\nContent-Type: image/png\r\n\r\n'.encode()
+        body += content + b'\r\n--sep--\r\n'
+        resp = client.post(path, content=body, headers={'Content-Type': 'multipart/form-data; boundary=sep'})
+        if background:
+            assert resp.status_code == 200, resp.text
+            job_url = resp.json()['job_url']
+
+            def is_finished(url: str = job_url) -> bool:
+                return client.get(url).json()['status'] != 'pending'
+
+            assert wait_until(is_finished, 30.0)
+            resp = client.get(job_url)
+            job = resp.json()
+            assert job['status'] == 'error', resp.text
+            messages = [job['error'], job['error_detail']['message']]
+        else:
+            assert 400 <= resp.status_code < 500, resp.text
+            messages = [resp.json()['detail']['message']]
+        assert all(expected_name in message for message in messages), resp.text
+        assert str(Env.get().tmp_dir) not in resp.text
+        assert 'file://' not in resp.text
+        # the names of temp files are uuids
+        assert re.search(r'[0-9a-f]{8}-[0-9a-f]{4}-', resp.text) is None, resp.text
 
 
 @dataclasses.dataclass
@@ -1856,9 +1898,15 @@ class TestFastAPI:
         def thumb_by_id(img_id: int) -> pxt.Query:
             return t.where(t.id == img_id).select(thumb=t.image.resize([16, 16])).limit(1)
 
+        @pxt.query
+        def rotate_upload(image: pxt.Image) -> pxt.Query:
+            return t.where(t.id == 1).select(rotated=image.rotate(90)).limit(1)
+
         router = FastAPIRouter()
         router.add_query_route(path='/transform-json', query=thumb_by_id)
         router.add_query_route(path='/transform-file', query=thumb_by_id, return_fileresponse=True)
+        for path, background in (('/upload', False), ('/upload-bg', True)):
+            router.add_query_route(path=path, query=rotate_upload, uploadfile_inputs=['image'], background=background)
         client = make_test_client(router)
 
         # JSON: inline transform expression surfaces as a /media/ URL
@@ -1876,6 +1924,21 @@ class TestFastAPI:
         assert resp.status_code == 200, resp.text
         assert resp.headers['content-type'].startswith('image/')
         assert len(resp.content) > 0
+
+        # uploaded image as the query parameter
+        with PIL.Image.open(image_path) as img:
+            rotated_size = img.rotate(90).size
+        files = {'image': ('image.jpg', pathlib.Path(image_path).read_bytes(), 'image/jpeg')}
+        resp = client.post('/upload', files=files)
+        assert resp.status_code == 200, resp.text
+        bg_resp = client.post('/upload-bg', files=files)
+        assert bg_resp.status_code == 200, bg_resp.text
+        bg_result = await_background_job(client, bg_resp.json(), require_pending=False)['result']
+        for result in (resp.json(), bg_result):
+            media_resp = get_media(client, result['rotated'])
+            assert PIL.Image.open(io.BytesIO(media_resp.content)).size == rotated_size
+        assert_upload_errors(client, '/upload', b'not an image')
+        assert_upload_errors(client, '/upload-bg', b'not an image', background=True)
 
     @pytest.mark.db_roots('cloud', reason='only a hosted table has a home bucket')
     def test_media_urls(self, db_root: DatabaseRoot) -> None:
@@ -2934,7 +2997,7 @@ class TestFastAPI:
     def test_insert_route_uploadfile(
         self, db_root: DatabaseRoot, use_uploadfile: bool, route_type: Literal['insert', 'compute']
     ) -> None:
-        """Decorator + multipart/form-data upload."""
+        """Decorator + multipart/form-data upload, and the errors for invalid files and failing UDFs."""
         p = db_root.make_catalog_path
         skip_test_if_not_installed('fastapi')
         from pixeltable.serving import FastAPIRouter
@@ -2963,6 +3026,24 @@ class TestFastAPI:
         assert route.spec.uploadfile_inputs == (['image'] if use_uploadfile else [])
         assert route.spec.inputs == ['id', 'image']
 
+        @dml_decorator(route_type, router)(
+            t, path='/raise-bg', inputs=inputs, uploadfile_inputs=uploadfile_inputs, outputs=['image'], background=True
+        )
+        def raise_error(*, image: str | None) -> UplResp:
+            raise ValueError(f'cannot use {image}')
+
+        t_failing = pxt.create_table(p('test_serve/failing'), {'id': pxt.Int | None, 'image': pxt.Image | None})
+        t_failing.add_computed_column(parsed=fail_on_path(t_failing.image.localpath))
+        if use_uploadfile:
+            for tbl, path, background in (
+                (t, '/upl-bg', True),
+                (t_failing, '/failing', False),
+                (t_failing, '/failing-bg', True),
+            ):
+                add_dml_route(
+                    route_type, router, tbl, path=path, uploadfile_inputs=uploadfile_inputs, background=background
+                )
+
         client = make_test_client(router)
 
         image_path = get_image_files()[0]
@@ -2975,6 +3056,28 @@ class TestFastAPI:
             resp = client.post('/upl', json={'id': 1, 'image': image_path})
         assert resp.status_code == 200, resp.text
         assert_correct_result_url(resp.json()['thumb_url'], db_root, True, route_type)
+
+        if use_uploadfile:
+            valid_image = pathlib.Path(image_path).read_bytes()
+            for path, content, background in (
+                ('/upl', b'not an image', False),
+                ('/upl-bg', b'not an image', True),
+                ('/failing', valid_image, False),
+                ('/failing-bg', valid_image, True),
+            ):
+                assert_upload_errors(client, path, content, background=background, fields={'id': 2})
+            assert t.count() == (1 if route_type == 'insert' else 0)
+            assert t_failing.count() == 0
+
+            # an exception of the decorated function, with the URL of the uploaded file
+            files = {'image': ('my photo.jpg', valid_image, 'image/jpeg')}
+            job_url = client.post('/raise-bg', files=files, data={'id': '3'}).json()['job_url']
+            assert wait_until(lambda: client.get(job_url).json()['status'] == 'error', 30.0)
+            error = client.get(job_url).json()['error']
+            assert 'cannot use' in error
+            if route_type == 'compute' and db_root.id == 'local':
+                # the URL has the name of the temp file, which the error replaces
+                assert error.endswith('/my photo.jpg')
 
     @pytest.mark.parametrize('route_type', ['insert', 'compute'])
     def test_insert_route_background(self, db_root: DatabaseRoot, route_type: Literal['insert', 'compute']) -> None:
@@ -3358,6 +3461,11 @@ class TestFastAPI:
         resp = bad_post('/media', 1, text='bad')
         assert resp.status_code == 422, resp.text
         assert 'image' in resp.text and 'Not a valid image' in resp.text
+        if use_uploadfile:
+            for path, background in (('/media', False), ('/media-bg', True)):
+                assert_upload_errors(
+                    client, path, b'not an image', background=background, fields={'id': 1, 'text': 'bad'}
+                )
         assert t.where(t.id == 1).select(t.text, t.width).collect()[0] == {'text': 'new', 'width': new_img.width}
 
         # a nullable input missing from the request is set to null
