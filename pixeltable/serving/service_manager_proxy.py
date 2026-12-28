@@ -14,7 +14,7 @@ import httpx
 
 from pixeltable import catalog, exceptions as excs
 from pixeltable.config import Config
-from pixeltable.service import management_client, receipts
+from pixeltable.service import db, management_client, receipts
 from pixeltable.service.management_protocol import (
     DeleteServiceInstanceRequest,
     DeleteServiceInstanceResponse,
@@ -28,6 +28,7 @@ from pixeltable.service.management_protocol import (
     LogRecord,
     PrepareUpdateRequest,
     PrepareUpdateResponse,
+    ReleasePin,
     RestartServiceInstanceRequest,
     RestartServiceInstanceResponse,
     ServiceGeneration,
@@ -85,7 +86,8 @@ class ServiceManagerProxy(ServiceManagerBase):
         self, app_file: str, name: str, base_path: str = '', *, otel: bool = False, port: int | None = None
     ) -> ServiceInstance:
         """start_set() for the named service alone, against the generation read here."""
-        return self.start_set(app_file, {name: None}, base_path, otel=otel, port=port)[name]
+        instances, _ = self.start_set(app_file, {name: None}, base_path, otel=otel, port=port)
+        return instances[name]
 
     def start_set(
         self,
@@ -95,15 +97,14 @@ class ServiceManagerProxy(ServiceManagerBase):
         *,
         otel: bool = False,
         port: int | None = None,
-        keep_release: bool = False,
+        pin: ReleasePin = 'latest',
         wait: bool = True,
-    ) -> dict[str, ServiceInstance]:
+    ) -> tuple[dict[str, ServiceInstance], GenerationReceipt | None]:
         """Submit the named services in app_file as the desired specs of their instances at base_path, in one
         submission, which the control plane accepts or refuses as a whole.
 
-        A new instance runs the release of the database's current desired generation, and so does an existing one
-        unless keep_release is set, which keeps its current release. An available instance is not stopped: the
-        control plane replaces its pods in place, and keeps the old ones serving until the new ones are ready.
+        An available instance is not stopped: the control plane replaces its pods in place, and keeps the old ones
+        serving until the new ones are ready.
 
         The file sets the routes, the module and tracing, and the project config the resources it declares. The other
         resources and the description are kept from each instance's desired spec, as read with the generation the
@@ -112,8 +113,15 @@ class ServiceManagerProxy(ServiceManagerBase):
         expected_generations: by service name, the generation of the instance the caller's plan was computed against,
             0 for an absent one; a submission against an older one is refused. None submits against the generation
             read here.
-        wait: wait until every generation finishes, and raise for the first that fails or is superseded.
-            Otherwise each returned instance carries its generation's receipt.
+        pin: the release that each named instance runs. With 'latest', every instance runs the release of the
+            database's current desired generation. With 'keep', a new instance does too, and an existing one keeps its
+            current release. With 'submission', the database runs the default image, the submission also puts this
+            project's files on it, and every instance runs the release of that submission.
+        wait: wait until every generation finishes, the database's included, and raise for the first that fails or
+            is superseded. Otherwise each returned instance carries its generation's receipt.
+
+        Returns the instances by name, and the receipt of the database generation that puts this project's files on
+        the default image: None unless pin is 'submission'.
         """
         if port is not None:
             raise excs.RequestError(
@@ -141,6 +149,7 @@ class ServiceManagerProxy(ServiceManagerBase):
         declared = {name: self._declared_resources(name, base_path) for name in expected_generations}
         routers = module_routers(module)
         app_module = module_name(app_file, subject='application file')
+        upload = pin == 'submission'
         mutations = {
             name: ServiceMutation(
                 service_name=name,
@@ -149,13 +158,18 @@ class ServiceManagerProxy(ServiceManagerBase):
                 app_module=app_module,
                 otel=otel,
                 resources=declared[name],
-                pin=('keep' if keep_release else 'latest') if exists[name] else None,
+                # null means 'latest' for a new instance
+                pin=pin if exists[name] or upload else None,
             )
             for name in expected_generations
         }
+        config = Config.get().get_database_config(self.catalog_uri)
+        target = db.default_image_target(config) if upload else None
         prepared = PrepareUpdateResponse.model_validate(
             management_client.api_call(
-                PrepareUpdateRequest(org=self._org, db=self._db, service_mutations=list(mutations.values()))
+                PrepareUpdateRequest(
+                    org=self._org, db=self._db, database_target=target, service_mutations=list(mutations.values())
+                )
             )
         )
         expected: list[ServiceGeneration] = []
@@ -186,19 +200,30 @@ class ServiceManagerProxy(ServiceManagerBase):
                     service_name=name, base_path=base_path, generation=generation if given is None else given
                 )
             )
-        request = SubmitUpdateRequest(
-            org=self._org,
-            db=self._db,
-            service_mutations=list(mutations.values()),
-            expected_generations=ExpectedGenerations(services=expected),
-        )
-        accepted = receipts.submit(self.catalog_uri, request)
+        if target is None:
+            request = SubmitUpdateRequest(
+                org=self._org,
+                db=self._db,
+                service_mutations=list(mutations.values()),
+                expected_generations=ExpectedGenerations(services=expected),
+            )
+            accepted = receipts.submit(self.catalog_uri, request)
+        else:
+            accepted, _ = db.submit_project(
+                self.catalog_uri,
+                config,
+                target,
+                ExpectedGenerations(database=prepared.generations.database or 0, services=expected),
+                list(mutations.values()),
+            )
         by_name = {name: self._receipt_of(name, base_path, accepted) for name in mutations}
         if wait:
-            settled = self._await(list(by_name.values()))
-            return {
+            # the database's receipt too: a service on new project files needs the database to run them
+            settled = self._await(accepted)
+            instances = {
                 name: self._after(name, base_path, [self._receipt_of(name, base_path, settled)]) for name in mutations
             }
+            return instances, next((r for r in settled if r.kind == 'database'), None)
         submitted = {i.service_name: i for i in self.list(base_path)}
         for name, receipt in by_name.items():
             if name not in submitted:
@@ -207,7 +232,7 @@ class ServiceManagerProxy(ServiceManagerBase):
                     f'Service {name!r} is not in {self.catalog_uri.uri_str} after its submission',
                 )
             submitted[name].record = submitted[name].record.model_copy(update={'receipt': receipt})
-        return {name: submitted[name] for name in mutations}
+        return {name: submitted[name] for name in mutations}, next((r for r in accepted if r.kind == 'database'), None)
 
     def _receipt_of(self, name: str, base_path: str, accepted: Sequence[GenerationReceipt]) -> GenerationReceipt:
         """The receipt of the named service's change among a submission's receipts."""
