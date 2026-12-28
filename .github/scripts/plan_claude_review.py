@@ -1,9 +1,8 @@
 """Decide whether a PR comment asks Claude for a review, and extract the focus it names.
 
 Handles the "issue_comment" event. A comment asks for a review when it is "claude review", "agent review", or "agents
-review" (or plural "reviews"), in any case, alone or followed by a focus. The focus follows a colon, a comma, a dash
-between spaces, or a line break, or starts with the word "focus": "claude review focus on function signatures" or
-"claude reviews: error paths".
+review", in any case, alone or followed by a focus. The focus follows a colon, a comma, a dash between spaces, or a line
+break, or starts with the word "focus": "claude review focus on function signatures" or "agent reviews: error paths".
 Only a commenter with write access can ask, only on an open PR, and only while no review of that PR is queued or
 running. Reads GITHUB_EVENT_PATH, GITHUB_OUTPUT, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF, REPO, and ACTOR from the
 environment; `gh` authenticates with GH_TOKEN. Writes pr and focus to GITHUB_OUTPUT, or nothing when no review runs.
