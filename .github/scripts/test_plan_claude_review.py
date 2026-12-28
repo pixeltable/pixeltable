@@ -22,6 +22,18 @@ class FocusOfTest(unittest.TestCase):
             'claude review - security': 'security',
             'claude review, security': 'security',
             'claude review\n\nerror paths': 'error paths',
+            'claude reviews': '',
+            'Claude Reviews.': '',
+            'agent reviews': '',
+            'agents reviews': '',
+            'agent reviews: tests': 'tests',
+            'agents reviews: tests': 'tests',
+            'claude reviews: focus on error paths': 'focus on error paths',
+            'agent reviews focus on function signatures': 'focus on function signatures',
+            'agents reviews focus on tests': 'focus on tests',
+            'claude reviews, security': 'security',
+            'agent reviews - security': 'security',
+            'agents reviews\n\nerror paths': 'error paths',
         }
         for body, focus in cases.items():
             with self.subTest(body=body):
@@ -30,10 +42,13 @@ class FocusOfTest(unittest.TestCase):
     def test_remarks(self) -> None:
         remarks = [
             'Claude review missed the null case',
+            'Claude reviews missed the null case',
             'claude review-the-change is great',
             'claude review .github/workflows',
             'claude reviewer',
-            'claude reviews',
+            'agent reviewers',
+            'agent reviewed',
+            'agent reviews the diff',
             '## Claude review',
         ]
         for body in remarks:

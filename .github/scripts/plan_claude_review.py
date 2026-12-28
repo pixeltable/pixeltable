@@ -1,8 +1,9 @@
 """Decide whether a PR comment asks Claude for a review, and extract the focus it names.
 
 Handles the "issue_comment" event. A comment asks for a review when it is "claude review", "agent review", or "agents
-review", in any case, alone or followed by a focus. The focus follows a colon, a comma, a dash between spaces, or a line
-break, or starts with the word "focus": "claude review focus on function signatures" or "claude review: error paths".
+review", or the plural "reviews", in any case, alone or followed by a focus. The focus follows a colon, a comma, a dash
+between spaces, or a line break, or starts with the word "focus": "claude review focus on function signatures" or
+"claude review: error paths".
 Only a commenter with write access can ask, only on an open PR, and only while no review of that PR is queued or
 running. Reads GITHUB_EVENT_PATH, GITHUB_OUTPUT, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF, REPO, and ACTOR from the
 environment; `gh` authenticates with GH_TOKEN. Writes pr and focus to GITHUB_OUTPUT, or nothing when no review runs.
@@ -14,10 +15,11 @@ import re
 import subprocess
 import sys
 
-# Without a separator or the word "focus", a comment such as "Claude review missed the null case" is a remark, not a
-# request. The separator is dropped; punctuation that starts the focus, as in ": .github/workflows", stays.
+# `review` may be plural (`reviews`). Without a separator or the word "focus", a comment such as "Claude review missed
+# the null case" is a remark, not a request. The separator is dropped; punctuation that starts the focus, as in
+# ": .github/workflows", stays.
 REQUEST = re.compile(
-    r'(?:claude|agents?)\s+review(?:[\s.!]*$|\s*[:,]\s*|\s+-+\s+|[ \t]*\r?\n\s*|\s+(?=focus\b))(.*)',
+    r'(?:claude|agents?)\s+reviews?(?:[\s.!]*$|\s*[:,]\s*|\s+-+\s+|[ \t]*\r?\n\s*|\s+(?=focus\b))(.*)',
     re.IGNORECASE | re.DOTALL,
 )
 # The focus becomes the last argument of the review command, on one line.
