@@ -16,12 +16,22 @@ class FocusOfTest(unittest.TestCase):
             'Claude Review.': '',
             'agent review': '',
             'agents review: tests': 'tests',
+            'claude reviews': '',
+            'agent reviews': '',
+            'agents reviews': '',
+            'Claude Reviews.': '',
+            'agent reviews: tests': 'tests',
+            'agents reviews, security': 'security',
+            'claude reviews - security': 'security',
+            'claude reviews: focus on retries': 'focus on retries',
+            'agent reviews focus on function signatures': 'focus on function signatures',
             'claude review focus on function signatures': 'focus on function signatures',
             'claude review: .github/workflows': '.github/workflows',
             'claude review: --strict validation': '--strict validation',
             'claude review - security': 'security',
             'claude review, security': 'security',
             'claude review\n\nerror paths': 'error paths',
+            'claude reviews\n\nerror paths': 'error paths',
         }
         for body, focus in cases.items():
             with self.subTest(body=body):
@@ -33,7 +43,9 @@ class FocusOfTest(unittest.TestCase):
             'claude review-the-change is great',
             'claude review .github/workflows',
             'claude reviewer',
-            'claude reviews',
+            'agent reviewers',
+            'agent reviewed',
+            'agent reviews the diff',
             '## Claude review',
         ]
         for body in remarks:

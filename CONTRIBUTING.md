@@ -207,11 +207,11 @@ Once you've set up your dev environment, you're ready to start contributing PRs.
 
     * Once you submit your PR, a Pixeltable maintainer will review it.
     * Claude reviews your open PR when someone with write access comments `claude review`, `agent review`, or
-        `agents review` on it; the last two also ask Grok and Muse. To name a focus, add it after a colon, a comma,
-        or a dash, or on the next line, or start it with "focus": `claude review focus on function signatures` or
-        `claude review: error paths`. Claude reacts to the comment with a thumbs-up when the review starts, and posts
-        its summary and inline comments as one review. A request while a Claude review of the PR runs starts no other.
-        The comment-triggered review cannot push code.
+        `agents review` on it (plural `reviews` too); the last two also ask Grok and Muse. To name a focus, add it
+        after a colon, a comma, or a dash, or on the next line, or start it with "focus":
+        `claude review focus on function signatures` or `claude review: error paths`. Claude reacts to the comment
+        with a thumbs-up when the review starts, and posts its summary and inline comments as one review. A request
+        while a Claude review of the PR runs starts no other. The comment-triggered review cannot push code.
     * When a scheduled `tests`, `stress-tests`, or `pip-install-tests` run on `main` fails, the same workflow starts a
         separate CI-fix job with Opus. That job may open one fix PR per workflow from a `claude/ci-fix-<workflow>-<run>`
         branch. The workflow then comments `agent review` on the PR, which is meant for Grok and Muse, and runs the

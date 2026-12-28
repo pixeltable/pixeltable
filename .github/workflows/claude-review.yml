@@ -1,7 +1,8 @@
 name: Claude review
 
-# Reviews a PR when someone with write access comments "claude review", "agent review", or "agents review" on it,
-# alone or followed by a focus, as in "claude review focus on function signatures" or "claude review: error paths". Runs started by issue_comment attach to the default branch, not to the PR, so the review adds no check to
+# Reviews a PR when someone with write access comments "claude review", "agent review", or "agents review" on it
+# (plural "reviews" too), alone or followed by a focus, as in "claude review focus on function signatures" or
+# "claude reviews: error paths". Runs started by issue_comment attach to the default branch, not to the PR, so the review adds no check to
 # the PR. They use this file from the default branch with the repository's secrets, so fork PRs get reviewed too.
 # Nothing from the PR runs. The review job receives only GITHUB_TOKEN, which cannot push.
 #
@@ -21,7 +22,8 @@ jobs:
   # Checks the request, the PR's state, the commenter's access, and whether a review of the PR already runs, and
   # extracts the focus.
   plan:
-    # startsWith() ignores case; plan_claude_review.py tells a request from a remark that starts the same way.
+    # startsWith() ignores case and is a prefix, so "claude review" already matches "claude reviews".
+    # plan_claude_review.py tells a request from a remark that starts the same way.
     if: >-
       github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       (startsWith(github.event.comment.body, 'claude review') ||
