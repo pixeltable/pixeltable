@@ -8,7 +8,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /** The conda-forge packages of the CLI's environment. The ffmpeg spec is the one Pixeltable's CI tests with. */
@@ -90,8 +90,10 @@ function onPath(name: string, platform: string, env: Env): string | undefined {
 /** Downloads url to dest, refusing it unless its SHA-256 is sha256, and makes it executable. */
 export async function download(url: string, sha256: string, dest: string): Promise<void> {
   let response: Response;
+  let bytes: Uint8Array;
   try {
     response = await fetch(url);
+    bytes = new Uint8Array(await response.arrayBuffer());
   } catch (e) {
     const reason = (e as { cause?: { code?: unknown } }).cause?.code ?? (e as Error).message;
     throw new InstallerError(`Cannot download ${url}: ${String(reason)}`);
@@ -99,7 +101,6 @@ export async function download(url: string, sha256: string, dest: string): Promi
   if (!response.ok) {
     throw new InstallerError(`Cannot download ${url}: HTTP ${response.status}`);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
   const actual = createHash('sha256').update(bytes).digest('hex');
   if (actual !== sha256) {
     throw new InstallerError(`${url} has SHA-256 ${actual}, not the expected ${sha256}; it was not used.`);
@@ -108,7 +109,7 @@ export async function download(url: string, sha256: string, dest: string): Promi
   chmodSync(dest, 0o755);
 }
 
-/** Installs the CLI, replacing the one that is there. */
+/** Installs the CLI, replacing the one that is there, which stays if the installation fails. */
 export async function installCli(target: Target): Promise<void> {
   const { cliDir, version, platform, arch, env } = target;
   const pin = pixeltablePin(target);
@@ -121,8 +122,14 @@ export async function installCli(target: Target): Promise<void> {
   const envDir = `${cliDir}/env`;
   // micromamba and its downloads; not kept, since the environment shares files with them
   const setupDir = `${cliDir}/setup`;
-  rmSync(cliDir, { recursive: true, force: true });
+  // the CLI that is there. It moves, and not the new one, since an environment holds absolute paths.
+  const previousDir = `${cliDir}/previous`;
+  rmSync(setupDir, { recursive: true, force: true });
+  rmSync(previousDir, { recursive: true, force: true });
   mkdirSync(setupDir, { recursive: true });
+  if (existsSync(envDir)) {
+    renameSync(envDir, previousDir);
+  }
   try {
     log('Installing Python and ffmpeg (step 1 of 3)...');
     let micromamba = onPath('micromamba', platform, env);
@@ -143,10 +150,17 @@ export async function installCli(target: Target): Promise<void> {
     // command would otherwise spend waiting for its daemon
     log('Loading Pixeltable for the first time (step 3 of 3)...');
     run('loading Pixeltable', pythonOf(target), ['-c', 'import pixeltable, pixeltable_cli.server.daemon'], env);
+    writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ version, pinSha256: hashOf(pin), envDir }));
+  } catch (e) {
+    rmSync(envDir, { recursive: true, force: true });
+    if (existsSync(previousDir)) {
+      renameSync(previousDir, envDir);
+    }
+    throw e;
   } finally {
     rmSync(setupDir, { recursive: true, force: true });
   }
-  writeFileSync(`${envDir}/${MARKER}`, JSON.stringify({ version, pinSha256: hashOf(pin), envDir }));
+  rmSync(previousDir, { recursive: true, force: true });
   log('Installed the Pixeltable CLI. Run `npx pxt --help` to see its commands.');
 }
 

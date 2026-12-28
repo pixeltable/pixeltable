@@ -93,6 +93,7 @@ declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function statSync(path: string): { isFile(): boolean; readonly mtimeMs: number; readonly mode: number };
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function renameSync(oldPath: string, newPath: string): void;
   export function chmodSync(path: string, mode: number): void;
 }
 
@@ -149,6 +150,8 @@ declare module 'node:http' {
   }
   export interface ServerResponse {
     writeHead(status: number, headers?: Record<string, string>): this;
+    write(chunk: string | Uint8Array, callback?: () => void): boolean;
+    destroy(): this;
     end(body?: string | Uint8Array): void;
   }
   export interface Server {

@@ -40,15 +40,22 @@ test('each platform gets its micromamba release asset', () => {
 
 test('a download is used only if its SHA-256 is the pinned one', async () => {
   const body = new TextEncoder().encode('#!/bin/sh\necho micromamba\n');
-  const server = createServer((_req, res) => {
-    res.writeHead(200);
-    res.end(body);
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-length': String(body.length) });
+    if (req.url === '/dropped') {
+      // the connection drops partway
+      res.write(body.slice(0, 5), () => res.destroy());
+    } else {
+      res.end(body);
+    }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/micromamba`;
   const dir = scratch();
   try {
     await assert.rejects(download(url, '0'.repeat(64), `${dir}/micromamba`), /has SHA-256 [0-9a-f]{64}, not the expected 0{64}/);
+    const dropped = new URL('/dropped', url).href;
+    await assert.rejects(download(dropped, '0'.repeat(64), `${dir}/micromamba`), /^Error: Cannot download .*\/dropped: /);
     assert.equal(existsSync(`${dir}/micromamba`), false);
     await download(url, createHash('sha256').update(body).digest('hex'), `${dir}/micromamba`);
     assert.deepEqual(new Uint8Array(readFileSync(`${dir}/micromamba`)), body);
@@ -100,6 +107,12 @@ test('npx pxt runs the CLI that npx pxt install installed, and otherwise asks fo
   await assert.rejects(install(dir, 'touch "$bin/leftover"; exit 1'));
   assert.throws(() => installedEnv(targetIn(dir)), notInstalled);
   await install(dir, pipWorks);
+  assert.equal(installedEnv(targetIn(dir)), `${dir}/cli/env`);
+  assert.deepEqual(readdirSync(`${dir}/cli`), ['env']);
+  assert.deepEqual(readdirSync(`${dir}/cli/env/bin`).sort(), ['pxt', 'python']);
+
+  // a new install that fails leaves the CLI that was there
+  await assert.rejects(install(dir, 'touch "$bin/leftover"; exit 1'));
   assert.equal(installedEnv(targetIn(dir)), `${dir}/cli/env`);
   assert.deepEqual(readdirSync(`${dir}/cli`), ['env']);
   assert.deepEqual(readdirSync(`${dir}/cli/env/bin`).sort(), ['pxt', 'python']);
@@ -191,6 +204,20 @@ test('Ctrl-C reaches pxt once, from the terminal, and npx pxt waits for it to fi
   process.kill(process.pid, 'SIGINT');
   assert.deepEqual(await running, { code: 5, signal: null });
   assert.equal(existsSync(`${env}/interrupted`), false);
+});
+
+test('npx pxt passes SIGTERM on to pxt, and reports the signal that ended it', async () => {
+  if (windows) {
+    return;
+  }
+  const env = scratch();
+  mkdirSync(`${env}/bin`);
+  writeFileSync(`${env}/bin/pxt`, '#!/bin/sh\nexec sleep 30\n');
+  chmodSync(`${env}/bin/pxt`, 0o755);
+  const running = runPxt(env, ['ls'], process.platform, { PATH: '/usr/bin:/bin' });
+  await new Promise<void>((resolve) => setTimeout(resolve, 300));
+  process.kill(process.pid, 'SIGTERM');
+  assert.deepEqual(await running, { code: null, signal: 'SIGTERM' });
 });
 
 test("the environment's ffmpeg is the one Pixeltable's CI tests with", () => {
