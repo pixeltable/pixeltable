@@ -1740,7 +1740,7 @@ class Catalog(CatalogBase):
         """Loads the table if it isn't already cached, starting its own (re-entrant) transaction to do so.
         Might raise PendingTableOpsError."""
         key = TableVersionKey(tbl_id, version)
-        if key not in self._tbls:
+        if key not in self._tbls or not self._is_path_current(self._tbls[key]._tbl_version_path):
             # begin_md_read_xact() is re-entrant: it joins the caller's transaction if there is one, and otherwise
             # starts a fresh metadata read transaction (which also permits the metadata load). Cache hits stay
             # xact-free.
@@ -1755,6 +1755,16 @@ class Catalog(CatalogBase):
         if tbl is not None:
             Env.get().record_tbl_catalog_uri(tbl._id, ROOT_PATH)
         return tbl
+
+    def _is_path_current(self, tvp: TableVersionPath) -> bool:
+        """Returns False if a pinned version in tvp is no longer cached, or was replaced after a revert."""
+        for handle in tvp.get_tbl_versions():
+            if handle.created_at is None:
+                continue
+            tv = self._tbl_versions.get(handle.key)
+            if tv is None or tv.created_at != handle.created_at:
+                return False
+        return True
 
     def create_table(
         self,
@@ -2821,11 +2831,12 @@ class Catalog(CatalogBase):
         # - If it's an ancestor with a fixed version (view-over-snapshot scenario), we keep the given fixed version.
         # - If it's an ancestor with a live (floating) version, we use the version whose created_at timestamp equals
         #     or most nearly precedes the given TableVersion's created_at timestamp.
-        ancestors: list[tuple[UUID, int]] = [(tbl_id, version)]
+        # The created_at timestamp is None for fixed versions.
+        ancestors: list[tuple[TableVersionKey, float | None]] = [(TableVersionKey(tbl_id, version), created_at)]
         for ancestor_id, ancestor_version in ancestors_of_live_tbl:
             if ancestor_version is not None:
                 # fixed version; just use it
-                ancestors.append((UUID(ancestor_id), ancestor_version))
+                ancestors.append((TableVersionKey(UUID(ancestor_id), ancestor_version), None))
                 continue
 
             q = (
@@ -2847,18 +2858,23 @@ class Catalog(CatalogBase):
             ancestor_version_record = _unpack_row(row, [schema.TableVersion])[0]
             ancestor_version_md = schema.md_from_dict(schema.VersionMd, ancestor_version_record.md)
             assert ancestor_version_md.created_at <= created_at
-            ancestors.append((UUID(ancestor_id), ancestor_version_md.version))
+            ancestors.append(
+                (TableVersionKey(UUID(ancestor_id), ancestor_version_md.version), ancestor_version_md.created_at)
+            )
 
         # Force any ancestors to be loaded (base table first).
-        for anc_id, anc_version in ancestors[::-1]:
-            key = TableVersionKey(anc_id, anc_version)
+        for key, anc_created_at in ancestors[::-1]:
+            tv = self._tbl_versions.get(key)
+            if tv is not None and anc_created_at is not None and tv.created_at != anc_created_at:
+                # another process reverted the cached version and reused its number
+                self._clear_tv_cache(key)
             if key not in self._tbl_versions:
                 _ = self._load_tbl_version(key)
 
         # Now reconstruct the relevant TableVersionPath instance from the ancestor versions.
         tvp: TableVersionPath | None = None
-        for anc_id, anc_version in ancestors[::-1]:
-            tvp = TableVersionPath(TableVersionHandle(TableVersionKey(anc_id, anc_version)), base=tvp)
+        for key, anc_created_at in ancestors[::-1]:
+            tvp = TableVersionPath(TableVersionHandle(key, created_at=anc_created_at), base=tvp)
 
         return tvp
 
