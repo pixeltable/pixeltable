@@ -1233,12 +1233,15 @@ class Catalog(CatalogBase):
         """
         pending_ops_stmt: sql.UpdateBase
         if is_final_op:
-            _logger.info(f'Finalize pending ops({tbl_id}): deleting pendingtableops with tbl_version={op.tbl_version}')
+            _logger.info(
+                f'Finalize pending ops({tbl_id}): deleting pendingtableops with tbl_version={op.tbl_version}, '
+                f'batch_id={op.batch_id}'
+            )
             pending_ops_stmt = sql.delete(schema.PendingTableOp)
         else:
             _logger.info(
                 f'Finalize pending ops({tbl_id}): updating pendingtableops with op_sn={op.op_sn}, '
-                f'tbl_version={op.tbl_version}; new status: {new_status}'
+                f'tbl_version={op.tbl_version}, batch_id={op.batch_id}; new status: {new_status}'
             )
             pending_ops_stmt = (
                 sql.update(schema.PendingTableOp)
@@ -1247,16 +1250,9 @@ class Catalog(CatalogBase):
             )
         pending_ops_stmt = pending_ops_stmt.where(schema.PendingTableOp.tbl_id == tbl_id)
 
-        # Add a table version condition. This is necessary to avoid a scenario in which a delayed pending ops finalizer
-        # corrupts the table by updating pending ops associated with a future schema change, not the one that it
-        # finalized. This issue is described in more detail in PXT-1130.
-        # Note: all schema changes except create table increment table version. Create table is not a problem because
-        # no other schema change can precede it.
-        # Note: the only known gap that this safeguard does not cover is table revert. The way table revert is
-        # implemented, it decrements table and schema versions. Which means that if we do a schema change, then revert,
-        # then a schema change again, those two schema changes will share a table version value, therefore, with unlucky
-        # timing, the pendingtableops table can still get corrupted. The right fix is for that is not here, it is to
-        # reimplement revert by advancing schema/data versions, not decrementing them.
+        # Guard on tbl_version and batch_id so a delayed pending-ops finalizer cannot mutate or delete pending ops
+        # belonging to a later schema change (PXT-1130). Guarding on batch_id also prevents collisions after revert(),
+        # which decrements tbl_version and causes a subsequent schema change to reuse the same tbl_version.
         if op.tbl_version is None:
             # Legacy pendingtableop
             pending_ops_stmt = pending_ops_stmt.where(sql.not_(schema.PendingTableOp.op.has_key('tbl_version')))
@@ -1264,6 +1260,11 @@ class Catalog(CatalogBase):
             pending_ops_stmt = pending_ops_stmt.where(
                 schema.PendingTableOp.op['tbl_version'].cast(sql.Integer) == op.tbl_version
             )
+        if op.batch_id is None:
+            # Legacy pendingtableop without a batch_id (either missing key or JSON null)
+            pending_ops_stmt = pending_ops_stmt.where(schema.PendingTableOp.op['batch_id'].astext.is_(None))
+        else:
+            pending_ops_stmt = pending_ops_stmt.where(schema.PendingTableOp.op['batch_id'].astext == op.batch_id)
         return pending_ops_stmt
 
     @telemetry.spanned('pixeltable.catalog.set_pending_op_status', level=telemetry.DEBUG)
@@ -3023,6 +3024,8 @@ class Catalog(CatalogBase):
                 assert all(op.tbl_id == str(tbl_id) for op in pending_ops)
                 assert all(op.op_sn == i for i, op in enumerate(pending_ops))
                 assert all(op.num_ops == len(pending_ops) for op in pending_ops)
+                assert pending_ops[0].batch_id is not None
+                assert all(op.batch_id == pending_ops[0].batch_id for op in pending_ops)
                 tbl_md.tbl_state = schema.TableState.ROLLFORWARD
                 assert tbl_id not in self._roll_forward_ids, (tbl_id, self._roll_forward_ids)
                 self._roll_forward_ids.append(tbl_id)
