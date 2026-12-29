@@ -1619,14 +1619,16 @@ class TableVersion:
             # validation runs on this thread: concurrent decoding of audio files is slower than sequential
             for url, cols in cols_by_url.items():
                 path = str(local_paths[url])
+                validated_types: set[ts.ColumnType.Type] = set()
                 for col in cols:
-                    if col.media_validation != MediaValidation.ON_WRITE:
+                    if col.media_validation != MediaValidation.ON_WRITE or col.col_type.type_enum in validated_types:
                         continue
                     try:
                         col.col_type.validate_media(path)
                     except excs.Error as e:
                         msg = replace_paths(e.message, {path: display_names[url]})
                         raise e.with_message(f'Column {col.name!r}: {msg}') from None
+                    validated_types.add(col.col_type.type_enum)
             yield
         finally:
             for tmp_path in tmp_paths:

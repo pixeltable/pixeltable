@@ -3902,7 +3902,7 @@ class TestTable:
         img_url = sample_file_server.url(img_path, db_root)
         t = pxt.create_table(
             'media_files',
-            {'id': pxt.Int, 'img1': pxt.Image | None, 'img2': pxt.Image | None},
+            {'id': pxt.Int, 'img1': pxt.Image | None, 'img2': pxt.Image | None, 'doc': pxt.Document | None},
             primary_key='id',
             _is_data_versioned=is_data_versioned,
         )
@@ -3921,6 +3921,12 @@ class TestTable:
                     continue
                 assert row['img1'].size == row['img2'].size == img_size
                 assert row['size'] == os.path.getsize(img_path)
+        # a file that is valid for one column can be invalid for a column of another type
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column 'doc': Unrecognized document format"):
+            if method == 'update':
+                t.update({'img1': img_path, 'img2': img_path, 'doc': img_path})
+            else:
+                t.batch_update([{'id': 0, 'img1': img_path, 'img2': img_path, 'doc': img_path}])
         num_tmp_files = count_tmp_files()
 
         # an operation that stores no file or fails leaves no temporary file
