@@ -9,6 +9,11 @@ import pixeltable as pxt
 from .utils import SAMPLE_IMAGE_FILE_PATH, DatabaseRoot, ReloadTester, create_test_tbl, pxt_raises
 
 
+@pxt.udf
+def is_even(n: int) -> bool:
+    return n % 2 == 0
+
+
 def _local_path(name: str) -> str:
     """Path-builder for local-only tests: paths are used as-is."""
     return name
@@ -136,7 +141,11 @@ class TestSample:
 
         # Preceding where clauses must be suitable for direct sql translation
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'not expressible in SQL: with sample\(\)'):
-            t.select().where(t.c2.apply(str) == '11').sample(n=10).collect()
+            t.where(is_even(t.c2)).sample(n=10).collect()
+        t.add_computed_column(keep=is_even(t.c2))
+        res = t.where(t.keep == True).select(t.c2).sample(n=10).collect()
+        assert len(res) == 10
+        assert all(c2 % 2 == 0 for c2 in res['c2'])
 
     def test_sample_display(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path

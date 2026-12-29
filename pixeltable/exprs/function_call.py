@@ -255,7 +255,7 @@ class FunctionCall(Expr):
     def default_column_name(self) -> str | None:
         return self.fn.name
 
-    def query_method_error(self, name: str) -> str | None:
+    def query_method_msg(self, name: str) -> str | None:
         """Return the message for calling the Query method name on a @pxt.query call; None for any other call."""
         if name not in ('collect', 'cursor', 'show', 'head', 'tail') or not isinstance(
             self.fn, func.QueryTemplateFunction
@@ -273,7 +273,7 @@ class FunctionCall(Expr):
             # a query result can have a field with the name of a Query method
             return super().__getattr__(name)
         except AttributeError as e:
-            msg = self.query_method_error(name)
+            msg = self.query_method_msg(name)
             if msg is None:
                 raise
             # hasattr() expects an AttributeError

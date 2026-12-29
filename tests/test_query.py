@@ -1177,19 +1177,22 @@ class TestQuery:
                     match=rf'Cannot use `{op_name}` after `{clause}`\. .*`where\(\)` chooses the rows to {verb}',
                 ):
                     op(q)
-            for q, clause in ((t.limit(10), 'limit'), (t.order_by(t.c2).limit(10), 'order_by')):
+            # t has a primary key, t2 does not: only the hint for t suggests collecting the keys
+            for q, clause, hint in (
+                (t.limit(10), 'limit', f'To {verb} only the first n rows'),
+                (t.order_by(t.c2).limit(10), 'order_by', f'To {verb} only the first n rows'),
+                (t.join(t2, how='cross'), 'join', 'collect their primary keys from the join query'),
+                (t2.limit(10), 'limit', None),
+                (t2.order_by(t2.name).limit(10), 'order_by', None),
+                (t2.join(t, how='cross'), 'join', None),
+            ):
                 with pxt_raises(
                     pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                    match=rf'Cannot use `{op_name}` after `{clause}`\. .*To {verb} only the first n rows',
+                    match=rf'Cannot use `{op_name}` after `{clause}`\. .*{"" if hint is None else hint}',
                     guide='tables',
-                ):
+                ) as exc_info:
                     op(q)
-            with pxt_raises(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                match=rf'Cannot use `{op_name}` after `join`\. .*collect their primary keys from the join query',
-                guide='tables',
-            ):
-                op(t.join(t2, how='cross'))
+                assert ('primary keys' in str(exc_info.value)) == (hint is not None)
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=rf'Cannot use `{op_name}` on a snapshot'):
                 op(snap.where(t.c2 < 10))
 

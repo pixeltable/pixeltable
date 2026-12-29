@@ -135,7 +135,6 @@ class TestVideo:
         tbl.revert()
         check_media_store_count(view, view.count(), db_root, default_output_dest=True)
 
-    @rerun_on_network_error()
     def test_invalid_video(self, db_root: DatabaseRoot, tmp_path: Path, is_data_versioned: bool) -> None:
         p = db_root.make_catalog_path
         t = pxt.create_table(
@@ -160,6 +159,7 @@ class TestVideo:
         )
         validate_update_status(images.insert([{'image': get_image_files()[0]}]), 1)
 
+    @rerun_on_network_error()
     def test_query(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         video_filepaths = get_video_files()

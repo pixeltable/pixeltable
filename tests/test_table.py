@@ -3535,15 +3535,18 @@ class TestTable:
         assert long_keys.where(long_keys.s == 'c').select(long_keys.v).collect()['v'] == [8]
 
         # a table without a primary key
-        no_pk = pxt.create_table(p('no_pk'), {'id': pxt.Int}, _is_data_versioned=is_data_versioned)
+        no_pk = pxt.create_table(p('no_pk'), {'id': pxt.Int | None}, _is_data_versioned=is_data_versioned)
+        no_pk.insert([{'id': 1}, {'id': None}])
         with pxt_raises(
             pxt.ErrorCode.INVALID_ARGUMENT,
             match=r"if_exists='ignore' matches rows by primary key, .* does not have one\.",
             guide='tables',
         ):
             no_pk.insert([{'id': 1}], if_exists='ignore')
-        keyed = pxt.create_table(p('keyed'), source=no_pk.select(no_pk.id), primary_key='id')
-        keyed.insert([{'id': 1}], if_exists='ignore')
+        keyed = pxt.create_table(p('keyed'), {'id': pxt.Int}, primary_key='id', _is_data_versioned=is_data_versioned)
+        keyed.insert(no_pk.where(no_pk.id != None).select(no_pk.id))
+        keyed.insert([{'id': 1}, {'id': 2}], if_exists='ignore')
+        assert keyed.order_by(keyed.id).select(keyed.id).collect()['id'] == [1, 2]
 
         # a Json key
         json_key = pxt.create_table(
@@ -4943,6 +4946,12 @@ class TestTable:
         ):
             y = pxt.create_table(p('other_table'), {'i': pxt.Int | None})
             t.recompute_columns('i1', where=y.i == 0)
+        keyed = pxt.create_table(p('keyed_table'), {'id': pxt.Int}, primary_key='id')
+        keyed.add_computed_column(c=keyed.id + 1)
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match='collect their primary keys from a join query', guide='tables'
+        ):
+            keyed.recompute_columns('c', where=y.i == 0)
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r's\.upper is the method upper\(\)'):
             t.recompute_columns('i1', where=t.s.upper == 'a')
 
@@ -5655,6 +5664,27 @@ class TestTable:
             t.add_column(non_existing_col1={'type': pxt.Image | None, 'invalid_key': 'value'})
         with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match="'type' or 'value' must be specified"):
             t.add_column(non_existing_col1={'stored': True})
+        assert list(t.get_metadata()['columns']) == ['c1', 'c2']
+
+        # a computed column is rejected, and the table stays usable
+        t.insert([{'c1': 1}])
+        for spec in (
+            t.c1 + 1,
+            {'value': t.c1 + 1},
+            {'value': t.c1 + 1, 'stored': False},
+            {'value': pxtf.sum(t.c1, order_by=t.c1), 'stored': False},
+        ):
+            for add_fn in (lambda s: t.add_column(r=s), lambda s: t.add_columns({'r': s})):
+                with pxt_raises(
+                    pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                    match=r"Column 'r' is a computed column, .*Use `add_computed_column\(r=\.\.\.\)`",
+                    guide='tables',
+                ):
+                    add_fn(spec)
+        assert t.count() == 1
+        t.add_computed_column(r=t.c1 + 1, stored=False)
+        assert t.select(t.r).collect()['r'] == [2]
+        t.drop_column('r')
 
         # valid metadata parameters are accepted
         t.add_column(c3={'type': pxt.Image | None, 'stored': True, 'media_validation': 'on_write'})

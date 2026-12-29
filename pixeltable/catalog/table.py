@@ -1072,12 +1072,21 @@ class Table(SchemaObject):
             )
 
     def _validate_column_schema(self, schema: Mapping[str, TypeForm | ColumnSpec]) -> None:
+        from pixeltable import exprs
+
         from .column import Column
 
         for name, spec in schema.items():
             Column.validate_name(name)
             if isinstance(spec, dict):
                 Column._validate_column_spec(name, spec)
+            if isinstance(spec, exprs.Expr) or (isinstance(spec, dict) and 'value' in spec):
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Column {name!r} is a computed column, which `add_column()` and `add_columns()` do not support. '
+                    f'Use `add_computed_column({name}=...)`.',
+                    guide='tables',
+                )
 
     def _validate_insert_source(self, source: TableDataSource | None) -> None:
         if source is not None and isinstance(source, Sequence) and len(source) == 0:

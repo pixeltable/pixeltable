@@ -468,7 +468,7 @@ class TestSnapshot:
                 query = tbl.select(tbl.c4)
             except AttributeError:
                 return
-            with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match=r'Column was dropped'):
+            with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Column was dropped'):
                 query.collect()
 
         def validate(t: pxt.Table, v: pxt.Table, s1: pxt.Table, s2: pxt.Table, s3: pxt.Table, s4: pxt.Table) -> None:

@@ -1601,7 +1601,7 @@ class TestIndex:
 
         # drop the column: query should fail, and the index should go away
         t.drop_column('text')
-        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match=r'(?i).*column was dropped.*'):
+        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Column was dropped'):
             query.collect()
         assert 'emb_idx' not in t.get_metadata()['indexes']
         reload_catalog()

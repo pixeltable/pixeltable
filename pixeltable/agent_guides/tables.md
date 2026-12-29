@@ -56,8 +56,10 @@ class Docs(TableModel, name='docs'):
 - A primary key is declared when the table is created.
 - `pxt schema update` refuses a model that adds a primary key to an existing table:
   `Cannot add primary key column ... after table creation`.
-- To add a primary key to an existing table `t`, create a new table from its rows, such as
-  `pxt.create_table('my_project/keyed', source=t.select(t.id, t.title), primary_key='id')`.
+- To add a primary key to an existing table `t`, create a new table with the key, such as
+  `keyed = pxt.create_table('my_project/keyed', {'id': pxt.Int, 'title': pxt.String}, primary_key='id')`, and insert
+  the rows that have a key with `keyed.insert(t.where(t.id != None).select(t.id, t.title))`. The insert fails if two
+  rows have the same key.
 - `batch_update()`, `pxt get`, `pxt errors`, `add_update_route()` and `add_delete_route()` require a primary key.
 - Inserting a row whose key already exists fails with `CONSTRAINT_VIOLATION` (`Duplicate primary key value`).
 

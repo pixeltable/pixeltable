@@ -2475,7 +2475,11 @@ class Catalog(CatalogBase):
             q = sql.select(sql.func.count()).select_from(schema.Table).where(active_tbl_clause(dir_id=dir_id))
             num_tbls = conn.execute(q).scalar()
             if num_subdirs + num_tbls > 0:
-                raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Directory {dir_path!r} is not empty.')
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Directory {dir_path!r} is not empty. Pass `force=True` to drop everything in it as well, or '
+                    'run `pxt drop-dir PATH -r`.',
+                )
 
         # drop existing subdirs
         assert self._is_dir_locked(dir_id), (dir_id, self._xact_locks)

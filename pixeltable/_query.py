@@ -933,15 +933,17 @@ class Query(QueryBase):
         where_hint = f'`where()` chooses the rows to {verb}, as in `t.where(...).{call}`.'
         clause: str | None = None
         hint = where_hint
+        has_pk = any(col.is_pk for col in self._from_clause.tbls[0].column_md())
         guide: excs.GuideTopic | None = None
         if self.group_by_clause is not None or self.grouping_tbl_key is not None:
             clause = 'group_by'
         elif self.limit_val is not None:
             clause = 'order_by' if self.order_by_clause is not None else 'limit'
-            hint = (
-                f'{where_hint} To {verb} only the first n rows of `t.order_by(...)`, collect their primary keys from '
-                '`t.order_by(...).limit(n)` and pass them to `where()`.'
-            )
+            if has_pk:
+                hint += (
+                    f' To {verb} only the first n rows of `t.order_by(...)`, collect their primary keys from '
+                    '`t.order_by(...).limit(n)` and pass them to `where()`.'
+                )
             guide = 'tables'
         elif self.order_by_clause is not None:
             clause = 'order_by'
@@ -953,10 +955,11 @@ class Query(QueryBase):
             hint = f'Leave out `select()`: {where_hint}'
         elif self._has_joins():
             clause = 'join'
-            hint = (
-                f'{where_hint} To choose rows by another table, collect their primary keys from the join query and '
-                'pass them to `where()`.'
-            )
+            if has_pk:
+                hint += (
+                    ' To choose rows by another table, collect their primary keys from the join query and pass them to '
+                    '`where()`.'
+                )
             guide = 'tables'
         if clause is not None:
             raise excs.RequestError(

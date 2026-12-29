@@ -604,7 +604,7 @@ class LocalTable(Table):
         # verify kwargs and construct column schema dict
         self._check_single_column_kwarg('add_column', '`col_name=col_type`', kwargs)
         col_type = next(iter(kwargs.values()))
-        if not isinstance(col_type, (ts.ColumnType, dict)) and not ts.is_type_form(col_type):
+        if not isinstance(col_type, (ts.ColumnType, dict, exprs.Expr)) and not ts.is_type_form(col_type):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_ARGUMENT,
                 'The argument to add_column() must be a type; did you intend to use add_computed_column() instead?',
@@ -1305,12 +1305,13 @@ class LocalTable(Table):
                 hint = unbound_column_hint(where, [self._tbl_version_path])
                 if hint is not None:
                     raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'{msg}. {hint}')
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{msg}: it references a column of another table. To choose rows by another table, collect their '
-                    'keys from a join query and pass them to `where`.',
-                    guide='tables',
-                )
+                msg += ': it references a column of another table.'
+                if any(col.is_pk for col in self._tbl_version_path.column_md()):
+                    msg += (
+                        ' To choose rows by another table, collect their primary keys from a join query and pass them '
+                        'to `where`.'
+                    )
+                raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg, guide='tables')
 
             tv = self._tbl_version.get()
             result = tv.recompute_columns(col_names, where=where, errors_only=errors_only)

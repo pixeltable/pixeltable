@@ -347,34 +347,32 @@ class JsonPath(Expr):
         value_path = self.path_elements[:-1]
         # my_query(x).head(): value_path is ['*'] if my_query() returns a list, because _append() inserts the '*'
         if isinstance(self.anchor, FunctionCall) and value_path in ([], ['*']):
-            query_msg = self.anchor.query_method_error(key)
+            query_msg = self.anchor.query_method_msg(key)
             if query_msg is not None:
                 raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, query_msg, guide='queries')
 
         # don't print the whole path: it can start with a function call that has a password as an argument
         msg = f'`{key}()` calls the key {key!r} of a Json value, which is not callable'
-        # The types that have a method called key; the message suggests a cast to the first one. Float has to come
-        # before Int: both have the numeric methods, but casting 1.5 to Int fails.
-        methods = [
-            (t, value_descr, method)
-            for t, value_descr in (
-                (ts.StringType(), 'a string'),
-                (ts.FloatType(), 'a number'),
-                (ts.IntType(), 'an integer'),
-                (ts.TimestampType(), 'an ISO timestamp string'),
-                (ts.DateType(), 'an ISO date string'),
-            )
-            if (method := func.FunctionRegistry.get().lookup_type_method(t.type_enum, key)) is not None
-        ]
+        # Suggest a cast to the first type that has a method called key. Float has to come before Int: both have the
+        # numeric methods, but casting 1.5 to Int fails.
+        for value_type, value_descr in (  # noqa: B007
+            (ts.StringType(), 'a string'),
+            (ts.FloatType(), 'a number'),
+            (ts.IntType(), 'an integer'),
+            (ts.TimestampType(), 'an ISO timestamp string'),
+            (ts.DateType(), 'an ISO date string'),
+        ):
+            method = func.FunctionRegistry.get().lookup_type_method(value_type.type_enum, key)
+            if method is not None:
+                break
         # a slice or '*' in value_path makes the value a list, and a list can't be cast to any of these types
         returns_list = any(isinstance(el, slice) or el == '*' for el in value_path)
-        if len(methods) == 0 or returns_list:
+        if method is None or returns_list:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
                 f'{msg}. `pxt functions --on Json` lists the methods of Json values.',
                 guide='json',
             )
-        value_type, value_descr, method = methods[0]
         type_name = value_type.type_name()
         cast_value = f'value.astype(pxt.{type_name} | None)'
         if method.is_property:
