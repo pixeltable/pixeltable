@@ -376,9 +376,7 @@ t.add_computed_column(d=t.c + 1)
         response = client.post('/rpc', content=body)
         assert response.status_code == 400
         # what a client of a hosted database raises, so that the reason reaches its user
-        detail = proxy_client._gateway_detail(response)
-        assert detail is not None
-        error = excs.Error.from_dict(detail)
+        error = excs.Error.from_dict(response.json()['detail'])
         assert isinstance(error, excs.RequestError)
         assert error.message.startswith(f'malformed request: {reason}')
 
