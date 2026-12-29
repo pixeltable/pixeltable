@@ -413,13 +413,17 @@ class FileCache:
                 if download.cancelled():
                     continue
                 exc = download.exception()
-                if exc is not None:
-                    if first_exc is None:
-                        first_exc = exc
-                    continue
-                tmp_path = download.result()
-                telemetry_schemas.media_fetched_bytes.add(tmp_path.stat().st_size, table=tbl_name, table_id=str(tbl_id))
-                paths[url] = self.add(tbl_id, urls[url], url, tmp_path)
+                if exc is None:
+                    tmp_path = download.result()
+                    num_bytes = tmp_path.stat().st_size
+                    telemetry_schemas.media_fetched_bytes.add(num_bytes, table=tbl_name, table_id=str(tbl_id))
+                    try:
+                        paths[url] = self.add(tbl_id, urls[url], url, tmp_path)
+                    except Exception as e:
+                        tmp_path.unlink(missing_ok=True)
+                        exc = e
+                if first_exc is None:
+                    first_exc = exc
             if first_exc is not None:
                 raise first_exc
         return paths

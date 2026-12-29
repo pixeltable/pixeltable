@@ -1690,6 +1690,12 @@ class TableVersion:
                 # check if this is a literal
                 value_expr = exprs.Literal(val, col_type=closed_type)
             except TypeError as exc:
+                if col.col_type.is_media_type() and isinstance(val, (str, Path)):
+                    path = parse_local_file_path(str(val))
+                    if path is not None and not path.is_file():
+                        raise excs.RequestError(
+                            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r}: file not found: {path}'
+                        ) from None
                 if not allow_exprs:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,

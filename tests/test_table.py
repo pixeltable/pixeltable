@@ -3778,6 +3778,12 @@ class TestTable:
                 with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': {msg}"):
                     t.insert([{'id': 1, 'img': bad_url, 'n': 1}])
             assert t.select(t.url, t.w).collect()[0] == {'url': img_url, 'w': url_img_size[0]}
+            if media_validation == 'on_read':
+                # a computed column that reads an invalid stored file also fails an update of another column
+                t.insert([{'id': 1, 'img': bad_img_url, 'n': 1}], on_error='ignore')
+                with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column '(w|wn|url)': Not a valid image"):
+                    t.batch_update([{'id': 1, 'n': 2}])
+                assert t.where(t.id == 1).select(t.n).collect()[0] == {'n': 1}
         else:
             # update() stores the error in the columns computed from an invalid file
             for bad_val, msg in bad_vals:
@@ -3937,6 +3943,20 @@ class TestTable:
                 t.update({'img1': img_path, 'img2': img_path, 'doc': img_path})
             else:
                 t.batch_update([{'id': 0, 'img1': img_path, 'img2': img_path, 'doc': img_path}])
+        missing_path = tmp_path / 'missing.jpg'
+        missing_vals: list[str | Path] = [str(missing_path), missing_path.as_uri()]
+        if method == 'batch_update':
+            # update() doesn't accept a Path
+            missing_vals.append(missing_path)
+        for missing_val in missing_vals:
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=f"Column 'img1': file not found: {re.escape(str(missing_path))}",
+            ):
+                if method == 'update':
+                    t.update({'img1': missing_val})
+                else:
+                    t.batch_update([{'id': 0, 'img1': missing_val}])
         num_tmp_files = count_tmp_files()
 
         # an operation that stores no file or fails leaves no temporary file

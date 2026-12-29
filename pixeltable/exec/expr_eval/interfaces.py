@@ -187,8 +187,8 @@ class ExprEvalCtx:
             self.literals[e.slot_idx] = e.val
             if e.col_type.is_media_type() and isinstance(e.val, str) and parse_local_file_path(e.val) is None:
                 path = FileCache.get().lookup(e.val)
-                assert path is not None, 'the file of a media literal must be in the FileCache'
-                self.literal_file_paths[e.slot_idx] = str(path)
+                if path is not None:
+                    self.literal_file_paths[e.slot_idx] = str(path)
         self.eval_ctx = np.zeros(self.row_builder.num_materialized, dtype=bool)
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True

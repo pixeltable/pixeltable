@@ -110,7 +110,7 @@ docs.delete(where=docs.id == 3)
 - With `media_validation='on_write'` (the default), `update()` and `batch_update()` fail on an invalid media file and
   change no row.
 - With `'on_read'`, an invalid media file is an error only in the computed columns that read it; `batch_update()` then
-  fails, and `update()` stores the error.
+  fails, even if it changes only other columns, and `update()` stores the error.
 - `update()` and `batch_update()` fail on a media URL that can't be downloaded, and change no row.
 - If the expression of a computed column raises, `batch_update()` fails and applies none of the rows; `update()` stores
   the error, as an insert with `on_error='ignore'` does.
