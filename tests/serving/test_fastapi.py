@@ -233,6 +233,7 @@ def assert_upload_errors(
         body += f'--sep\r\nContent-Disposition: {disposition}\r\nContent-Type: image/png\r\n\r\n'.encode()
         body += content + b'\r\n--sep--\r\n'
         resp = client.post(path, content=body, headers={'Content-Type': 'multipart/form-data; boundary=sep'})
+        messages: list[str]
         if background:
             assert resp.status_code == 200, resp.text
             job_url = resp.json()['job_url']
@@ -1926,6 +1927,7 @@ class TestFastAPI:
         assert len(resp.content) > 0
 
         # uploaded image as the query parameter
+        rotated_size: tuple[int, int]
         with PIL.Image.open(image_path) as img:
             rotated_size = img.rotate(90).size
         files = {'image': ('image.jpg', pathlib.Path(image_path).read_bytes(), 'image/jpeg')}
@@ -3433,6 +3435,15 @@ class TestFastAPI:
                 router.update_route(t, **kwargs)(make_resp)
             else:
                 router.add_update_route(t, **kwargs)
+        upload_kwargs: dict[str, Any] = {
+            'path': '/upload',
+            'uploadfile_inputs': ['image'],
+            'outputs': ['id', 'width', 'thumb'],
+        }
+        if use_decorator:
+            router.update_route(t, **upload_kwargs)(make_resp)
+        else:
+            router.add_update_route(t, **upload_kwargs)
         client = make_test_client(router)
         post = make_media_poster(client, new_path, 'image', 'image/jpeg', use_uploadfile)
         new_img = PIL.Image.open(new_path)
@@ -3474,6 +3485,11 @@ class TestFastAPI:
         assert resp.status_code == 200, resp.text
         assert resp.json() == {'id': 1, 'width': None, 'thumb': None}
         assert t.where(t.id == 1).select(t.text, t.image).collect()[0] == {'text': 'no image', 'image': None}
+
+        # a route that only specifies uploads leaves the other columns unchanged
+        resp = make_media_poster(client, new_path, 'image', 'image/jpeg', True)('/upload', 1)
+        assert resp.status_code == 200, resp.text
+        assert t.where(t.id == 1).select(t.text, t.width).collect()[0] == {'text': 'no image', 'width': new_img.width}
 
     def test_add_update_route_errors(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path

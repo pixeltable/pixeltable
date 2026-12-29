@@ -1235,6 +1235,7 @@ class LocalTable(Table):
                 row_updates.append(col_vals)
 
             tv = self._tbl_version.get()
+            result: UpdateStatus
             try:
                 result = tv.batch_update(
                     row_updates,

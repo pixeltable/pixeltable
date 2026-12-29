@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import itertools
 import logging
+import tempfile
 import time
 import warnings
 from pathlib import Path
@@ -27,7 +28,6 @@ from pixeltable.runtime import get_runtime
 from pixeltable.utils import parse_local_file_path
 from pixeltable.utils.filecache import FileCache
 from pixeltable.utils.http import redact_url
-from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps
 
@@ -1476,6 +1476,8 @@ class TableVersion:
         if where is not None:
             self._validate_where_clause(where, error_prefix='`where` argument')
 
+        update_plan: UpdatePlan
+        result: UpdateStatus
         with self._local_media_files([update_spec]):
             with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
                 update_plan = Planner.create_update_plan(
@@ -1524,6 +1526,8 @@ class TableVersion:
         # if we do lookups of rowids, we must have one for each row in the batch
         assert len(rowids) == 0 or len(rowids) == len(batch)
 
+        update_plan: UpdatePlan
+        result: UpdateStatus
         with self._local_media_files(batch):
             with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
                 update_plan = Planner.create_batch_update_plan(self.path, batch, rowids, return_rows=return_rows)
@@ -1581,23 +1585,26 @@ class TableVersion:
     def _local_media_files(self, update_specs: list[dict[Column, exprs.Expr]]) -> Iterator[None]:
         """Make each constant media value of update_specs available as a local file while the context is active.
 
-        Replaces image bytes with the path of a file in the TempStore, and downloads URLs into the FileCache. Raises an
-        error if a download fails, or if a value of a column with on-write validation is invalid.
+        Replaces image bytes with the path of a temporary file, and downloads URLs into the FileCache. Raises an error
+        if a download fails, or if a value of a column with on-write validation is invalid.
         """
         cols_by_url: dict[str, list[Column]] = {}  # key: URL or local path
         display_names: dict[str, str] = {}  # URL or local path -> description of the file in an error message
-        tmp_paths: list[Path] = []
-        try:
+        # Not in the TempStore: ObjectStoreSaveNode moves a TempStore file, but all rows of an update() need the file.
+        # ignore_cleanup_errors: Windows can't delete an open file, and Pillow keeps the file of an animated image open.
+        with tempfile.TemporaryDirectory(prefix='pxt_', ignore_cleanup_errors=True) as tmp_dir:
             for spec in update_specs:
                 for col, val_expr in spec.items():
                     if not col.col_type.is_media_type() or not isinstance(val_expr, exprs.Literal):
                         continue
                     val = val_expr.val
                     if col.col_type.is_image_type() and isinstance(val, bytes):
-                        tmp_path, _ = TempStore.save_media_object(val, self.id, col.id, self.version, format=None)
-                        tmp_paths.append(tmp_path)
-                        display_names[str(tmp_path)] = f'{len(val)} bytes'
-                        val = str(tmp_path)
+                        tmp_path: str
+                        with tempfile.NamedTemporaryFile(dir=tmp_dir, delete=False) as tmp_file:
+                            tmp_file.write(val)
+                            tmp_path = tmp_file.name
+                        display_names[tmp_path] = f'{len(val)} bytes'
+                        val = tmp_path
                         spec[col] = exprs.Literal(val, col.col_type)
                     if isinstance(val, str):
                         cols = cols_by_url.setdefault(val, [])
@@ -1630,10 +1637,6 @@ class TableVersion:
                         raise e.with_message(f'Column {col.name!r}: {msg}') from None
                     validated_types.add(col.col_type.type_enum)
             yield
-        finally:
-            for tmp_path in tmp_paths:
-                # the file is gone if it was moved to the column's destination
-                tmp_path.unlink(missing_ok=True)
 
     def _validate_update_spec(
         self, value_spec: dict[str, Any], allow_pk: bool, allow_exprs: bool

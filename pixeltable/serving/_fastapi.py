@@ -1676,8 +1676,8 @@ class FastAPIRouter(fastapi.APIRouter):
             t: The table to update, or the model that defines it.
             path: The URL path for the endpoint.
             inputs: Columns to accept as request fields, excluding primary key columns. Defaults to
-                all non-computed, non-primary-key, non-media columns; list a media column to accept it.
-                A request that leaves out a nullable input sets it to null.
+                all non-computed, non-primary-key, non-media columns, or to none if `uploadfile_inputs` is set;
+                list a media column to accept it. A request that leaves out a nullable input sets it to null.
             uploadfile_inputs: Columns to accept as
                 [`UploadFile`](https://fastapi.tiangolo.com/tutorial/request-files/) fields
                 (must be media-typed). These are sent as multipart form data; all other inputs
@@ -1835,8 +1835,8 @@ class FastAPIRouter(fastapi.APIRouter):
             t: The table to update, or the model that defines it.
             path: The URL path for the endpoint.
             inputs: Columns to accept as update fields. Defaults to all non-computed, non-primary-key,
-                non-media columns; list a media column to accept it. A request that leaves out a
-                nullable input sets it to null.
+                non-media columns, or to none if `uploadfile_inputs` is set; list a media column to accept
+                it. A request that leaves out a nullable input sets it to null.
             uploadfile_inputs: Columns to accept as
                 [`UploadFile`](https://fastapi.tiangolo.com/tutorial/request-files/) fields
                 (must be media-typed). These are sent as multipart form data; all other inputs
@@ -2687,8 +2687,12 @@ class FastAPIRouter(fastapi.APIRouter):
             if not c.is_computed and not (route_type == 'update' and c.name in pk_set)
         }
         if route_type == 'update' and inputs is None:
-            # a nullable input missing from the request is set to null; don't erase media files by default
-            inputs = [name for name, col_type in input_schema.items() if not col_type.is_media_type()]
+            # a nullable input missing from the request is set to null: a route for uploads must not erase other
+            # columns, and any other route must not erase media files
+            if uploadfile_inputs is not None and len(uploadfile_inputs) > 0:
+                inputs = []
+            else:
+                inputs = [name for name, col_type in input_schema.items() if not col_type.is_media_type()]
         input_col_names, output_col_names = self._validate_args(
             input_schema=input_schema,
             output_schema={c.name: c.col_type for c in cols_by_name.values()},

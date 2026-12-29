@@ -266,7 +266,6 @@ images.add_update_route(
 images.add_update_route(
     Images,
     path='/images/replace',
-    inputs=[],
     uploadfile_inputs=[Images.image],
     outputs=[Images.thumbnail],
 )
@@ -291,7 +290,7 @@ pxt schema update app.py images
 pxt service update app.py images
 ```
 
-An update route sets each of its inputs, and a nullable input missing from the request becomes null. The default inputs leave out media columns. List a media column in `inputs` to accept a URL, or in `uploadfile_inputs` to accept a file.
+An update route sets each of its inputs, and a nullable input missing from the request becomes null. The default inputs leave out media columns. List a media column in `inputs` to accept a URL, or in `uploadfile_inputs` to accept a file. With `uploadfile_inputs`, the route has no default inputs.
 
 ## Return computed columns
 

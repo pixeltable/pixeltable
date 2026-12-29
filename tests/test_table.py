@@ -3702,11 +3702,16 @@ class TestTable:
 
         png_bytes = io.BytesIO()
         PIL.Image.new('RGB', (31, 17)).save(png_bytes, format='PNG')
+        # Pillow keeps the file of an animated image open after decoding the first frame
+        gif_bytes = io.BytesIO()
+        frames = [PIL.Image.new('RGB', (19, 13), color) for color in ('red', 'blue')]
+        frames[0].save(gif_bytes, format='GIF', save_all=True, append_images=frames[1:])
         # each new value with the size of its image
         new_vals: list[tuple[Any, tuple[int, int] | None]] = [
             (img_url, url_img_size),
             (PIL.Image.new('RGB', (23, 29)), (23, 29)),
             (png_bytes.getvalue(), (31, 17)),
+            (gif_bytes.getvalue(), (19, 13)),
             (None, None),
         ]
         if db_root.id == 'local' or method == 'batch_update':
@@ -3891,11 +3896,15 @@ class TestTable:
         sample_file_server: SampleFileServer,
         is_data_versioned: bool,
         method: Literal['update', 'batch_update'],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Several rows and columns can receive the same image, and computed columns read its local path."""
+        # a system temp directory without the files of other processes
+        monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
 
         def count_tmp_files() -> int:
-            return sum(path.is_file() for path in Env.get().tmp_dir.rglob('*'))
+            return sum(path.is_file() for tmp_dir in (Env.get().tmp_dir, tmp_path) for path in tmp_dir.rglob('*'))
 
         img_path = get_image_files()[0]
         img_size = PIL.Image.open(img_path).size
@@ -3909,6 +3918,7 @@ class TestTable:
         t.add_computed_column(size=os_path_size(t.img1.localpath))
         t.insert([{'id': i, 'img1': None, 'img2': None} for i in range(3)])
 
+        status: pxt.UpdateStatus
         for val in (Path(img_path).read_bytes(), img_path, img_url, None):
             if method == 'update':
                 status = t.update({'img1': val, 'img2': val})
@@ -3953,6 +3963,19 @@ class TestTable:
                         {'id': 1, 'img1': good_urls[1], 'img2': good_urls[2]},
                     ]
                 )
+        assert count_tmp_files() == num_tmp_files
+
+        # more rows than ObjectStoreSaveNode processes at a time
+        num_rows = 3000
+        t.insert([{'id': i, 'img1': None, 'img2': None} for i in range(3, num_rows)])
+        if method == 'update':
+            status = t.update({'img1': good_bytes})
+        else:
+            status = t.batch_update([{'id': i, 'img1': good_bytes} for i in range(num_rows)])
+        validate_update_status(status, expected_rows=num_rows)
+        assert t.where(t.size == len(good_bytes)).count() == num_rows
+        paths = t.select(path=t.img1.localpath).collect()['path']
+        assert all(Path(path).read_bytes() == good_bytes for path in set(paths))
         assert count_tmp_files() == num_tmp_files
 
     def test_batch_update_media_upsert(

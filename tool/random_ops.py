@@ -751,8 +751,7 @@ class OperationalTableOps(RandomOps):
     def upsert_hot_rows(self) -> OpResult:
         t = self.get_random_base_tbl()
         keys = self.random_hot_keys()
-        # batch_update() can't update media columns
-        rows = [{k: v for k, v in self.make_row(key).items() if k != 'bc_image'} for key in keys]
+        rows = [self.make_row(key) for key in keys]
         try:
             status = t.batch_update(rows, if_not_exists='insert')
         except pxt.RequestError as e:

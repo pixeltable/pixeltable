@@ -33,8 +33,13 @@ def load(path: str, validate: bool = False) -> PIL.Image.Image:
     """
     try:
         img = PIL.Image.open(path)
-        # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
-        img.load()
+        try:
+            # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
+            img.load()
+        except Exception:
+            # load() leaves the file open when it fails, and Windows can't move or delete an open file
+            img.close()
+            raise
         return img
     except Exception as e:
         # an OSError with an errno means that the file can't be read, which says nothing about its content
