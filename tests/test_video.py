@@ -2423,6 +2423,31 @@ class TestVideo:
         self._validate_videos([row[col] for col in ('longest', 'shortest', 'trimmed', 'padded', 'no_dropout')])
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
+    def test_mix_audio_pad_with_slow_video_encoder(self, uses_db: None, tmp_path: Path) -> None:
+        # ffmpeg 7.1.1 deadlocked on every run of this input while mix_audio() read the original audio through the
+        # video's demuxer: the slow encoder keeps the video behind the padded audio, and the 5 seconds of original audio
+        # after the short track ends fill the paused filtergraph's input queues
+        video_duration = 6.0
+        video = generate_test_video(tmp_path, duration=video_duration, size='320x180')
+        short_audio = str(tmp_path / 'short.m4a')
+        av_utils.run_ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=220:duration=1', '-c:a', 'aac', short_audio])
+
+        t = pxt.create_table('mix_audio_slow_encoder', {'video': pxt.Video | None, 'audio': pxt.Audio | None})
+        validate_update_status(t.insert([{'video': video, 'audio': short_audio}]), expected_rows=1)
+        padded = t.video.mix_audio(
+            t.audio,
+            mix_duration='shortest',
+            align_to_video='pad',
+            video_encoder='libx264',
+            video_encoder_args={'preset': 'veryslow'},
+        )
+        t.add_computed_column(padded=padded)
+
+        padded_path = t.select(t.padded).collect()[0]['padded']
+        assert av_utils.get_audio_duration(padded_path) == pytest.approx(video_duration, abs=0.2)
+        self._validate_videos([padded_path])
+
+    @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_overlay_image(self, uses_db: None, tmp_path: Path) -> None:
         video_filepaths = get_video_files()
         image_filepaths = get_image_files()[:1]
@@ -2659,7 +2684,7 @@ class TestVideo:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'transition duration.*exceeds duration'):
             u2.select(transition(u2.v1, u2.v2, duration=1.0)).collect()
 
-    def test_run_ffmpeg_ignores_stdin(self, tmp_path: Path) -> None:
+    def test_run_ffmpeg_ignores_stdin(self, init_env: None, tmp_path: Path) -> None:
         """ffmpeg's overwrite prompt must neither read nor wait on the caller's stdin."""
         output_path = tmp_path / 'existing.mp4'
         output_path.touch()
@@ -2670,9 +2695,7 @@ class TestVideo:
         os.dup2(read_fd, 0)
         try:
             # a refused overwrite exits with status 1 before ffmpeg 6.1 and 0 from 6.1 on
-            stderr = av_utils.run_ffmpeg(
-                ['-i', get_video_files()[0], '-c', 'copy', str(output_path)], timeout=60
-            ).stderr
+            stderr = av_utils.run_ffmpeg(['-i', get_video_files()[0], '-c', 'copy', str(output_path)]).stderr
         except subprocess.CalledProcessError as e:
             stderr = e.stderr
         finally:
@@ -2682,6 +2705,29 @@ class TestVideo:
         assert output_path.stat().st_size == 0
         assert os.read(read_fd, 2) == b'y\n'
         os.close(read_fd)
+
+    @pytest.mark.db_roots('local', reason='patches the stall window in the test process')
+    def test_ffmpeg_stall(self, uses_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # a 2 s stall window instead of 60 s
+        monkeypatch.setattr(av_utils, '_STALL_POLL_SECONDS', 0.5)
+        monkeypatch.setattr(av_utils, '_STALL_POLLS', 4)
+        video = generate_test_video(tmp_path, duration=4.0, size='320x180')
+        t = pxt.create_table('ffmpeg_stall', {'video': pxt.Video})
+        validate_update_status(t.insert([{'video': video}]), expected_rows=1)
+
+        # at speed=0.001, realtime holds the second frame for 40 s, without CPU time or progress
+        stalled = t.video.ffmpeg_filter(vf='realtime=limit=3600:speed=0.001')
+        assert t.add_computed_column(stalled=stalled, on_error='ignore').num_excs == 1
+        res = t.select(t.stalled.errortype, t.stalled.errormsg).collect()
+        assert res['stalled_errortype'] == ['InternalError']
+        assert 'ffmpeg made no progress for 2 seconds' in res['stalled_errormsg'][0]
+
+        # realtime paces the 4 s video with little CPU time, but the frame count rises; zerolatency makes x264 emit
+        # each frame right away instead of after its lookahead
+        paced = t.video.ffmpeg_filter(
+            vf='realtime', video_encoder='libx264', video_encoder_args={'tune': 'zerolatency'}
+        )
+        validate_update_status(t.add_computed_column(paced=paced), expected_rows=1)
 
     @pytest.mark.db_roots('local', reason='pure UDF test')
     def test_ffmpeg_filter(self, uses_db: None) -> None:

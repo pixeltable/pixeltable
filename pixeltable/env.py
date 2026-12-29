@@ -931,7 +931,7 @@ class Env:
 
         try:
             # Get list of available encoders
-            result = run_ffmpeg(['-encoders'], timeout=10)
+            result = run_ffmpeg(['-encoders'])
 
             if result.returncode == 0:
                 available_encoders = result.stdout
