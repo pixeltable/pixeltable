@@ -1,5 +1,5 @@
-import * as pxt from '@pixeltable/sdk';
-import { huggingface, image, string } from '@pixeltable/sdk/functions';
+import * as pxt from 'pixeltable';
+import { huggingface, image, string } from 'pixeltable/functions';
 
 export const TableModel = pxt.modelBase();
 

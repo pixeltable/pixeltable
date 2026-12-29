@@ -1,0 +1,2 @@
+# The project of the proxy tests: proxy.test.ts creates their tables in a local proxy with
+# `pxt schema update app.tsx pxt://local:<db>`, then reads and writes them.
