@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import AsyncGenerator, AsyncIterator, Iterator
 from uuid import UUID
 
-from pixeltable import exceptions as excs, exprs, telemetry, telemetry_schemas
+from pixeltable import exprs, telemetry, telemetry_schemas
 from pixeltable.utils.filecache import FileCache
-from pixeltable.utils.http import fetch_url, redact_url
+from pixeltable.utils.http import download_media, redact_url
 from pixeltable.utils.progress_reporter import ProgressReporter
 
 from .data_row_batch import DataRowBatch
@@ -260,22 +260,10 @@ class CachePrefetchNode(ExecNode):
     def __fetch_url(self, url: str, hooks_ctx: telemetry.CtxSnapshot | None) -> tuple[Path | None, Exception | None]:
         """Runs on a worker thread of the ThreadPoolExecutor."""
         hooks_token = telemetry.restore_context(hooks_ctx)
-        safe_url = redact_url(url)
         try:
-            with telemetry.span(
-                'pixeltable.media.fetch', level=telemetry.DEBUG, **telemetry_schemas.MediaFetchAttrs(url=safe_url)
-            ) as fetch_span:
-                try:
-                    tmp_path = fetch_url(url)
-                    telemetry.add_attrs(fetch_span, **telemetry_schemas.MediaFetchAttrs(bytes=tmp_path.stat().st_size))
-                    return tmp_path, None
-                except Exception as e:
-                    # The original exception can repeat the signed URL; export only its type and the redacted URL.
-                    raise excs.ExternalServiceError(
-                        excs.ErrorCode.PROVIDER_ERROR, f'Failed to download {safe_url}: {type(e).__name__}'
-                    ) from None
+            return download_media(url), None
         except Exception as e:
-            _logger.debug(f'Failed to download {safe_url}: {type(e).__name__}')
+            _logger.debug(str(e))
             return None, e
         finally:
             telemetry.exit_context(hooks_token)

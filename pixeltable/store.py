@@ -560,7 +560,9 @@ class StoreBase:
                     **telemetry_schemas.StoreAttrs(rows=len(row_batch)),
                 ):
                     for row in row_batch:
-                        # if abort_on_exc == True, we need to check for media validation exceptions
+                        if not exec_plan.ctx.ignore_errors:
+                            row_builder.raise_eval_error(row)
+                        # a row of an insert from a query can contain a stored error
                         if abort_on_exc and row.has_exc():
                             exc = row.get_first_exc()
                             raise exc
@@ -787,6 +789,8 @@ class StoreBase:
                 num_rows += len(row_batch)
                 with telemetry.span('pixeltable.store.build_rows', level=telemetry.DEBUG, rows=len(row_batch)):
                     for row in row_batch:
+                        if not exec_plan.ctx.ignore_errors:
+                            row_builder.raise_eval_error(row)
                         assert len(row.pk) == num_pk_cols
                         table_row, num_row_exc = row_builder.create_store_table_row(row, cols_with_excs, row.pk)
                         num_excs += num_row_exc

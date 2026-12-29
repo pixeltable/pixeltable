@@ -985,12 +985,12 @@ class Planner:
             if isinstance(e, exprs.JsonPath):
                 return isinstance(e.anchor, exprs.ColumnRef)
             if isinstance(e, exprs.ColumnPropertyRef):
-                return e.col_ref.col.col_type.is_json_type()
+                return e.components[0].col_type.is_json_type()
             return isinstance(e, exprs.ColumnRef) and e.col.col_type.is_json_type()
 
         def array_filter(e: exprs.Expr) -> bool:
             if isinstance(e, exprs.ColumnPropertyRef):
-                return e.col_ref.col.col_type.is_array_type()
+                return e.components[0].col_type.is_array_type()
             if not isinstance(e, exprs.ColumnRef):
                 return False
             # Vector-typed array columns are used for vector indexes, and are stored in the db
@@ -1061,6 +1061,7 @@ class Planner:
         eval_cols, eval_exprs, identity_cols = cls._build_update_columns(
             target, assigned_cols, recomputed_cols, return_rows
         )
+        cls.__check_valid_columns(target, recomputed_cols, 'updated in')
 
         # Prepend assigned cols as ColumnRefs (RowUpdateNode modifies them in-place; no further substitution needed)
         evaluated_cols: list[Column] = assigned_cols_list + eval_cols
@@ -1074,28 +1075,28 @@ class Planner:
         # - ExprEvalNode to evaluate the remaining output exprs
         analyzer = Analyzer(FromClause(tbls=[tbl]), select_list)
 
-        # SqlLookupNode reads the old row values, and RowUpdateNode then writes the new values of the assigned cols
-        # into their ColumnRef slots. Anything else that reads an assigned col must therefore be evaluated by
-        # ExprEvalNode; excluding it here makes the traversal descend into it and fetch its inputs instead.
-        def is_sql_expr(e: exprs.Expr) -> bool:
-            if not analyzer.sql_elements.contains(e):
-                return False
-            if isinstance(e, exprs.ColumnRef):
-                return True
-            return not any(ref.col in assigned_cols for ref in e.subexprs(expr_class=exprs.ColumnRef))
+        # RowUpdateNode writes the new values of the assigned cols into their ColumnRef slots. SqlLookupNode must not
+        # read those cols, and ExprEvalNode evaluates everything that depends on them.
+        def is_sql_lookup_expr(e: exprs.Expr) -> bool:
+            return analyzer.sql_elements.contains(e) and not any(
+                ref.col in assigned_cols for ref in e.subexprs(expr_class=exprs.ColumnRef)
+            )
 
-        sql_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_expr, traverse_matches=False))
-        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], sql_exprs)
+        sql_lookup_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_lookup_expr, traverse_matches=False))
+        input_exprs = exprs.ExprSet[exprs.Expr](
+            [*sql_lookup_exprs, *(exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list)]
+        )
+        row_builder = exprs.RowBuilder(analyzer.all_exprs, [], input_exprs)
         analyzer.finalize(row_builder)
 
-        cell_md_col_refs = cls._cell_md_col_refs(sql_exprs)
+        cell_md_col_refs = cls._cell_md_col_refs(sql_lookup_exprs)
         # when the batch is matched by primary key, RowUpdateNode reads the key from cell_vals, so the lookup must
         # fetch the primary key columns even if they aren't identity cols
         lookup_cols = identity_cols if len(rowids) > 0 else [*identity_cols, *target.primary_key_columns()]
         sql_lookup_node = exec.SqlLookupNode(
             tbl,
             row_builder,
-            sql_exprs,
+            sql_lookup_exprs,
             columns=lookup_cols,
             sa_key_cols=sa_key_cols,
             key_vals=key_vals,
@@ -1104,10 +1105,11 @@ class Planner:
         )
         col_vals = [{col: row[col].val for col in assigned_cols} for row in batch]
         row_update_node = exec.RowUpdateNode(tbl, key_vals, len(rowids) > 0, col_vals, row_builder, sql_lookup_node)
-        plan: exec.ExecNode = row_update_node
-        if not cls._is_contained_in(analyzer.select_list, sql_exprs):
+        # the recomputed columns can read the media files of new and of stored values
+        plan = cls._add_prefetch_node(target.id, row_builder.unique_exprs, row_update_node)
+        if not cls._is_contained_in(analyzer.select_list, input_exprs):
             # we need an ExprEvalNode to evaluate the remaining output exprs
-            plan = exec.ExprEvalNode(row_builder, analyzer.select_list, sql_exprs, input=plan)
+            plan = exec.ExprEvalNode(row_builder, analyzer.select_list, input_exprs, input=plan)
 
         # Register output columns with the row builder
         row_builder.set_slot_idxs(select_list, remove_duplicates=False)

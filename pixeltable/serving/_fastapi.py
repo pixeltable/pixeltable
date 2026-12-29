@@ -61,6 +61,7 @@ from pixeltable.utils import image as image_utils
 from pixeltable.utils.app_module import validate_models
 from pixeltable.utils.http import fetch_url
 from pixeltable.utils.local_store import LocalStore, TempStore
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps, ObjectPath, StorageTarget
 from pixeltable_cli.types import RouteSpec, ServiceSpec
 
@@ -200,6 +201,7 @@ class _Job:
     """A background job submitted to a router."""
 
     future: Future
+    uploads: dict[Path, str]  # temp path -> client's file name
     finished_at: float | None = None  # time.monotonic()
     fetched_at: float | None = None  # time.monotonic() of the first poll that returned the final status
 
@@ -531,8 +533,17 @@ class _ResponseMedia:
             self._sink.flush()
 
 
-def _unlink_tmp_paths(tmp_paths: list[Path]) -> None:
-    for p in tmp_paths:
+def _restore_client_names(text: str, uploads: dict[Path, str]) -> str:
+    """Replace the temp path of each upload in text with the client's file name."""
+    text = replace_paths(text, {str(path): client_name for path, client_name in uploads.items()})
+    for path, client_name in uploads.items():
+        # an error from a table proxy has only the name of the temp file
+        text = text.replace(path.name, client_name)
+    return text
+
+
+def _unlink_uploads(uploads: dict[Path, str]) -> None:
+    for p in uploads:
         try:
             p.unlink(missing_ok=True)
         except Exception:
@@ -543,7 +554,7 @@ def _run_endpoint_op(
     endpoint_op: Callable[..., T],
     route: _RegisteredRoute,
     kwargs: dict[str, Any],
-    tmp_paths: list[Path],
+    uploads: dict[Path, str],
     media: _ResponseMedia,
     telemetry_ctx: telemetry.CtxSnapshot | None = None,
 ) -> T:
@@ -558,19 +569,26 @@ def _run_endpoint_op(
             media.flush()
         return result
     except Exception as e:
-        _unlink_tmp_paths(tmp_paths)
+        _unlink_uploads(uploads)
         if isinstance(e, pxt.Error):
-            raise _http_exception(e) from e
+            raise _http_exception(e, uploads) from e
         raise
     finally:
         telemetry.exit_context(ctx_token)
 
 
-def _http_exception(e: pxt.Error) -> HTTPException:
-    """The response for e: its status, its to_dict() as detail, and Retry-After when it has a retry_after."""
+def _http_exception(e: pxt.Error, uploads: dict[Path, str] | None = None) -> HTTPException:
+    """The response for e: its status, its to_dict() as detail, and Retry-After when it has a retry_after.
+
+    The detail has the client's file names in place of the temp paths of uploads.
+    """
+    detail = e.to_dict()
+    for key in ('message', 'cause'):
+        if key in detail:
+            detail[key] = _restore_client_names(detail[key], uploads or {})
     # Retry-After takes whole seconds
     headers = None if e.retry_after is None else {'Retry-After': str(math.ceil(e.retry_after))}
-    return HTTPException(status_code=e.http_status, detail=e.to_dict(), headers=headers)
+    return HTTPException(status_code=e.http_status, detail=detail, headers=headers)
 
 
 class PxtEndpoint:
@@ -608,13 +626,15 @@ class PxtEndpoint:
         media = _ResponseMedia(request, self.router._home_dir)
 
         # write out uploads while the request is still alive
-        tmp_paths: list[Path] = []
+        uploads: dict[Path, str] = {}  # upload's tmp file path -> client name/reference
         if len(self.route.spec.uploadfile_inputs) > 0:
             # list(...): make sure that the sequence of name/val pairs can't change underneath us
             for input_name, val in list(kwargs.items()):
-                if input_name in self.route.spec.uploadfile_inputs:
+                # val is None: the request left out a nullable input
+                if input_name in self.route.spec.uploadfile_inputs and val is not None:
                     path = self.router._write_to_temp(val)
-                    tmp_paths.append(path)
+                    has_name = val.filename is not None and val.filename != ''
+                    uploads[path] = val.filename if has_name else f'upload for {input_name!r}'
                     kwargs[input_name] = str(path)
 
         if self.route.spec.background:
@@ -626,10 +646,10 @@ class PxtEndpoint:
                 if origin.scheme != 'https' or not origin.netloc or origin.path or origin.query or origin.fragment:
                     raise ValueError('PIXELTABLE_PUBLIC_ORIGIN must be an HTTPS origin')
                 job_url = f'{public_origin}{urllib.parse.urlsplit(job_url).path}'
-            self.router._submit_job(job_id, self.endpoint_op, self.route, kwargs, tmp_paths, media)
+            self.router._submit_job(job_id, self.endpoint_op, self.route, kwargs, uploads, media)
             return BackgroundJobResponse(id=job_id, job_url=job_url)
         else:
-            return _run_endpoint_op(self.endpoint_op, self.route, kwargs, tmp_paths, media)
+            return _run_endpoint_op(self.endpoint_op, self.route, kwargs, uploads, media)
 
 
 class FastAPIRouter(fastapi.APIRouter):
@@ -1629,6 +1649,7 @@ class FastAPIRouter(fastapi.APIRouter):
         *,
         path: str,
         inputs: ColumnsParam | None = None,
+        uploadfile_inputs: ColumnsParam | None = None,
         outputs: ColumnsParam | None = None,
         return_fileresponse: bool = False,
         export_sql: SqlExport | None = None,
@@ -1643,19 +1664,24 @@ class FastAPIRouter(fastapi.APIRouter):
         to set.
 
         The request body contains values for the primary key columns plus the input columns
-        as JSON fields. The response is a JSON object with the output column values, or a
+        as JSON fields (or as [multipart form data](https://fastapi.tiangolo.com/tutorial/request-files/)
+        when `uploadfile_inputs` is used). The response is a JSON object with the output column values, or a
         [`FileResponse`](https://fastapi.tiangolo.com/advanced/custom-response/#fileresponse)
         when `return_fileresponse=True`.
 
-        Note: media-typed columns (image, video, audio, document) are excluded from `inputs`
-        and from the default input set.
+        A media-typed column (image, video, audio, document) in `inputs` is a URL string. If the URL
+        can't be downloaded, the request fails and the row keeps its values.
 
         Args:
             t: The table to update, or the model that defines it.
             path: The URL path for the endpoint.
-            inputs: Columns to accept as request fields, excluding primary key and media-typed
-                columns (which cannot be updated). Defaults to all non-computed, non-primary-key,
-                non-media columns.
+            inputs: Columns to accept as request fields, excluding primary key columns. Defaults to
+                all non-computed, non-primary-key, non-media columns; list a media column to accept it.
+                A request that leaves out a nullable input sets it to null.
+            uploadfile_inputs: Columns to accept as
+                [`UploadFile`](https://fastapi.tiangolo.com/tutorial/request-files/) fields
+                (must be media-typed). These are sent as multipart form data; all other inputs
+                become [`Form`](https://fastapi.tiangolo.com/tutorial/request-forms/) fields.
             outputs: Columns to include in the response. Defaults to all columns (including
                 inputs).
             return_fileresponse: If True, return the single media-typed output column as a
@@ -1718,11 +1744,11 @@ class FastAPIRouter(fastapi.APIRouter):
             ...     time.sleep(2)
         """
         target = t
-        inputs, outputs = _col_names(inputs), _col_names(outputs)
+        inputs, uploadfile_inputs, outputs = _col_names(inputs), _col_names(uploadfile_inputs), _col_names(outputs)
         pk_col_names, input_col_names, output_col_names, cols_by_name = self._validate_dml_args(
             target,
             inputs=inputs,
-            uploadfile_inputs=None,
+            uploadfile_inputs=uploadfile_inputs,
             outputs=outputs,
             return_fileresponse=return_fileresponse,
             background=background,
@@ -1762,7 +1788,7 @@ class FastAPIRouter(fastapi.APIRouter):
             pk_col_names=pk_col_names,
             input_col_names=input_col_names,
             output_col_names=output_col_names,
-            uploadfile_inputs=[],
+            uploadfile_inputs=uploadfile_inputs or [],
             return_fileresponse=return_fileresponse,
             background=background,
             export_sql=export_sql,
@@ -1778,6 +1804,7 @@ class FastAPIRouter(fastapi.APIRouter):
         *,
         path: str,
         inputs: ColumnsParam | None = None,
+        uploadfile_inputs: ColumnsParam | None = None,
         outputs: ColumnsParam | None = None,
         export_sql: SqlExport | None = None,
         background: bool = False,
@@ -1799,15 +1826,20 @@ class FastAPIRouter(fastapi.APIRouter):
         If the row does not exist, the endpoint returns HTTP 404 without calling the decorated
         function.
 
-        Note: media-typed columns (image, video, audio, document) and primary key columns cannot be
-        used as `inputs`. Primary key columns are always part of the request body for row
-        identification.
+        Primary key columns cannot be used as `inputs`: they are always part of the request body for
+        row identification. A media-typed column (image, video, audio, document) in `inputs` is a URL
+        string.
 
         Args:
             t: The table to update, or the model that defines it.
             path: The URL path for the endpoint.
             inputs: Columns to accept as update fields. Defaults to all non-computed, non-primary-key,
-                non-media columns.
+                non-media columns; list a media column to accept it. A request that leaves out a
+                nullable input sets it to null.
+            uploadfile_inputs: Columns to accept as
+                [`UploadFile`](https://fastapi.tiangolo.com/tutorial/request-files/) fields
+                (must be media-typed). These are sent as multipart form data; all other inputs
+                become [`Form`](https://fastapi.tiangolo.com/tutorial/request-forms/) fields.
             outputs: Columns from the updated row to pass to the decorated function as keyword
                 arguments. Defaults to all columns.
             export_sql: If set, export the decorated function's return value into an external
@@ -1878,17 +1910,18 @@ class FastAPIRouter(fastapi.APIRouter):
             ...     time.sleep(2)
         """
         target = t
-        inputs, outputs = _col_names(inputs), _col_names(outputs)
+        inputs, uploadfile_inputs, outputs = _col_names(inputs), _col_names(uploadfile_inputs), _col_names(outputs)
         pk_col_names, input_col_names, output_col_names, cols_by_name = self._validate_dml_args(
             target,
             inputs=inputs,
-            uploadfile_inputs=None,
+            uploadfile_inputs=uploadfile_inputs,
             outputs=outputs,
             return_fileresponse=False,
             background=background,
             error_prefix='update_route()',
             route_type='update',
         )
+        upload_col_names = uploadfile_inputs or []
 
         def decorator(user_fn: Callable[..., pydantic.BaseModel]) -> Callable[..., pydantic.BaseModel]:
             response_model = self._validate_per_column_fn(
@@ -1915,7 +1948,7 @@ class FastAPIRouter(fastapi.APIRouter):
                 pk_col_names=pk_col_names,
                 input_col_names=input_col_names,
                 output_col_names=output_col_names,
-                uploadfile_inputs=[],
+                uploadfile_inputs=upload_col_names,
                 return_fileresponse=False,
                 background=background,
                 export_sql=export_sql,
@@ -2377,8 +2410,7 @@ class FastAPIRouter(fastapi.APIRouter):
 
         The endpoint signature is the PK columns (for row identification, update only) followed by
         the input columns. rows_processor is called with the operation's output rows and url_for_media
-        and produces the response body. For insert routes, pk_col_names must be []; for update routes,
-        uploadfile_inputs must be [].
+        and produces the response body. For insert routes, pk_col_names must be [].
         """
         defined_path = _route_table_path(target)
         route = self._register_route(
@@ -2647,19 +2679,15 @@ class FastAPIRouter(fastapi.APIRouter):
                     '`inputs`: the request body of an update route always has the primary key fields.',
                 )
 
-            # media columns cannot be updated
-            if route_type == 'update' and name in cols_by_name and cols_by_name[name].col_type.is_media_type():
-                raise pxt.RequestError(
-                    pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'{error_prefix}: {name!r} is a media column and cannot be updated',
-                )
-
-        # input_schema: non-computed columns; for updates, also exclude PK and media columns
+        # input_schema: non-computed columns; for updates, also exclude PK columns
         input_schema = {
             c.name: c.col_type
             for c in input_cols_by_name.values()
-            if not c.is_computed and not (route_type == 'update' and (c.name in pk_set or c.col_type.is_media_type()))
+            if not c.is_computed and not (route_type == 'update' and c.name in pk_set)
         }
+        if route_type == 'update' and inputs is None:
+            # a nullable input missing from the request is set to null; don't erase media files by default
+            inputs = [name for name, col_type in input_schema.items() if not col_type.is_media_type()]
         input_col_names, output_col_names = self._validate_args(
             input_schema=input_schema,
             output_schema={c.name: c.col_type for c in cols_by_name.values()},
@@ -2943,7 +2971,7 @@ class FastAPIRouter(fastapi.APIRouter):
         endpoint_op: Callable[..., Any],
         route: _RegisteredRoute,
         kwargs: dict[str, Any],
-        tmp_paths: list[Path],
+        uploads: dict[Path, str],
         media: _ResponseMedia,
     ) -> None:
         """Run endpoint_op as the background job job_id. Raises a 503 if this router takes no more jobs."""
@@ -2970,12 +2998,13 @@ class FastAPIRouter(fastapi.APIRouter):
                 )
             else:
                 job = _Job(
-                    self._executor.submit(_run_endpoint_op, endpoint_op, route, kwargs, tmp_paths, media, telemetry_ctx)
+                    self._executor.submit(_run_endpoint_op, endpoint_op, route, kwargs, uploads, media, telemetry_ctx),
+                    uploads,
                 )
                 self._jobs[job_id] = job
                 self._has_run_jobs = True
         if refusal is not None:
-            _unlink_tmp_paths(tmp_paths)
+            _unlink_uploads(uploads)
             raise refusal
         # outside the lock: for a finished future, add_done_callback() calls _finish_job() at once, which takes the lock
         job.future.add_done_callback(lambda _: self._finish_job(job))
@@ -3010,7 +3039,8 @@ class FastAPIRouter(fastapi.APIRouter):
         if exc is not None:
             # _run_endpoint_op() already turned a Pixeltable error into its HTTPException
             error_detail = exc.detail if isinstance(exc, HTTPException) else None
-            return JobStatusResponse(status='error', error=str(exc), error_detail=error_detail)
+            error = _restore_client_names(str(exc), job.uploads)
+            return JobStatusResponse(status='error', error=error, error_detail=error_detail)
         # FileResponse cannot be JSON-serialized; only response_model instances make it here
         # in practice (background+return_fileresponse is rejected at registration).
         return JobStatusResponse(status='done', result=job.future.result())
