@@ -355,6 +355,34 @@ t.add_computed_column(d=t.c + 1)
         assert response.content == b'abcdefghij'
         assert pieces == [b'abcd', b'efgh', b'ij', b'']
 
+    @pytest.mark.parametrize(
+        ('body', 'reason'),
+        [
+            (b'', 'truncated framed body'),
+            (b'{}', 'truncated framed body'),
+            (b'not a framed body', 'truncated framed body'),
+            (proxy_protocol.encode_body(b'{}', [b'part'])[:-1], 'truncated framed body'),
+            (proxy_protocol.encode_body(b'{}', []) + b'x', 'trailing bytes'),
+            (proxy_protocol.encode_body(b'\xff', []), 'utf-8'),
+            (proxy_protocol.encode_body(b'not json', []), 'body: Invalid JSON'),
+            (proxy_protocol.encode_body(b'{"method": "m", "args": {}}', []), 'class_name: Field required'),
+        ],
+    )
+    def test_malformed_rpc_body_is_a_400(self, init_env: None, body: bytes, reason: str) -> None:
+        from starlette.testclient import TestClient
+
+        client = TestClient(proxy_daemon._build_app(), raise_server_exceptions=False)
+        response = client.post('/rpc', content=body)
+        assert response.status_code == 400
+        assert response.json()['detail'].startswith('malformed request: ')
+        assert reason in response.json()['detail']
+
+        request = proxy_protocol.ProxyRequest(class_name='NoSuchClass', method='no_such_method', args={})
+        response = client.post('/rpc', content=proxy_protocol.encode_body(request.model_dump_json().encode(), []))
+        assert response.status_code == 200
+        head, _ = proxy_protocol.decode_body(response.content)
+        assert json.loads(head)['error'] is not None
+
     def test_main_address_args(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The address a cloud pod names on the command line is what the daemon serves on."""
         served: list[tuple[bool, str | None, int | None]] = []

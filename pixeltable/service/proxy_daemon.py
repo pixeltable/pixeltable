@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 import httpx
+import pydantic
 import sqlalchemy as sql
 
 import pixeltable as pxt
@@ -279,11 +280,20 @@ def _build_app(test_mode: bool = False) -> 'FastAPI':
 
     @app.post('/rpc')
     async def rpc(request: Request) -> Response:
-        request_json, request_parts = decode_body(await request.body())
-        # dispatch is synchronous and touches the database; keep it off the event loop
-        body = await run_in_threadpool(
-            proxy_dispatch.handle, request_json.decode(), request_parts, include_error_detail=test_mode
-        )
+        try:
+            head, request_parts = decode_body(await request.body())
+            request_json = head.decode()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f'malformed request: {e}') from e
+        try:
+            # dispatch is synchronous and touches the database; keep it off the event loop
+            body = await run_in_threadpool(
+                proxy_dispatch.handle, request_json, request_parts, include_error_detail=test_mode
+            )
+        except pydantic.ValidationError as e:
+            error = e.errors(include_url=False, include_context=False, include_input=False)[0]
+            field = '.'.join(str(part) for part in error['loc']) or 'body'
+            raise HTTPException(status_code=400, detail=f'malformed request: {field}: {error["msg"]}') from e
 
         # async so that StreamingResponse iterates it on the event loop rather than in a threadpool
         async def chunks() -> AsyncIterator[memoryview]:  # noqa: RUF029

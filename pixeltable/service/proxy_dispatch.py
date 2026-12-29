@@ -51,9 +51,12 @@ if TYPE_CHECKING:
 
 
 def handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool = False) -> bytes:
-    """Entry point for an incoming proxy request; always returns an encoded response body.
+    """Entry point for an incoming proxy request; returns an encoded response body, also when the operation fails.
 
     The response contains the console messages logged while handling the request.
+
+    Raises:
+        pydantic.ValidationError: request_json is not a ProxyRequest.
     """
     runtime = get_runtime()
     assert runtime.console_messages is None
