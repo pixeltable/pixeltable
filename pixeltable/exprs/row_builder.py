@@ -3,19 +3,20 @@ from __future__ import annotations
 import dataclasses
 import sys
 import time
-from typing import TYPE_CHECKING, Any, Collection, Iterable, NamedTuple, Sequence, TypeVar
+from typing import TYPE_CHECKING, Any, Collection, Iterable, NamedTuple, NoReturn, Sequence, TypeVar
 from uuid import UUID
 
 import numpy as np
 import sqlalchemy as sql
 
 from pixeltable import catalog, exceptions as excs, exprs, utils
+from pixeltable.catalog.globals import NULLABLE_HINT
 from pixeltable.env import Env
 from pixeltable.row import CellError, RowBatch
 from pixeltable.type_system import ColumnType
 from pixeltable.utils.misc import non_none_dict_factory
 
-from .data_row import DataRow
+from .data_row import DataRow, StoredError
 from .expr import Expr, ExprScope
 from .expr_dict import ExprDict
 from .expr_set import ExprSet
@@ -125,6 +126,9 @@ class RowBuilder:
     # for create_row_batch(): per-output-column conversion info plus the batch's column types
     row_batch_output_map: list[OutputMapEntry] | None
     row_batch_col_types: dict[str, ColumnType] | None
+
+    # for create_store_table_row(): the input columns that get a value from a slot
+    _checked_input_cols: set[catalog.Column] | None
 
     @dataclasses.dataclass
     class EvalCtx:
@@ -308,6 +312,7 @@ class RowBuilder:
         self.table_row_output_error_vals = None
         self.row_batch_output_map = None
         self.row_batch_col_types = None
+        self._checked_input_cols = None
 
     def set_table_output(
         self,
@@ -690,9 +695,19 @@ class RowBuilder:
     def create_store_table_row(
         self, data_row: DataRow, cols_with_excs: set[int] | None, pk: tuple[int | UUID, ...] | None
     ) -> tuple[list[Any], int]:
-        """Create a store table row from the slots that have an output column assigned"""
+        """Create a store table row from the slots that have an output column assigned
+
+        Raises if an input column gets an exception, which it can't record, or a NULL that its type doesn't allow. The
+        store would accept both. Computed, index and iterator columns aren't checked.
+        """
         from pixeltable.exprs.column_property_ref import ColumnPropertyRef
 
+        if self._checked_input_cols is None:
+            self._checked_input_cols = {
+                col
+                for col, slot_idx in self.table_columns.items()
+                if slot_idx is not None and not col.is_computed and not col.is_system_col and not col.is_iterator_col
+            }
         num_excs = 0
         table_row: list[Any] = list(pk) if pk is not None else []
         # Nulls in JSONB columns need to be stored as sql.sql.null(), otherwise it stores a json 'null'
@@ -700,6 +715,8 @@ class RowBuilder:
             # a slot exception takes precedence over a materialized value (they can get generated out-of-order)
             if slot_idx is not None and data_row.has_exc(slot_idx):
                 exc = data_row.get_exc(slot_idx)
+                if not col.stores_cellmd and col in self._checked_input_cols:
+                    self._raise_input_col_exc(col, slot_idx, exc)
                 num_excs += 1
                 if cols_with_excs is not None:
                     cols_with_excs.add(col.id)
@@ -708,6 +725,13 @@ class RowBuilder:
                     # exceptions get stored in the errortype/-msg properties of the cellmd column
                     table_row.append(ColumnPropertyRef.create_cellmd_exc(exc))
             elif col.id in data_row.cell_vals:
+                if (
+                    not col.col_type.nullable
+                    and col in self._checked_input_cols
+                    and _is_null(data_row.cell_vals[col.id])
+                    and data_row.cell_md.get(col.id) is None
+                ):
+                    self._raise_input_col_null(col)
                 table_row.append(data_row.cell_vals[col.id])
                 if col.stores_cellmd:
                     if data_row.cell_md[col.id] is None:
@@ -719,11 +743,32 @@ class RowBuilder:
                         table_row.append(md)
             else:
                 val = data_row.get_stored_val(slot_idx, col.sa_col_type)
+                if _is_null(val) and not col.col_type.nullable and col in self._checked_input_cols:
+                    self._raise_input_col_null(col)
                 table_row.append(val)
                 if col.stores_cellmd:
                     table_row.append(sql.sql.null())  # placeholder for cellmd column
 
         return table_row, num_excs
+
+    def _raise_input_col_exc(self, col: catalog.Column, slot_idx: int, exc: Exception) -> NoReturn:
+        expr = self.unique_exprs[slot_idx]
+        msg = exc.message if isinstance(exc, excs.Error) else str(exc)
+        exc_type = exc.errortype if isinstance(exc, StoredError) else type(exc).__name__
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'Error in column {col.name!r}: {expr!s} raised {exc_type}: {msg}\n'
+            'An input column cannot record an error. Filter out the rows for which the expression fails, as with '
+            '`where()`.',
+            guide=exc.guide if isinstance(exc, excs.Error) else None,
+        ) from exc
+
+    def _raise_input_col_null(self, col: catalog.Column) -> NoReturn:
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f'Error in column {col.name}: expected non-None value. {NULLABLE_HINT}',
+            guide='tables',
+        )
 
     def store_column_names(self) -> list[str]:
         """
@@ -750,3 +795,8 @@ class RowBuilder:
             array_slot_idxs=self.array_slot_idxs,
             json_slot_idxs=self.json_slot_idxs,
         )
+
+
+def _is_null(val: Any) -> bool:
+    """True if val is a NULL as the store receives it: None, or sql.null() for a JSON column"""
+    return val is None or isinstance(val, sql.sql.elements.Null)
