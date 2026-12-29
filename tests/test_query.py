@@ -1186,7 +1186,7 @@ class TestQuery:
                     op(q)
             with pxt_raises(
                 pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                match=rf'Cannot use `{op_name}` after `join`\. .*collect their keys from the join query',
+                match=rf'Cannot use `{op_name}` after `join`\. .*collect their primary keys from the join query',
                 guide='tables',
             ):
                 op(t.join(t2, how='cross'))

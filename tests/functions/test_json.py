@@ -534,7 +534,10 @@ class TestJson:
             tm.where(tm.j[0].v == 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
         with pxt_raises(
             pxt.ErrorCode.INVALID_ARGUMENT,
-            match=re.escape('sort(): the sort keys are not orderable: values of type `dict` cannot be compared.'),
+            match=re.escape(
+                'sort(): the sort keys are not orderable: values of type `dict` cannot be compared. '
+                'Return a number or a string from the key function instead.'
+            ),
         ):
             tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v)).collect()
         res4 = tm.where(tm.j[0].v != 1).select(o=tm.j.sort(key=lambda x: x.v.w, asc=False)).collect()

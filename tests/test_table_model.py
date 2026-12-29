@@ -2280,7 +2280,8 @@ class TestTableModel:
         # Refuses without opt-in, since columns are being dropped.
         with pxt_raises(
             excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
-            match=r'(?s)re-run `update_all\(\)` with `allow_destructive=True`\.$',
+            match=r'(?s)If you renamed a column in the model, .*test_table.*'
+            r're-run `update_all\(\)` with `allow_destructive=True`\.$',
         ):
             TableModelV3.update_all(root)
 
@@ -2658,6 +2659,43 @@ class TestTableModel:
             TableModelV2.update_all(p(''), allow_destructive=True)
 
         assert 'value' in ExampleTable.table.columns()
+
+    def test_update_all_renamed_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """update_all() suggests rename_column() for a column renamed in the model, which keeps the column's data."""
+        path = db_root.make_catalog_path('test_table')
+        Base1 = pxt.model_base()
+
+        class Items(Base1, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            old_name: pxt.String | None
+
+        Base1.create_all(db_root.make_catalog_path(''))
+        Items.insert([{'id': 1, 'old_name': 'a'}])
+
+        # a column that is only dropped is not a rename
+        Base2 = pxt.model_base()
+
+        class ItemsDropped(Base2, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+
+        with pxt_raises(excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match="'old_name'") as exc_info:
+            Base2.update_all(db_root.make_catalog_path(''))
+        assert 'rename_column' not in str(exc_info.value)
+
+        Base3 = pxt.model_base()
+
+        class ItemsRenamed(Base3, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            new_name: pxt.String | None
+
+        with pxt_raises(
+            excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
+            match=re.escape(f"`pxt.get_table({path!r}).rename_column('old_name', 'new_name')`."),
+        ):
+            Base3.update_all(db_root.make_catalog_path(''))
+        pxt.get_table(path).rename_column('old_name', 'new_name')
+        assert Base3.update_all(db_root.make_catalog_path(''))['test_table'].resolution == 'up_to_date'
+        assert list(ItemsRenamed.table.collect()) == [{'id': 1, 'new_name': 'a'}]
 
     def test_table_model_errors(self, db_root: DatabaseRoot) -> None:
         """Reproduce each error condition raised by pixeltable.catalog.model."""

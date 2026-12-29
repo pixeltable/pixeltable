@@ -126,6 +126,8 @@ docs.delete(where=docs.id == 3)
   `order_by()`, `limit()`, `sample()`, `group_by()` or `join()` they raise `Cannot use`. To update the 10 rows with
   the largest `qty`, or rows matched by a join, collect their keys first, as in
   `keys = t.order_by(t.qty, asc=False).limit(10).select(t.id).collect()['id']`, then pass `where=t.id.isin(keys)`.
+  For a composite primary key, build the condition with `|` as shown above. Without a primary key, choose the rows by
+  a condition on their columns: values that are not unique also match other rows.
 - Known issue (PXT-1760): an insert or an update that changes 0 rows still creates a table version; a delete that
   matches no row does not.
 - Each `insert()`, `update()`, `batch_update()` and `delete()` is atomic.

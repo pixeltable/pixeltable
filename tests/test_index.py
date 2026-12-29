@@ -642,6 +642,13 @@ class TestIndex:
         with pytest.raises(AttributeError, match=r'Unknown method .*: no_such_method\. `pxt functions'):
             _ = img_t.img.no_such_method
 
+        # an aggregate is not a method
+        with pytest.raises(AttributeError, match=r'call `pxtf\.count\(\.\.\.\)` on the expression'):
+            _ = img_t.img.count()
+        assert img_t.select(n=pxtf.count(img_t.img)).collect()['n'] == [img_t.count()]
+        with pytest.raises(AttributeError, match=r'Unknown method .*: sum\. `pxt functions'):
+            _ = img_t.img.sum()
+
         # Update the first row with a new image
         repl_row = rows[6]
         img_t.update(repl_row, where=img_t.pkey == 0)

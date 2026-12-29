@@ -2952,7 +2952,8 @@ class Catalog(CatalogBase):
 
         row = conn.execute(q).one_or_none()
         if row is None:
-            if key.effective_version is not None:
+            tbl_exists_q = sql.select(schema.Table.id).where(schema.Table.id == key.tbl_id)
+            if key.effective_version is not None and conn.execute(tbl_exists_q).one_or_none() is not None:
                 raise excs.NotFoundError(
                     excs.ErrorCode.TABLE_NOT_FOUND,
                     f'Version {key.effective_version} of table {key.tbl_id} does not exist: `revert()` removed it. '

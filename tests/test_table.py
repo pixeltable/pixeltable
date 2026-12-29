@@ -2500,9 +2500,7 @@ class TestTable:
             'json_col_5': [1, 'two', 'three', 'four'],
         }
 
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a list; got `str`: 'not a list'", guide='json'
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected a list; got `str`\n', guide='json'):
             t.insert(json_col_3='not a list')  # Wrong type
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected string, got int', guide='json'):
@@ -2533,9 +2531,7 @@ class TestTable:
         ):
             t.insert(json_col_5=[])  # Variadic list is too short
 
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"expected a dict; got `str`: 'not a dict'", guide='json'
-        ):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected a dict; got `str`\n', guide='json'):
             t.insert(json_col_1='not a dict')  # Wrong type
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'expected int, got str', guide='json'):
@@ -2546,6 +2542,21 @@ class TestTable:
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not a valid Pixeltable JSON object', guide='json'):
             t.insert(json_col_1=datetime.datetime.now())  # Not a Json value
+
+        # the error gives the location and the type of the unsupported element, but not the rest of the value
+        invalid_cases: list[tuple[Any, str]] = [
+            (datetime.datetime.now(), 'found a value of type `datetime`.'),
+            (
+                {'password': 'hunter2', 'n': [1, datetime.datetime.now()]},
+                "found a value of type `datetime` at `['n'][1]`.",
+            ),
+            ({'password': 'hunter2', 'd': {1: 'a'}}, "found a dict key of type `int` at `['d']`."),
+            (['hunter2', np.array([1j])], 'found an array of dtype `complex128` at `[1]`.'),
+        ]
+        for val, problem in invalid_cases:
+            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape(problem), guide='json') as exc_info:
+                t.insert(json_col_1=val)
+            assert 'hunter2' not in str(exc_info.value)
 
         # Dict schemas are closed on insert and update: keys the schema doesn't declare are rejected
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r"unexpected key: 'e'", guide='json'):
@@ -4438,6 +4449,19 @@ class TestTable:
             pinned_view.collect()
         with pxt_raises(pxt.ErrorCode.PATH_NOT_FOUND, match='does not exist'):
             pxt.get_table(p('test_revert_pinned_view:2'))
+
+    def test_drop_pinned_version(self, db_root: DatabaseRoot) -> None:
+        """A query on an earlier version of a dropped table reports the drop."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_drop_pinned'), {'a': pxt.Int})
+        t.insert([{'a': 1}])
+        t.insert([{'a': 2}])
+        pinned = pxt.get_table(p('test_drop_pinned:1'))
+        query = pinned.select(pinned.a)
+        assert query.collect()['a'] == [1]
+        pxt.drop_table(p('test_drop_pinned'))
+        with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Table was dropped or replaced'):
+            query.collect()
 
     def test_add_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         t = test_tbl

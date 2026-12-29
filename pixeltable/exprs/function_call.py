@@ -255,17 +255,29 @@ class FunctionCall(Expr):
     def default_column_name(self) -> str | None:
         return self.fn.name
 
+    def query_method_error(self, name: str) -> str | None:
+        """Return the message for calling the Query method name on a @pxt.query call; None for any other call."""
+        if name not in ('collect', 'cursor', 'show', 'head', 'tail') or not isinstance(
+            self.fn, func.QueryTemplateFunction
+        ):
+            return None
+        fn_name = self.fn.name
+        return (
+            f'{fn_name}(...).{name}(): in an expression, a call to the `@pxt.query` function `{fn_name}()` returns the '
+            f"query's result, not a query. Run the query with `pxt.eval_udf({fn_name}, ...)`, or select the call "
+            'in a query on a table.'
+        )
+
     def __getattr__(self, name: str) -> Expr:
-        if name in ('collect', 'cursor', 'show', 'head', 'tail') and isinstance(self.fn, func.QueryTemplateFunction):
-            fn_name = self.fn.name
-            raise excs.RequestError(
-                excs.ErrorCode.INVALID_EXPRESSION,
-                f'{self!s}.{name}: in an expression, a call to the `@pxt.query` function `{fn_name}()` returns the '
-                f"query's result, not a query. Run the query with `pxt.eval_udf({fn_name}, ...)`, or select the call "
-                'in a query on a table.',
-                guide='queries',
-            )
-        return super().__getattr__(name)
+        try:
+            # a query result can have a field with the name of a Query method
+            return super().__getattr__(name)
+        except (AttributeError, excs.Error) as e:
+            msg = self.query_method_error(name)
+            if msg is None:
+                raise
+            # hasattr() expects an AttributeError
+            raise AttributeError(msg) from e
 
     def _equals(self, other: FunctionCall) -> bool:
         return (

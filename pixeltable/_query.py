@@ -939,7 +939,7 @@ class Query(QueryBase):
         elif self.limit_val is not None:
             clause = 'order_by' if self.order_by_clause is not None else 'limit'
             hint = (
-                f'{where_hint} To {verb} only the first n rows of `t.order_by(...)`, collect their keys from '
+                f'{where_hint} To {verb} only the first n rows of `t.order_by(...)`, collect their primary keys from '
                 '`t.order_by(...).limit(n)` and pass them to `where()`.'
             )
             guide = 'tables'
@@ -954,8 +954,8 @@ class Query(QueryBase):
         elif self._has_joins():
             clause = 'join'
             hint = (
-                f'{where_hint} To choose rows by another table, collect their keys from the join query and pass them '
-                'to `where()`.'
+                f'{where_hint} To choose rows by another table, collect their primary keys from the join query and '
+                'pass them to `where()`.'
             )
             guide = 'tables'
         if clause is not None:

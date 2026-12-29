@@ -503,6 +503,17 @@ class LocalTable(Table):
         cat = get_runtime().catalog
         return [c for c in cat.get_column_dependents(col.get_tbl().id, col.id) if c.name is not None]
 
+    def _replace_computed_col_hint(self, col: Column) -> str:
+        """Return the instructions for replacing col with a computed column of another type."""
+        call = f"`add_computed_column({col.name}=..., if_exists='replace')`"
+        dependents = sorted(c.qualified_name for c in self._get_dependent_user_cols(col))
+        if len(dependents) == 0:
+            return f'replace the column with {call}, which recomputes every row.'
+        return (
+            f'first drop the columns that depend on it ({", ".join(dependents)}), then replace the column with {call} '
+            'and add the dropped columns again, which recomputes every row.'
+        )
+
     def _ignore_or_drop_existing_columns(self, new_col_names: list[str], if_exists: IfExistsParam) -> list[str]:
         """Check and handle existing columns in the new column specification based on the if_exists parameter.
 
@@ -815,8 +826,7 @@ class LocalTable(Table):
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Cannot alter the type of computed column {col.name!r}: its type follows from its expression. To '
-                    f"change it, replace the column with `add_computed_column({col.name}=..., if_exists='replace')`, "
-                    'which recomputes every row.',
+                    f'change it, {self._replace_computed_col_hint(col)}',
                 )
             if col.is_pk:
                 raise excs.RequestError(
@@ -883,8 +893,7 @@ class LocalTable(Table):
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {col.name!r}: the new value expression has type `{new_value_expr.col_type}`, but the '
                     f'column has type `{col.col_type}`. `alter_computed_column()` keeps the column type: pass an '
-                    f'expression of that type, or replace the column with `add_computed_column({col.name}=..., '
-                    "if_exists='replace')`, which recomputes every row.",
+                    f'expression of that type, or {self._replace_computed_col_hint(col)}',
                 )
 
             tv = self._tbl_version.get()

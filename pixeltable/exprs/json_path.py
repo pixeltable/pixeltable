@@ -333,15 +333,30 @@ class JsonPath(Expr):
         )
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        from .function_call import FunctionCall
+
         key = self.path_elements[-1] if len(self.path_elements) > 0 else None
         if not isinstance(key, str):
             return super().__call__(*args, **kwargs)
-        msg = f'{self!s}() calls the key {key!r} of a Json value, which is not callable'
         value_path = self.path_elements[:-1]
+        # a field of a list result has the path '*.field'
+        if isinstance(self.anchor, FunctionCall) and value_path in ([], ['*']):
+            query_msg = self.anchor.query_method_error(key)
+            if query_msg is not None:
+                raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, query_msg, guide='queries')
+
+        # the message leaves out the path: its anchor can contain literal arguments, such as credentials
+        msg = f'`{key}()` calls the key {key!r} of a Json value, which is not callable'
         # Float comes before Int: Int also has the Float methods, but a cast to Int fails for a float value
         methods = [
-            (t, method)
-            for t in (ts.StringType(), ts.FloatType(), ts.IntType(), ts.TimestampType(), ts.DateType())
+            (t, value_descr, method)
+            for t, value_descr in (
+                (ts.StringType(), 'a string'),
+                (ts.FloatType(), 'a number'),
+                (ts.IntType(), 'an integer'),
+                (ts.TimestampType(), 'an ISO timestamp string'),
+                (ts.DateType(), 'an ISO date string'),
+            )
             if (method := func.FunctionRegistry.get().lookup_type_method(t.type_enum, key)) is not None
         ]
         # a path with a slice or '*' returns a list, which can't be cast to a scalar type
@@ -352,22 +367,23 @@ class JsonPath(Expr):
                 f'{msg}. `pxt functions --on Json` lists the methods of Json values.',
                 guide='json',
             )
-        value = JsonPath(self.anchor, value_path, root_type=self.root_type)
-        value_type, method = methods[0]
+        value_type, value_descr, method = methods[0]
         type_name = value_type.type_name()
-        cast_value = f'{value!s}.astype(pxt.{type_name} | None)'
+        cast_value = f'value.astype(pxt.{type_name} | None)'
         if method.is_property:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
-                f'{msg}. `{key}` is a {type_name} property: cast the value first and leave out the parentheses, as in '
-                f'`{cast_value}.{key}`.',
+                f'{msg}. `{key}` is a {type_name} property: if the value is {value_descr}, cast it first and leave '
+                f'out the parentheses, as in `{cast_value}.{key}`.',
                 guide='json',
             )
 
-        call_args = '...' if len(args) > 0 or len(kwargs) > 0 else ''
+        # the first required parameter is the value itself
+        needs_args = all(len(sig.required_parameters) > 1 for sig in method.signatures)
+        call_args = '...' if needs_args or len(args) > 0 or len(kwargs) > 0 else ''
         raise excs.RequestError(
             excs.ErrorCode.INVALID_EXPRESSION,
-            f'{msg}. To call the {type_name} method `{key}()`, cast the value first, as in '
+            f'{msg}. `{key}()` is a {type_name} method: if the value is {value_descr}, cast it first, as in '
             f'`{cast_value}.{key}({call_args})`.',
             guide='json',
         )

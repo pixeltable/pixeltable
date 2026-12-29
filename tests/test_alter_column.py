@@ -245,6 +245,23 @@ class TestAlterColumn:
         t3.add_computed_column(scaled=t3.n * 2.5, if_exists='replace')
         assert t3.collect()['scaled'] == [2.5]
 
+        # columns that depend on it, in the table or in a view, need to be dropped first
+        t3.add_computed_column(next=t3.scaled + 1)
+        v3 = pxt.create_view(db_root.make_catalog_path('test_view3'), t3, additional_columns={'neg': t3.scaled * -1})
+        hint = (
+            r'first drop the columns that depend on it \(test_tbl3\.next, test_view3\.neg\), then replace the column '
+            r"with `add_computed_column\(scaled=\.\.\., if_exists='replace'\)`"
+        )
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=hint):
+            t3.alter_column('scaled', type_=pxt.Int)
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=hint):
+            t3.alter_computed_column(scaled=t3.n * 2)
+        v3.drop_column('neg')
+        t3.drop_column('next')
+        t3.add_computed_column(scaled=t3.n * 2, if_exists='replace')
+        t3.add_computed_column(next=t3.scaled + 1)
+        assert list(t3.collect()) == [{'n': 1, 'scaled': 2, 'next': 3}]
+
         # a column produced by a view's iterator: the view owns it, but it holds no value expression
         component_v = pxt.create_view(
             db_root.make_catalog_path('component_view'),

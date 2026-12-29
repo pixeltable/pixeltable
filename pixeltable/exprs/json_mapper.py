@@ -123,7 +123,7 @@ class JsonMapper(Expr):
                 elif len(type_names) == 1:
                     reason = (
                         f'values of type `{type_names[0]}` cannot be compared. Return a number or a string from the '
-                        'key function, as in `sort(lambda e: e.k)`.'
+                        'key function instead.'
                     )
                 else:
                     reason = f'they mix the types {", ".join(f"`{name}`" for name in type_names)}.'

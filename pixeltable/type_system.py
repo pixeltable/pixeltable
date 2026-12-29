@@ -1195,7 +1195,7 @@ class JsonType(ColumnType):
         if isinstance(val, pydantic.BaseModel):
             val = val.model_dump()
 
-        if not cls.__is_valid_json_literal(val):
+        if cls.__find_invalid_json_element(val) is not None:
             return None
 
         type_schema: JsonType.TypeSchema
@@ -1232,26 +1232,37 @@ class JsonType(ColumnType):
             val = list(val)
         if isinstance(val, pydantic.BaseModel):
             val = val.model_dump()
-        if not self.__is_valid_json_literal(val):
+        invalid = self.__find_invalid_json_element(val)
+        if invalid is not None:
+            path, descr = invalid
+            location = f' at `{path}`' if path != '' else ''
             raise TypeError(
-                f'That literal is not a valid Pixeltable JSON object: {val!s}. A Json value can contain dicts with '
-                'string keys, lists, strings, numbers, booleans, None, images, NumPy arrays and bytes; convert '
-                'other values first, such as a `datetime` with `isoformat()`.'
+                f'That literal is not a valid Pixeltable JSON object: found {descr}{location}. A Json value can '
+                'contain dicts with string keys, lists, strings, numbers, booleans, None, images, NumPy arrays and '
+                'bytes; convert other values first, such as a `datetime` with `isoformat()`.'
             )
         if self.type_schema is not None:
             self.type_schema.validate_literal(val)
 
     @classmethod
-    def __is_valid_json_literal(cls, val: Any) -> bool:
+    def __find_invalid_json_element(cls, val: Any) -> tuple[str, str] | None:
+        """Return the path and a description of the first element of val that Json doesn't support, or None."""
         if val is None or isinstance(val, (str, int, float, bool, PIL.Image.Image, bytes)):
-            return True
+            return None
         if isinstance(val, np.ndarray):
-            return val.dtype.type in ARRAY_SUPPORTED_NUMPY_DTYPES
-        if isinstance(val, (list, tuple)):
-            return all(cls.__is_valid_json_literal(v) for v in val)
-        if isinstance(val, dict):
-            return all(isinstance(k, str) and cls.__is_valid_json_literal(v) for k, v in val.items())
-        return False
+            if val.dtype.type in ARRAY_SUPPORTED_NUMPY_DTYPES:
+                return None
+            return '', f'an array of dtype `{val.dtype}`'
+        if isinstance(val, (list, tuple, dict)):
+            for k, v in val.items() if isinstance(val, dict) else enumerate(val):
+                if isinstance(val, dict) and not isinstance(k, str):
+                    return '', f'a dict key of type `{type(k).__name__}`'
+                invalid = cls.__find_invalid_json_element(v)
+                if invalid is not None:
+                    path, descr = invalid
+                    return f'[{k!r}]{path}', descr
+            return None
+        return '', f'a value of type `{type(val).__name__}`'
 
     def _create_literal(self, val: Any) -> Any:
         if isinstance(val, tuple):
@@ -1317,7 +1328,7 @@ class JsonType(ColumnType):
         def validate_literal(self, val: Any) -> None:
             if isinstance(self.type_spec, list):
                 if not isinstance(val, list):
-                    raise TypeError(f'Expected a list; got `{val.__class__.__name__}`: {val!r}')
+                    raise TypeError(f'Expected a list; got `{val.__class__.__name__}`')
                 if len(val) < len(self.type_spec):
                     qualifier = 'exactly' if self.variadic_type is None else 'at least'
                     raise TypeError(
@@ -1333,7 +1344,7 @@ class JsonType(ColumnType):
                     expected_type.validate_literal(item)
             else:
                 if not isinstance(val, dict):
-                    raise TypeError(f'Expected a dict; got `{val.__class__.__name__}`: {val!r}')
+                    raise TypeError(f'Expected a dict; got `{val.__class__.__name__}`')
                 for key, expected_type in self.type_spec.items():
                     if key in val:
                         expected_type.validate_literal(val[key])

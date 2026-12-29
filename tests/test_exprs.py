@@ -1309,8 +1309,7 @@ class TestExprs:
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
             match=re.escape(
-                "col.f2.f2x.upper() calls the key 'upper' of a Json value, which is not callable. To call the String "
-                'method `upper()`'
+                "`upper()` calls the key 'upper' of a Json value, which is not callable. `upper()` is a String method"
             ),
             guide='json',
         ):
@@ -1344,22 +1343,28 @@ class TestExprs:
 
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=re.escape('as in `j.name.astype(pxt.String | None).upper()`.'),
+            match=re.escape(
+                'if the value is a string, cast it first, as in `value.astype(pxt.String | None).upper()`.'
+            ),
             guide='json',
         ):
             _ = t.j.name.upper()
-        for call in (lambda: t.j.name.startswith('a'), lambda: t.j.name.startswith(substr='a')):
+        for call in (
+            lambda: t.j.name.startswith('a'),
+            lambda: t.j.name.startswith(substr='a'),
+            lambda: t.j.name.startswith(),
+        ):
             with pxt_raises(
                 pxt.ErrorCode.INVALID_EXPRESSION,
-                match=re.escape('as in `j.name.astype(pxt.String | None).startswith(...)`.'),
+                match=re.escape('as in `value.astype(pxt.String | None).startswith(...)`.'),
                 guide='json',
             ):
                 _ = call()
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
             match=re.escape(
-                '`year` is a Timestamp property: cast the value first and leave out the parentheses, as in '
-                '`j.at.astype(pxt.Timestamp | None).year`.'
+                '`year` is a Timestamp property: if the value is an ISO timestamp string, cast it first and leave out '
+                'the parentheses, as in `value.astype(pxt.Timestamp | None).year`.'
             ),
             guide='json',
         ):
@@ -1373,9 +1378,9 @@ class TestExprs:
 
         # a Float method works on ints and floats; bitwise_and() is an Int method
         for call, hint in (
-            (lambda: t.j.ratio.floor(), 'j.ratio.astype(pxt.Float | None).floor()'),
-            (lambda: t.j.qty.floor(), 'j.qty.astype(pxt.Float | None).floor()'),
-            (lambda: t.j.qty.bitwise_and(2), 'j.qty.astype(pxt.Int | None).bitwise_and(...)'),
+            (lambda: t.j.ratio.floor(), 'value.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.floor(), 'value.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.bitwise_and(2), 'value.astype(pxt.Int | None).bitwise_and(...)'),
         ):
             with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=re.escape(f'as in `{hint}`.'), guide='json'):
                 _ = call()
@@ -1385,6 +1390,11 @@ class TestExprs:
             bits=t.j.qty.astype(pxt.Int | None).bitwise_and(2),
         ).collect()
         assert list(res) == [{'ratio': 1.0, 'qty': 3.0, 'bits': 2}]
+
+        # the error leaves out literal arguments of the expression
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'`upper\(\)` calls the key', guide='json') as exc_info:
+            _ = pxtf.json.loads('{"password": "hunter2", "name": "abc"}').name.upper()
+        assert 'hunter2' not in str(exc_info.value)
 
         # a slice or '*' returns a list, which can't be cast to String
         assert t.select(names=t.j['items'][:].name).collect()['names'] == [['a']]

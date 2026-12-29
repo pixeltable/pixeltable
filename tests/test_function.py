@@ -1603,18 +1603,40 @@ class TestFunction:
 
         assert_type_eq(c.signature.return_type, pxt.Json[[{'c': pxt.Int | None}]])
 
+        @pxt.query
+        def num_matches(x: int) -> pxt.Query:
+            return t.where(t.a > x).select(pxtf.count(t.a))
+
+        @pxt.query
+        def matches(x: int) -> pxt.Query:
+            return t.where(t.a > x).select(t.a)
+
         # a call is an expression that evaluates to the query's result, not a query
         for method in ('collect', 'cursor', 'head'):
             with pxt_raises(
                 pxt.ErrorCode.INVALID_EXPRESSION,
                 match=re.escape(
-                    f'c(1, 2).{method}: in an expression, a call to the `@pxt.query` function `c()` returns the '
+                    f'c(...).{method}(): in an expression, a call to the `@pxt.query` function `c()` returns the '
                     "query's result, not a query."
                 ),
                 guide='queries',
             ):
                 getattr(c(1, 2), method)()
+            for fn in (num_matches, matches):
+                with pytest.raises(AttributeError, match=rf'function `{fn.name}\(\)` returns the query.s result'):
+                    getattr(fn(1), method)()
+                assert not hasattr(fn(1), method)
         assert pxt.eval_udf(c, 1, 2) == [{'c': a + 2} for a in range(2, 12)]
+
+        # a result field with the name of a Query method is accessible as an attribute
+        @pxt.query
+        def named_head(x: int) -> pxt.Query:
+            return t.where(t.a == x).select(head=t.b)
+
+        assert hasattr(named_head(1), 'head')
+        assert t.where(t.a < 2).order_by(t.a).select(h=named_head(t.a).head).collect()['h'] == [[1], [2]]
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'named_head\(\.\.\.\)\.head\(\):', guide='queries'):
+            named_head(1).head()
 
         with pxt_raises(pxt.ErrorCode.MISSING_REQUIRED, match=r'retrieval_udf\(\): Parameter list cannot be empty\.'):
             pxt.retrieval_udf(t, parameters=[])
@@ -1896,7 +1918,7 @@ class TestFunction:
             pxt.expr_udf(is_method=True)(lambda x: x)
 
         # unknown kwargs are rejected
-        with pytest.raises(pxt.Error, match=r'Invalid @expr_udf decorator kwargs: bogus\.'):
+        with pxt_raises(pxt.ErrorCode.INVALID_CONFIGURATION, match=r'Invalid @expr_udf decorator kwargs: bogus\.'):
 
             @pxt.expr_udf(bogus=True)  # type: ignore[call-overload]
             def bad2(x: int) -> int:
