@@ -1082,7 +1082,9 @@ class Planner:
                 ref.col in assigned_cols for ref in e.subexprs(expr_class=exprs.ColumnRef)
             )
 
-        sql_lookup_exprs = list(exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_lookup_expr, traverse_matches=False))
+        sql_lookup_exprs = list(
+            exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_lookup_expr, traverse_matches=False)
+        )
         input_exprs = exprs.ExprSet[exprs.Expr](
             [*sql_lookup_exprs, *(exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list)]
         )

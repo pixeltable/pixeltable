@@ -183,10 +183,10 @@ class ExprEvalCtx:
         self.literal_file_paths = {}
         for e in (e for e in output_ctx.exprs if isinstance(e, exprs.Literal)):
             self.literals[e.slot_idx] = e.val
-            if e.col_type.is_media_type() and isinstance(val, str) and parse_local_file_path(val) is None:
-                path = FileCache.get().lookup(val)
+            if e.col_type.is_media_type() and isinstance(e.val, str) and parse_local_file_path(e.val) is None:
+                path = FileCache.get().lookup(e.val)
                 if path is not None:
-                    self.literal_file_paths[slot_idx] = str(path)
+                    self.literal_file_paths[e.slot_idx] = str(path)
         self.eval_ctx = np.zeros(self.row_builder.num_materialized, dtype=bool)
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True

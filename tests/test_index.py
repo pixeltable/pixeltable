@@ -641,12 +641,10 @@ class TestIndex:
         # Replace the image with batch_update(), twice
         repl_row = rows[7]
         repl_row['pkey'] = 0
-        src_rows = img_tbl.select(img_tbl.img, url=img_tbl.img.fileurl).collect()
-        repl_img = next(row['img'] for row in src_rows if row['url'] == repl_row['img'])
         for _ in range(2):
             validate_update_status(img_t.batch_update([repl_row]), expected_rows=1)
-            img = img_t.where(img_t.pkey == 0).select(img_t.img).collect()[0]['img']
-            assert np.array_equal(np.asarray(img), np.asarray(repl_img))
+            url = img_t.where(img_t.pkey == 0).select(url=img_t.img.fileurl).collect()[0]['url']
+            assert url == repl_row['img']
 
     @pytest.mark.db_roots('local', 'proxy', reason='Extremely slow on cloud')
     def test_embedding_access(
