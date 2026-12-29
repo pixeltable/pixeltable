@@ -3,17 +3,12 @@ name = "modal-poc"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    # 0.7.27 calls a batched UDF once per stored image instead of once per batch
     "pixeltable[serve]==0.7.26",
-    # 1.46.0 (2026-12-04) made get_logger()'s arguments keyword-only, and fastapi's telemetry passes them by position
-    "opentelemetry-api<1.46",
+    "modal>=1.7",
     "torch>=2.11",
     "transformers>=5.6",
     "timm>=1.0.11",
-]
-
-[project.optional-dependencies]
-modal-cli = [
-    "modal>=1.6.4",
 ]
 
 [tool.pixeltable]
@@ -29,17 +24,17 @@ cpu = 2
 [tool.pixeltable.udf.'pixeltable.functions.huggingface.clip']
 cpu = 2
 memory_mb = 4096
-gpu = "T4"
+gpu = "L4"
 
 [tool.pixeltable.udf.'pixeltable.functions.huggingface.image_captioning']
 cpu = 2
 memory_mb = 8192
-gpu = "T4"
+gpu = "L4"
 
 [tool.pixeltable.udf.'pixeltable.functions.huggingface.detr_for_object_detection']
 cpu = 2
 memory_mb = 8192
-gpu = "T4"
+gpu = "L4"
 
 # the local database's entry: the image of its UDF servers needs ffmpeg for the video UDFs
 [[tool.pixeltable.database]]

@@ -1,17 +1,14 @@
-"""Deploy one Modal Server per entry of [tool.pixeltable.udf] to the active Modal workspace, without Pixeltable Cloud.
+"""Deploy one Modal Server per entry of [tool.pixeltable.udf] to your Modal workspace.
 
-Writes .modal_env.sh, which exports the PXT_UDF_SERVERS and PXT_UDF_SERVERS_HEADERS that pixeltable reads.
-README.md says how to run it.
+Writes .modal_env.sh, which exports the servers' URLs and credentials for pixeltable.
 """
 
-import hashlib
 import json
 import os
 import secrets
 import shlex
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +16,7 @@ import modal
 
 from pixeltable.config import Config
 from pixeltable.env import Env
-from pixeltable.service.udf_servers import UDF_SECRET_HEADER_NAME
+from pixeltable.service.udf_servers import HEADERS_VAR, SERVERS_VAR, UDF_SECRET_HEADER_NAME
 from pixeltable.serving.modal_server import PORT, UDF_PATH_VAR, UDF_SECRET_VAR
 
 APP_NAME = 'pxt-udf-modal-poc'
@@ -27,7 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 class PxtUdfServer:
-    """ModalServer without the project download: the image already holds the project's packages."""
+    """pixeltable's ModalServer, without its download of the project from Pixeltable Cloud."""
 
     server: Any
 
@@ -39,98 +36,76 @@ class PxtUdfServer:
         self.server.start(PORT)
 
 
-def server_name(setting_path: str) -> str:
-    digest = hashlib.sha256(setting_path.encode()).hexdigest()[:8]
-    return f'{setting_path.rsplit(".", 1)[-1]}-{digest}'
+def run(*args: str) -> str:
+    return subprocess.run(args, cwd=PROJECT_ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
-def proxy_token() -> dict[str, str]:
-    """Return the proxy token that calls the Servers, creating it on the first run."""
-    path = PROJECT_ROOT / '.modal_proxy_token.json'
-    if not path.is_file():
-        out = subprocess.run(
-            ['modal', 'workspace', 'proxy-tokens', 'create', '--name', APP_NAME, '--json'],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        path.touch(mode=0o600)
-        path.write_text(out, encoding='utf-8')
-    return json.loads(path.read_text(encoding='utf-8'))
+def write_private(path: Path, text: str) -> None:
+    path.touch(mode=0o600)
+    path.write_text(text, encoding='utf-8')
 
 
 def main() -> None:
     Config.init(reinit=True, project_root=PROJECT_ROOT)
-    udf_configs = Env.get().udf_configs()
-    if not udf_configs:
-        sys.exit('pyproject.toml has no [tool.pixeltable.udf] entries')
-    token = proxy_token()
-    # modal 1.7 refuses the 2024.10 image builder that older workspaces still default to
-    modal.config.config.override_locally('image_builder_version', '2025.06')
     udf_secret = secrets.token_urlsafe(32)
 
-    # Modal's image setup installs modal
-    requirements = subprocess.run(
-        [*('uv', 'export', '--frozen', '--no-hashes', '--no-emit-workspace'), *('--no-emit-package', 'modal')],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        req_file = Path(tmp_dir) / 'requirements.txt'
-        req_file.write_text(requirements, encoding='utf-8')
-        image = (
-            modal.Image.debian_slim(python_version=f'{sys.version_info.major}.{sys.version_info.minor}')
-            .apt_install('ffmpeg')
-            .uv_pip_install(requirements=[str(req_file)], extra_options='--no-deps')
-            # platformdirs (imported by pixeltable) refuses a runtime directory under /tmp
-            .run_commands('mkdir -m 700 /root/.runtime')
-            .env({'HF_HOME': '/cache/hf', 'XDG_RUNTIME_DIR': '/root/.runtime'})
-        )
-        hf_cache = modal.Volume.from_name('pxt-hf-cache', create_if_missing=True)
+    # Modal's proxy admits only requests with this token; Modal shows its secret once, so keep it for the next deploy
+    token_file = PROJECT_ROOT / '.modal_proxy_token.json'
+    if not token_file.is_file():
+        write_private(token_file, run('modal', 'workspace', 'proxy-tokens', 'create', '--name', APP_NAME, '--json'))
+    token = json.loads(token_file.read_text(encoding='utf-8'))
 
-        app = modal.App(APP_NAME)
-        servers: dict[str, modal.Server] = {}
-        for cfg in udf_configs.values():
-            r = cfg.resources
-            servers[cfg.setting_path] = app.server(
-                name=server_name(cfg.setting_path),
-                image=image,
-                serialized=True,
-                volumes={'/cache': hf_cache},
-                env={UDF_PATH_VAR: cfg.setting_path, UDF_SECRET_VAR: udf_secret},
-                port=PORT,
-                h2_enabled=True,
-                # Modal counts physical cores, each 2 vCPUs
-                cpu=None if r.cpu is None else r.cpu / 2,
-                memory=r.memory_mb,
-                gpu=r.gpu,
-                target_concurrency=1,
-                max_containers=r.max_containers,
-                scaledown_window=60,
-                exit_grace_period=r.timeout_seconds,
-                startup_timeout=60,
-            )(PxtUdfServer)
-        with modal.enable_output():
-            app.deploy(name=APP_NAME, strategy='recreate')
+    # the packages of uv.lock, without modal, which Modal adds to the image
+    export_args = ('--frozen', '--no-hashes', '--no-header', '--no-annotate', '--no-emit-project')
+    requirements = run('uv', 'export', *export_args, '--no-emit-package', 'modal').splitlines()
+    # modal 1.7 refuses the 2024.10 image builder that older workspaces still default to
+    modal.config.config.override_locally('image_builder_version', '2025.06')
+    image = (
+        modal.Image.debian_slim(python_version=f'{sys.version_info.major}.{sys.version_info.minor}')
+        .apt_install('ffmpeg')
+        .uv_pip_install(*requirements, extra_options='--no-deps')
+        # platformdirs, which pixeltable imports, refuses a runtime directory under /tmp
+        .env({'HF_HOME': '/cache/hf', 'XDG_RUNTIME_DIR': '/root'})
+    )
+    hf_cache = modal.Volume.from_name('pxt-hf-cache', create_if_missing=True)
 
-    urls = {path: url for path, server in servers.items() if (url := server.get_url()) is not None}
+    app = modal.App(APP_NAME)
+    servers: dict[str, modal.Server] = {}
+    for cfg in Env.get().udf_configs().values():
+        r = cfg.resources
+        servers[cfg.setting_path] = app.server(
+            name=cfg.setting_path.removeprefix('pixeltable.functions.').replace('.', '-'),
+            image=image,
+            serialized=True,
+            volumes={'/cache': hf_cache},
+            env={UDF_PATH_VAR: cfg.setting_path, UDF_SECRET_VAR: udf_secret},
+            port=PORT,
+            h2_enabled=True,
+            # Modal counts physical cores, each 2 vCPUs
+            cpu=None if r.cpu is None else r.cpu / 2,
+            memory=r.memory_mb,
+            gpu=r.gpu,
+            target_concurrency=1,
+            max_containers=r.max_containers,
+            scaledown_window=60,
+            exit_grace_period=r.timeout_seconds,
+            startup_timeout=60,
+        )(PxtUdfServer)
+    with modal.enable_output():
+        app.deploy(strategy='recreate')
+
+    urls = {path: server.get_url() for path, server in servers.items()}
     headers = {
         'Modal-Key': token['Modal-Key'],
         'Modal-Secret': token['Modal-Secret'],
         UDF_SECRET_HEADER_NAME: udf_secret,
     }
-    env_file = PROJECT_ROOT / '.modal_env.sh'
-    env_file.touch(mode=0o600)
-    env_file.write_text(
-        f'export PXT_UDF_SERVERS={shlex.quote(json.dumps(urls))}\n'
-        f'export PXT_UDF_SERVERS_HEADERS={shlex.quote(json.dumps(headers))}\n',
-        encoding='utf-8',
+    write_private(
+        PROJECT_ROOT / '.modal_env.sh',
+        f'export {SERVERS_VAR}={shlex.quote(json.dumps(urls))}\n'
+        f'export {HEADERS_VAR}={shlex.quote(json.dumps(headers))}\n',
     )
-    for path, url in urls.items():
-        print(f'{path} -> {url}')
-    print(f'Wrote {env_file.name}; run: source {env_file.name}')
+    print('Next: source .modal_env.sh')
 
 
 if __name__ == '__main__':
