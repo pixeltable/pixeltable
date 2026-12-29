@@ -412,9 +412,7 @@ class ExprEvalNode(ExecNode):
                 'pixeltable.cell.error',
                 **telemetry_schemas.CellErrorAttrs(column=self.col_names.get(slot_with_exc), error=type(exc).__name__),
             )
-            # propagate exception
-            for slot_idx in exec_ctx.row_builder.exc_dependents[slot_with_exc]:
-                row.set_exc(slot_idx, exc)
+            exec_ctx.row_builder.set_exc(row, slot_with_exc, exc)
         self.dispatch(rows, exec_ctx)
 
     def dispatch(self, rows: list[exprs.DataRow], exec_ctx: ExprEvalCtx) -> None:

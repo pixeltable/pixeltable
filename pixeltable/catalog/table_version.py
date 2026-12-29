@@ -1589,6 +1589,7 @@ class TableVersion:
         if a download fails, or if a value of a column with on-write validation is invalid.
         """
         cols_by_url: dict[str, list[Column]] = {}  # key: URL or local path
+        media_literals: list[exprs.Literal] = []  # the media values that are URLs or local paths
         display_names: dict[str, str] = {}  # URL or local path -> description of the file in an error message
         # Not in the TempStore: ObjectStoreSaveNode moves a TempStore file, but all rows of an update() need the file.
         # ignore_cleanup_errors: Windows can't delete an open file, and Pillow keeps the file of an animated image open.
@@ -1606,6 +1607,8 @@ class TableVersion:
                         display_names[tmp_path] = f'{len(val)} bytes'
                         val = tmp_path
                         spec[col] = exprs.Literal(val, col.col_type)
+                    elif isinstance(val, str):
+                        media_literals.append(val_expr)
                     if isinstance(val, str):
                         cols = cols_by_url.setdefault(val, [])
                         if col not in cols:
@@ -1622,6 +1625,9 @@ class TableVersion:
                     local_paths[url] = local_path
                     display_names.setdefault(url, str(local_path))
             local_paths.update(FileCache.get().fetch(remote_urls, self.id, self.name))
+            for literal in media_literals:
+                if literal.val in remote_urls:
+                    literal.file_path = str(local_paths[literal.val])
 
             # validation runs on this thread: concurrent decoding of audio files is slower than sequential
             for url, cols in cols_by_url.items():

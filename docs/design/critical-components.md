@@ -326,8 +326,9 @@ such as `pixeltable/functions/video/**`, `pixeltable/functions/audio.py` and `pi
   on the exceptions it expects; the file cache stops evicting.
 - **Enforced in:** file placement in `pixeltable/utils/object_stores.py`, which moves or deletes only temp-store
   files; `TempStore` in `pixeltable/utils/local_store.py`; every UDF and iterator that writes temp files, for example
-  in `pixeltable/functions/video/` and the media functions in `pixeltable/functions/`; the file cache in
-  `pixeltable/utils/filecache.py`.
+  in `pixeltable/functions/video/` and the media functions in `pixeltable/functions/`;
+  `TableVersion._local_media_files()` in `pixeltable/catalog/table_version.py`, which writes the image bytes of an
+  update to a system temp directory; the file cache in `pixeltable/utils/filecache.py`.
 
 **Higher-risk changes:** any change to deletion, object naming, destinations or stored encodings; a new object
 store backend.

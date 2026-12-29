@@ -95,9 +95,9 @@ class RowBuilder:
     unstored_iter_outputs: dict[UUID, list['ColumnRef']]
 
     # transitive dependents for the purpose of exception propagation: an exception for slot i is propagated to
-    # exc_dependents[i]
+    # _exc_dependents[i]
     # (list of set of slot_idxs, indexed by slot_idx)
-    exc_dependents: list[set[int]]
+    _exc_dependents: list[set[int]]
 
     # dependents[i] = direct dependents of expr with slot idx i; dependents[i, j] == True: expr j depends on expr i
     dependents: np.ndarray  # of bool
@@ -280,11 +280,11 @@ class RowBuilder:
         self.num_dependencies = np.sum(self.dependencies, axis=1)
         self.dependents = self.dependencies.T
 
-        self.exc_dependents = [set() for _ in range(self.num_materialized)]
+        self._exc_dependents = [set() for _ in range(self.num_materialized)]
         for expr in self.unique_exprs:
             assert expr.slot_idx is not None
             for d_idx in exc_dependencies[expr.slot_idx]:
-                self.exc_dependents[d_idx].add(expr.slot_idx)
+                self._exc_dependents[d_idx].add(expr.slot_idx)
 
         self.output_expr_ids = [set() for _ in range(self.num_materialized)]
         for e in self.output_exprs:
@@ -496,7 +496,7 @@ class RowBuilder:
     def set_exc(self, data_row: DataRow, slot_idx: int, exc: Exception) -> None:
         """Record an exception in data_row and propagate it to dependents"""
         data_row.set_exc(slot_idx, exc)
-        for idx in self.exc_dependents[slot_idx]:
+        for idx in self._exc_dependents[slot_idx]:
             data_row.set_exc(idx, exc)
 
     def raise_if_error(self, data_row: DataRow, include_stored: bool) -> None:

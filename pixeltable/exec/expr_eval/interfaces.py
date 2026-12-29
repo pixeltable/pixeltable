@@ -9,8 +9,6 @@ from typing import Any, Iterable, Protocol
 import numpy as np
 
 from pixeltable import exprs, func
-from pixeltable.utils import parse_local_file_path
-from pixeltable.utils.filecache import FileCache
 
 
 @dataclass
@@ -163,7 +161,7 @@ class ExprEvalCtx:
     gc_targets: np.ndarray  # bool per slot; True if this is an intermediate expr (ie, not part of our output)
     eval_ctx: np.ndarray  # bool per slot; EvalCtx.slot_idxs as a mask
     literals: dict[int, Any]  # key: slot idx; value: literal value for this slot; used to pre-populate rows
-    literal_file_paths: dict[int, str]  # key: slot idx; value: FileCache path of a media literal that is a URL
+    literal_file_paths: dict[int, str]  # key: slot idx; value: Literal.file_path
     all_exprs: list[exprs.Expr]  # all evaluated exprs; needed for cleanup
     image_decode_slot_idxs: list[int]  # stored image slots that an ImageLoadEvaluator decodes
 
@@ -185,10 +183,8 @@ class ExprEvalCtx:
             if not isinstance(e, exprs.Literal):
                 continue
             self.literals[e.slot_idx] = e.val
-            if e.col_type.is_media_type() and isinstance(e.val, str) and parse_local_file_path(e.val) is None:
-                path = FileCache.get().lookup(e.val)
-                if path is not None:
-                    self.literal_file_paths[e.slot_idx] = str(path)
+            if e.file_path is not None:
+                self.literal_file_paths[e.slot_idx] = e.file_path
         self.eval_ctx = np.zeros(self.row_builder.num_materialized, dtype=bool)
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True

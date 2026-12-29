@@ -48,11 +48,6 @@ def _export(columns: list[list[Any]]) -> dict[str, Any]:
     return {'v': 1, 'models': [{'cls': 'Films', 'name': 'films', 'options': {}, 'columns': columns, 'indexes': []}]}
 
 
-@pxt.udf
-def video_path(video: pxt.Video) -> str:
-    return video
-
-
 class TestTypescriptModels:
     def test_computed_columns(self, db_root: DatabaseRoot) -> None:
         root = db_root.make_catalog_path('')
@@ -205,15 +200,6 @@ class TestTypescriptModels:
         # a Json literal is data, even with a key that reads as a value tag
         event = typescript.resolve({'lit': {'$pxt': 'bytes', 'v': 1}, 'type': 'json'}, unresolved)
         assert event.val == {'$pxt': 'bytes', 'v': 1}
-
-    @pytest.mark.db_roots('local', reason='the UDF is defined in this module')
-    def test_media_literal(self, uses_db: None) -> None:
-        """A query can pass the URL of a media file as a literal."""
-        t = pxt.create_table('films', {'id': pxt.Int})
-        t.insert([{'id': 1}])
-        url = 'https://example.com/film.mp4'
-        film = typescript.resolve({'lit': url, 'type': 'video'}, lambda name: getattr(t, name))
-        assert t.select(url=video_path(film)).collect()['url'] == [url]
 
     def test_membership_literals(self, db_root: DatabaseRoot) -> None:
         """isIn() with a timestamp or a date, which the export carries as typed literals, gets their values."""

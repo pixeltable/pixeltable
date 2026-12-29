@@ -21,6 +21,7 @@ from .sql_element_cache import SqlElementCache
 
 class Literal(Expr):
     val: Any
+    file_path: str | None  # local copy of the file, if val is the URL of a media file that was downloaded
 
     def __init__(self, val: Any, col_type: ts.ColumnType | None = None):
         if col_type is not None:
@@ -44,6 +45,7 @@ class Literal(Expr):
             # Tuples are stored as a list
             val = list(val)
         self.val = val
+        self.file_path = None
         self._expr_id = self._create_id()
 
     @property
