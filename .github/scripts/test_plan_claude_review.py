@@ -16,6 +16,8 @@ class FocusOfTest(unittest.TestCase):
             'Claude Review.': '',
             'agent review': '',
             'agents review: tests': 'tests',
+            'agent reviews': '',
+            'claude reviews: tests': 'tests',
             'claude review focus on function signatures': 'focus on function signatures',
             'claude review: .github/workflows': '.github/workflows',
             'claude review: --strict validation': '--strict validation',
@@ -33,7 +35,7 @@ class FocusOfTest(unittest.TestCase):
             'claude review-the-change is great',
             'claude review .github/workflows',
             'claude reviewer',
-            'claude reviews',
+            'agent reviews the diff',
             '## Claude review',
         ]
         for body in remarks:
