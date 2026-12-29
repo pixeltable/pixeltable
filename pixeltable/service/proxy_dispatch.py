@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from pixeltable.catalog.update_status import UpdateStatus
 
 
-def handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool = False) -> bytes:
+def handle(request_json: str | bytes, request_parts: list[bytes], *, include_error_detail: bool = False) -> bytes:
     """Entry point for an incoming proxy request; returns an encoded response body, also when the operation fails.
 
     The response contains the console messages logged while handling the request.
@@ -67,7 +67,7 @@ def handle(request_json: str, request_parts: list[bytes], *, include_error_detai
         runtime.console_messages = None
 
 
-def _handle(request_json: str, request_parts: list[bytes], *, include_error_detail: bool) -> bytes:
+def _handle(request_json: str | bytes, request_parts: list[bytes], *, include_error_detail: bool) -> bytes:
     request = ProxyRequest.model_validate_json(request_json)
     request._binary_parts = request_parts
     path_label = request.path_key.get('tbl_key', request.path_key) if request.path_key else ''

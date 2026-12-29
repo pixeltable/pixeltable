@@ -363,19 +363,24 @@ t.add_computed_column(d=t.c + 1)
             (b'not a framed body', 'truncated framed body'),
             (proxy_protocol.encode_body(b'{}', [b'part'])[:-1], 'truncated framed body'),
             (proxy_protocol.encode_body(b'{}', []) + b'x', 'trailing bytes'),
-            (proxy_protocol.encode_body(b'\xff', []), 'utf-8'),
+            (proxy_protocol.encode_body(b'\xff', []), 'body: Invalid JSON'),
             (proxy_protocol.encode_body(b'not json', []), 'body: Invalid JSON'),
             (proxy_protocol.encode_body(b'{"method": "m", "args": {}}', []), 'class_name: Field required'),
         ],
     )
     def test_malformed_rpc_body_is_a_400(self, init_env: None, body: bytes, reason: str) -> None:
+        pytest.importorskip('fastapi')
         from starlette.testclient import TestClient
 
         client = TestClient(proxy_daemon._build_app(), raise_server_exceptions=False)
         response = client.post('/rpc', content=body)
         assert response.status_code == 400
-        assert response.json()['detail'].startswith('malformed request: ')
-        assert reason in response.json()['detail']
+        # what a client of a hosted database raises, so that the reason reaches its user
+        detail = proxy_client._gateway_detail(response)
+        assert detail is not None
+        error = excs.Error.from_dict(detail)
+        assert isinstance(error, excs.RequestError)
+        assert error.message.startswith(f'malformed request: {reason}')
 
         request = proxy_protocol.ProxyRequest(class_name='NoSuchClass', method='no_such_method', args={})
         response = client.post('/rpc', content=proxy_protocol.encode_body(request.model_dump_json().encode(), []))
