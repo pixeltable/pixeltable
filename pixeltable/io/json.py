@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pixeltable as pxt
+from pixeltable import exceptions as excs
 from pixeltable.io.export import replace_media_with_fileurl
 from pixeltable.utils.file_io import atomic_write
 
@@ -69,6 +70,8 @@ def export_json(table_or_query: pxt.Table | pxt.Query, file_path: str | os.PathL
     - Binary: excluded from export (not representable in JSON)
     - Image, Video, Audio, Document: file path or URL string
 
+    Export fails with an error if a row contains a non-finite number.
+
     Args:
         table_or_query: Table or Query to export.
         file_path: Path to the output JSONL file.
@@ -91,6 +94,14 @@ def export_json(table_or_query: pxt.Table | pxt.Query, file_path: str | os.PathL
     file_path = Path(file_path)
 
     with atomic_write(file_path, mode='w', encoding='utf-8') as f:
-        for row in cursor:
-            json.dump(row.to_json(), f, ensure_ascii=False)
+        for row_number, row in enumerate(cursor, start=1):
+            values = row.to_json()
+            try:
+                json.dump(values, f, ensure_ascii=False, allow_nan=False)
+            except ValueError as err:
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_DATA_FORMAT,
+                    f'Cannot export a non-finite number in row {row_number} to JSON. '
+                    'Filter the affected rows or replace those values before calling `export_json()`.',
+                ) from err
             f.write('\n')
