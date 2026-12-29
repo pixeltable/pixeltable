@@ -766,16 +766,16 @@ class TestQuery:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
             _ = t.order_by(t.c2).head(10)
         assert 'cannot be used with order_by' in str(exc_info.value)
-        # group_by() is an error; without a select(), the message also asks for one
+        # group_by() is an error
         grouped = t.group_by(t.c2)
-        for query, has_select_hint in ((grouped, True), (grouped.select(t.c2), False)):
+        for query in (grouped, grouped.select(t.c3), grouped.select(t.c2)):
             for method in ('head', 'tail'):
                 with pxt_raises(
                     pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                    match=rf'{method}\(\) cannot be used with group_by\(\) or distinct\(\)\.',
-                ) as exc_info:
+                    match=rf'{method}\(\) cannot be used with group_by\(\) or distinct\(\)\. .*'
+                    r'select only grouping columns and aggregates\.',
+                ):
                     _ = getattr(query, method)(10)
-                assert ('first select the grouping columns' in str(exc_info.value)) == has_select_hint
         res = grouped.select(t.c2).order_by(t.c2).limit(2).collect()
         assert res['c2'] == [0, 1]
         res = grouped.select(t.c2).order_by(t.c2, asc=False).limit(2).collect()
@@ -1166,7 +1166,6 @@ class TestQuery:
             # a group_by() over a base table
             (v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2), 'group_by'),
             (t.order_by(t.c2), 'order_by'),
-            (t2.sample(n=1), 'sample'),
         ]
         ops: list[tuple[str, Callable[[pxt.Query], Any]]] = [
             ('update', lambda q: q.update({'c3': 0.0})),
@@ -1181,19 +1180,16 @@ class TestQuery:
                     match=rf'Cannot use `{op_name}` after `{clause}`\. .*`where\(\)` chooses the rows to {verb}',
                 ):
                     op(q)
-            with pxt_raises(
-                pxt.ErrorCode.UNSUPPORTED_OPERATION,
-                match=rf'Cannot use `{op_name}` after `sample`\. .*To {verb} only the sampled rows, collect their',
-            ):
-                op(t.sample(n=1))
             # t has a primary key, t2 does not: only the hint for t suggests collecting the keys
             for q, clause, hint in (
                 (t.limit(10), 'limit', f'To {verb} only the first n rows'),
                 (t.order_by(t.c2).limit(10), 'order_by', f'To {verb} only the first n rows'),
                 (t.join(t2, how='cross'), 'join', 'collect their primary keys from the join query'),
+                (t.sample(n=1), 'sample', f'To {verb} only the sampled rows'),
                 (t2.limit(10), 'limit', None),
                 (t2.order_by(t2.name).limit(10), 'order_by', None),
                 (t2.join(t, how='cross'), 'join', None),
+                (t2.sample(n=1), 'sample', None),
             ):
                 with pxt_raises(
                     pxt.ErrorCode.UNSUPPORTED_OPERATION,

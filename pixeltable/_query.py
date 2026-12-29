@@ -48,7 +48,7 @@ __all__ = ['Query', 'ResultCursor', 'ResultSet']
 
 
 _SAMPLE_ROWS_HINT = '`sample(n=...)` sets the number of rows. Run the sampled query with `collect()`.'
-_GROUP_BY_SELECT_HINT = ' After `group_by()`, first select the grouping columns or aggregates with `select()`.'
+_GROUP_BY_SELECT_HINT = ' After `group_by()`, select only grouping columns and aggregates.'
 
 
 class ResultSet:
@@ -607,7 +607,7 @@ class Query(QueryBase):
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 'head() cannot be used with group_by() or distinct(). Use `limit(n).collect()`; to choose the groups, '
-                f'call `order_by()` before `limit()`.{_GROUP_BY_SELECT_HINT if self.select_list is None else ""}',
+                f'call `order_by()` before `limit()`.{_GROUP_BY_SELECT_HINT}',
             )
         return self.order_by(*self._rowid_order_by(), asc=True).limit(n)._collect(media_as_urls=media_as_urls)
 
@@ -656,8 +656,7 @@ class Query(QueryBase):
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 'tail() cannot be used with group_by() or distinct(). Use '
-                '`order_by(..., asc=False).limit(n).collect()`.'
-                f'{_GROUP_BY_SELECT_HINT if self.select_list is None else ""}',
+                f'`order_by(..., asc=False).limit(n).collect()`.{_GROUP_BY_SELECT_HINT}',
             )
         result = self.order_by(*self._rowid_order_by(), asc=False).limit(n)._collect(media_as_urls=media_as_urls)
         result._reverse()
@@ -959,6 +958,7 @@ class Query(QueryBase):
                     f' To {verb} only the sampled rows, collect their primary keys from `t.sample(...)` and pass them '
                     'to `where()`.'
                 )
+            guide = 'tables'
         elif self.select_list is not None:
             clause = 'select'
             hint = f'Leave out `select()`: {where_hint}'

@@ -29,7 +29,9 @@ _TYPE_HINTS_STR = 'such as `str`, `int`, `float`, `bool`, `datetime.datetime`, `
 
 
 def unsupported_value_hint(val: Any) -> str:
-    """Name the type of val, which is not a valid literal type, and list the valid ones."""
+    """Describe val, which is not a valid literal, and list the supported types or dtypes."""
+    if isinstance(val, np.ndarray):
+        return f'got an array with the unsupported dtype {val.dtype}. {_ARRAY_DTYPES_HINT}'
     return (
         f'got a `{type(val).__name__}`. Pass a column, an expression, or a constant of a supported type: `str`, '
         '`int`, `float`, `bool`, `datetime`, `date`, `UUID`, `bytes`, a NumPy array, a PIL image, a list or a dict.'

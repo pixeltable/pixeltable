@@ -1329,7 +1329,7 @@ class TestExprs:
         # a key on a typed list applies to each element, so a cast of the list does not help
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=re.escape('`pxt functions --on Json` lists the methods'),
+            match=re.escape('The value is a list, and `upper` is a String method'),
             guide='json',
         ):
             _ = t.col.f4.upper()
@@ -1340,6 +1340,7 @@ class TestExprs:
         row = {
             'name': 'abc',
             'at': '2026-01-02T00:00:00',
+            'dates': ['2026-01-02T00:00:00'],
             'ratio': 1.5,
             'qty': 3,
             'tags': ['a', 'b'],
@@ -1418,13 +1419,47 @@ class TestExprs:
 
         # a slice or '*' returns a list, which has no String methods
         assert t.select(names=t.j['items'][:].name).collect()['names'] == [['a']]
-        for path in (t.j.tags[:], t.j.tags[0:1], t.j.tags['*'], t.j['items'][:].name, t.j['items']['*'].name):
+        for path, expected in (
+            (t.j.tags[:], ['A', 'B']),
+            (t.j.tags[0:1], ['A']),
+            (t.j.tags['*'], ['A', 'B']),
+            (t.j['items'][:].name, ['A']),
+            (t.j['items']['*'].name, ['A']),
+        ):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=re.escape(
+                    '`upper` is a String method: if each element is a string, use `map()`, as in '
+                    '`value.map(lambda x: x.astype(pxt.String | None).upper())`.'
+                ),
+                guide='json',
+            ):
+                _ = path.upper()
+            res = t.select(upper=path.map(lambda x: x.astype(pxt.String | None).upper())).collect()
+            assert res['upper'] == [expected]
             with pxt_raises(
                 pxt.ErrorCode.INVALID_EXPRESSION,
                 match=re.escape('which is not callable. `pxt functions --on Json` lists the methods of Json values.'),
                 guide='json',
             ):
-                _ = path.upper()
+                _ = path.no_such_method()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('as in `value.map(lambda x: x.astype(pxt.String | None).startswith(...))`.'),
+            guide='json',
+        ):
+            _ = t.j.tags['*'].startswith('a')
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                '`year` is a Timestamp property: if each element is an ISO timestamp string, use `map()`, as in '
+                '`value.map(lambda x: x.astype(pxt.Timestamp | None).year)`.'
+            ),
+            guide='json',
+        ):
+            _ = t.j.dates['*'].year()
+        res = t.select(year=t.j.dates['*'].map(lambda x: x.astype(pxt.Timestamp | None).year)).collect()
+        assert res['year'] == [[2026]]
 
     def test_json_mapper(self, test_tbl: pxt.Table, reload_tester: ReloadTester) -> None:
         t = test_tbl
@@ -2879,6 +2914,15 @@ class TestExprs:
             t.select(out={'a': t.c2, 'b': decimal.Decimal(1)})
         with pytest.raises(TypeError, match=r'Not a valid literal: got a `Decimal`\.'):
             pxt.array([1, decimal.Decimal(2)])
+
+        # an array constant with an unsupported dtype
+        for arr in (np.array([1, None]), np.array([1j])):
+            for call in (lambda a: udf1(t.c2, a), lambda a: t.select(a), lambda a: t.select([t.c2, a])):
+                with pxt_raises(
+                    pxt.ErrorCode.INVALID_EXPRESSION,
+                    match=rf'got an array with the unsupported dtype {arr.dtype}\. An array takes the NumPy dtypes',
+                ):
+                    call(arr)
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):

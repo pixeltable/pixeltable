@@ -366,15 +366,27 @@ class JsonPath(Expr):
             method = func.FunctionRegistry.get().lookup_type_method(value_type.type_enum, key)
             if method is not None:
                 break
-        # a slice or '*' in value_path makes the value a list, which has none of these methods
-        returns_list = any(isinstance(el, slice) or el == '*' for el in value_path)
-        if method is None or returns_list:
+        if method is None:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
                 f'{msg}. `pxt functions --on Json` lists the methods of Json values.',
                 guide='json',
             )
         type_name = value_type.type_name()
+        # required_parameters includes the value itself, so a method with required arguments has at least two
+        needs_args = all(len(sig.required_parameters) > 1 for sig in method.signatures)
+        call_args = '...' if needs_args or len(args) > 0 or len(kwargs) > 0 else ''
+
+        # a slice or '*' in value_path makes the value a list, which has none of these methods
+        if any(isinstance(el, slice) or el == '*' for el in value_path):
+            method_descr, access = ('property', key) if method.is_property else ('method', f'{key}({call_args})')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{msg}. The value is a list, and `{key}` is a {type_name} {method_descr}: if each element is '
+                f'{value_descr}, use `map()`, as in `value.map(lambda x: x.astype(pxt.{type_name} | None).{access})`.',
+                guide='json',
+            )
+
         cast_value = f'value.astype(pxt.{type_name} | None)'
         if method.is_property:
             raise excs.RequestError(
@@ -384,9 +396,6 @@ class JsonPath(Expr):
                 guide='json',
             )
 
-        # required_parameters includes the value itself, so a method with required arguments has at least two
-        needs_args = all(len(sig.required_parameters) > 1 for sig in method.signatures)
-        call_args = '...' if needs_args or len(args) > 0 or len(kwargs) > 0 else ''
         raise excs.RequestError(
             excs.ErrorCode.INVALID_EXPRESSION,
             f'{msg}. `{key}()` is a {type_name} method: if the value is {value_descr}, cast it first, as in '
