@@ -272,7 +272,7 @@ class FunctionCall(Expr):
         try:
             # a query result can have a field with the name of a Query method
             return super().__getattr__(name)
-        except (AttributeError, excs.Error) as e:
+        except AttributeError as e:
             msg = self.query_method_error(name)
             if msg is None:
                 raise

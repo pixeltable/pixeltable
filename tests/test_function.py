@@ -1626,6 +1626,8 @@ class TestFunction:
                 with pytest.raises(AttributeError, match=rf'function `{fn.name}\(\)` returns the query.s result'):
                     getattr(fn(1), method)()
                 assert not hasattr(fn(1), method)
+        for fn in (num_matches, matches):
+            assert not hasattr(fn(1), 'no_such_field')
         assert pxt.eval_udf(c, 1, 2) == [{'c': a + 2} for a in range(2, 12)]
 
         # a result field with the name of a Query method is accessible as an attribute

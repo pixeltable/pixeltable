@@ -1283,6 +1283,12 @@ class TestExprs:
             regex = rf'Invalid JsonPath: cannot resolve {re.escape(errstring)}'
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
+            if isinstance(el, str):
+                # an attribute of a String is a method, not a key
+                attr_regex = regex if expr.col_type.is_json_type() else f'Unknown method .*: {el}'
+                with pytest.raises(AttributeError, match=attr_regex):
+                    _ = getattr(expr, el)
+                assert not hasattr(expr, el)
         # an index or a slice on an object, or an index past the end of a fixed-length list
         for el in (3, slice(3, 10)):
             with pxt_raises(

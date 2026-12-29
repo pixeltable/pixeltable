@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import sqlalchemy as sql
 
@@ -320,7 +320,11 @@ class JsonPath(Expr):
             self.col_type.is_json_type()
             and FunctionRegistry.get().lookup_type_method(self.col_type.type_enum, name) is None
         ):
-            return self._append(name)
+            try:
+                return self._append(name)
+            except excs.Error as e:
+                # hasattr() expects an AttributeError
+                raise AttributeError(str(e)) from e
         return super().__getattr__(name)
 
     def __getitem__(self, index: object) -> 'JsonPath':
@@ -332,22 +336,25 @@ class JsonPath(Expr):
             '`x[0]` or `x[1:3]`; an index from a column is not supported.',
         )
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+    def __call__(self, *args: Any, **kwargs: Any) -> NoReturn:
+        """Raise an error that explains how to call the intended method."""
         from .function_call import FunctionCall
 
+        # for t.data.name.upper(), self is the path t.data.name.upper: key is 'upper' and value_path is ['name']
         key = self.path_elements[-1] if len(self.path_elements) > 0 else None
         if not isinstance(key, str):
-            return super().__call__(*args, **kwargs)
+            raise NotImplementedError(f'Expression of type `{type(self)}` is not callable')
         value_path = self.path_elements[:-1]
-        # a field of a list result has the path '*.field'
+        # my_query(x).head(): value_path is ['*'] if my_query() returns a list, because _append() inserts the '*'
         if isinstance(self.anchor, FunctionCall) and value_path in ([], ['*']):
             query_msg = self.anchor.query_method_error(key)
             if query_msg is not None:
                 raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, query_msg, guide='queries')
 
-        # the message leaves out the path: its anchor can contain literal arguments, such as credentials
+        # don't print the whole path: it can start with a function call that has a password as an argument
         msg = f'`{key}()` calls the key {key!r} of a Json value, which is not callable'
-        # Float comes before Int: Int also has the Float methods, but a cast to Int fails for a float value
+        # The types that have a method called key; the message suggests a cast to the first one. Float has to come
+        # before Int: both have the numeric methods, but casting 1.5 to Int fails.
         methods = [
             (t, value_descr, method)
             for t, value_descr in (
@@ -359,7 +366,7 @@ class JsonPath(Expr):
             )
             if (method := func.FunctionRegistry.get().lookup_type_method(t.type_enum, key)) is not None
         ]
-        # a path with a slice or '*' returns a list, which can't be cast to a scalar type
+        # a slice or '*' in value_path makes the value a list, and a list can't be cast to any of these types
         returns_list = any(isinstance(el, slice) or el == '*' for el in value_path)
         if len(methods) == 0 or returns_list:
             raise excs.RequestError(
@@ -378,7 +385,7 @@ class JsonPath(Expr):
                 guide='json',
             )
 
-        # the first required parameter is the value itself
+        # required_parameters includes the value itself, so a method with required arguments has at least two
         needs_args = all(len(sig.required_parameters) > 1 for sig in method.signatures)
         call_args = '...' if needs_args or len(args) > 0 or len(kwargs) > 0 else ''
         raise excs.RequestError(
