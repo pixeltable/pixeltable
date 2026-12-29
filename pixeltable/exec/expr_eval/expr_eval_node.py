@@ -429,8 +429,8 @@ class ExprEvalNode(ExecNode):
         num_slots = exec_ctx.row_builder.num_materialized
 
         # Static arrays from row_builder
-        dependencies = exec_ctx.row_builder.dependencies  # (num_slots, num_slots)
-        num_dependencies = exec_ctx.row_builder.num_dependencies  # (num_slots,)
+        dependencies = exec_ctx.dependencies  # (num_slots, num_slots)
+        num_dependencies = exec_ctx.num_dependencies  # (num_slots,)
 
         # Stack row arrays into 2D arrays
         # Shape: (num_rows, num_slots)

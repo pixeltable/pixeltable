@@ -151,7 +151,8 @@ delete cascade recursively to all of it, under one version bump.
   update re-inserts a row before soft-deleting the old one (this breaks primary-key uniqueness); view membership is
   recomputed incorrectly.
 - **Enforced in:** the insert, update, recompute and delete paths and their propagation to views in
-  `pixeltable/catalog/table_version.py`; the view load and update plans in `pixeltable/plan.py`; soft deletion in
+  `pixeltable/catalog/table_version.py`; the insert plans, whose shared target stage computes the computed columns and
+  index values of new rows, and the view load and update plans in `pixeltable/plan.py`; soft deletion in
   `pixeltable/store.py`, which also moves index values to their undo columns so the store index sees only live rows.
 
 ### <a id="incr-1"></a>INCR-1: Revert restores the previous version exactly
