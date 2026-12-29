@@ -38,6 +38,8 @@ tests/cloud/sample_app/uv.lock
 
 # written by uv sync; it changes with every change to pixeltable's dependencies
 /modal-poc/uv.lock
+# written by deploy_modal_servers.py; they hold credentials
+/modal-poc/.modal_*
 
 # generated per test session: a pixeltable pin plus requirements.in
 tests/pixeltable_cli/requirements.txt

@@ -1,0 +1,52 @@
+---
+title: 'Modal'
+description: 'Run built-in Pixeltable UDFs on Modal CPU and GPU containers'
+---
+
+Each built-in UDF you list under `[tool.pixeltable.udf]` in `pyproject.toml`, or `[pixeltable.udf]` in `pixeltable.toml`, runs on its own [Modal Server](https://modal.com/docs/guide/servers), with the CPU, memory and GPU you give it. Your tables stay in the local database, and `app.py` doesn't change: an insert sends the calls to the listed UDFs to Modal, and runs the others on your machine.
+
+```toml pyproject.toml
+[tool.pixeltable.udf.'pixeltable.functions.video.clip']
+cpu = 2
+
+[tool.pixeltable.udf.'pixeltable.functions.huggingface.image_captioning']
+cpu = 2
+memory_mb = 8192
+gpu = "L4"
+```
+
+| Field | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `cpu` | `float` | Modal's | vCPUs per container |
+| `memory_mb` | `int` | Modal's | Memory per container, in MB |
+| `gpu` | `str` | none | Modal GPU spec, such as `'L4'`, `'A10'` or `'H100:2'` |
+| `max_containers` | `int` | `2` | Containers the server runs at most; each runs one call at a time |
+| `timeout_seconds` | `int` | `300` | How long a call waits for its response, including time queued behind busy containers (`1` to `300`) |
+
+`pxt` refuses the setting if it names a `@pxt.udf` of your own or an async UDF.
+
+## Run the demo in your Modal workspace
+
+The [demo](https://github.com/pixeltable/pixeltable/tree/main/modal-poc) captions, detects objects in and indexes the frames of a video on L4 GPUs. `deploy_modal_servers.py` deploys one server per UDF in the setting:
+
+```bash
+git clone https://github.com/pixeltable/pixeltable
+cd pixeltable/modal-poc
+uv sync --python 3.12
+source .venv/bin/activate
+modal token new
+python deploy_modal_servers.py
+source .modal_env.sh
+```
+
+The demo's [README](https://github.com/pixeltable/pixeltable/blob/main/modal-poc/README.md#run) continues with the tables, the service and the queries.
+
+## Read the call log
+
+With `log_level = "DEBUG"` under `[tool.pixeltable]`, Pixeltable logs one line per call, with the round trip and the time inside the UDF:
+
+```bash
+grep -h 'Modal call of' "${PIXELTABLE_HOME:-$HOME/.pixeltable}"/logs/*.log
+```
+
+The first call to a server waits for its container and the model. An idle container stops after 60 seconds.
