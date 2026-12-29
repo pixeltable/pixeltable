@@ -3103,10 +3103,10 @@ class TestExprs:
         assert t.add_computed_column(rot=t.img.rotate(90), on_error='ignore').num_excs == 1
         assert t.add_computed_column(gray=t.img.convert('L'), on_error='ignore').num_excs == 1
         res = t.select(rot_err=t.rot.errortype, gray_err=t.gray.errortype).collect()
-        assert res['rot_err'] == res['gray_err'] == ['UnidentifiedImageError']
+        assert res['rot_err'] == res['gray_err'] == ['RequestError']
         # without on_error='ignore', the failed decode fails the query with the error of the UDF call
         for expr in (t.img.rotate(90), t.img.convert('L')):
-            with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='encountered exception UnidentifiedImageError'):
+            with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='Not a valid image'):
                 t.select(expr).collect()
 
         # A decode holds up only the readers of its image. Each decode below waits until a UDF on another column of

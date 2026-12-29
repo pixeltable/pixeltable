@@ -413,7 +413,7 @@ class ExprEvalNode(ExecNode):
                 **telemetry_schemas.CellErrorAttrs(column=self.col_names.get(slot_with_exc), error=type(exc).__name__),
             )
             # propagate exception
-            for slot_idx in np.nonzero(exec_ctx.row_builder.transitive_dependents[slot_with_exc])[0].tolist():
+            for slot_idx in exec_ctx.row_builder.exc_dependents[slot_with_exc]:
                 row.set_exc(slot_idx, exc)
         self.dispatch(rows, exec_ctx)
 

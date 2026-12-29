@@ -14,7 +14,9 @@ import pixeltable.type_system as ts
 from pixeltable import func
 from pixeltable.runtime import get_runtime
 
-from ..utils.http import fetch_url
+from ..utils import parse_local_file_path
+from ..utils.http import fetch_url, redact_url
+from ..utils.misc import replace_paths
 from .data_row import DataRow
 from .expr import Expr
 from .literal import Literal
@@ -558,13 +560,9 @@ class ColumnRef(Expr):
                 return
 
             try:
-                # an image that ImageLoadEvaluator decoded is valid
-                is_decoded = col.col_type.is_image_type() and data_row.vals[unvalidated_slot_idx] is not None
-                if not is_decoded:
-                    img = col.col_type.validate_media(data_row.file_paths[unvalidated_slot_idx])
-                    if img is not None:
-                        data_row.vals[unvalidated_slot_idx] = img
-                # access the value only after successful validation
+                if not col.col_type.is_image_type():
+                    col.col_type.validate_media(data_row.file_paths[unvalidated_slot_idx])
+                # for an image, this decodes the file and thereby validates it
                 val = data_row[unvalidated_slot_idx]
                 data_row.vals[self.slot_idx] = val
                 data_row.has_val[self.slot_idx] = True
@@ -576,6 +574,11 @@ class ColumnRef(Expr):
                 # propagate the exception, but ignore it otherwise;
                 # media validation errors don't cause exceptions during query execution
                 # TODO: allow for different error-handling behavior
+                url = data_row.file_urls[unvalidated_slot_idx]
+                if parse_local_file_path(url) is None:
+                    # refer to the file by its URL instead of its path in the FileCache
+                    path = data_row.file_paths[unvalidated_slot_idx]
+                    exc = exc.with_message(replace_paths(exc.message, {path: redact_url(url)}))
                 row_builder.set_exc(data_row, self.slot_idx, exc)
                 return
 

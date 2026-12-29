@@ -17,6 +17,7 @@ from pixeltable.env import Env
 from pixeltable.metadata import schema
 from pixeltable.type_system import sa_type_as_dict
 from pixeltable.types import ColumnSpec
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps, warn_if_pxtfs_destination
 
 from .globals import (
@@ -596,6 +597,19 @@ class Column:
             return self._media_validation
         assert self.get_tbl() is not None
         return self.get_tbl().media_validation
+
+    def validate_on_write(self, path: Path, display_name: str) -> None:
+        """Raise an error if this column validates media on write and the file at path is invalid.
+
+        The message refers to the file as display_name.
+        """
+        if self.media_validation != MediaValidation.ON_WRITE:
+            return
+        try:
+            self.col_type.validate_media(str(path))
+        except excs.Error as e:
+            msg = replace_paths(e.message, {str(path): display_name})
+            raise e.with_message(f'Column {self.name!r}: {msg}') from None
 
     @property
     def custom_metadata(self) -> Any:

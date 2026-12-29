@@ -3767,6 +3767,11 @@ class TestTable:
             for bad_val, msg in bad_vals:
                 with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column '{err_col}': {msg}"):
                     update_row(img=bad_val)
+            if media_validation == 'on_write':
+                # insert() refers to the file in the same way
+                bad_url, msg = bad_vals[0]
+                with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': {msg}"):
+                    t.insert([{'id': 1, 'img': bad_url, 'n': 1}])
             assert t.select(t.url, t.w).collect()[0] == {'url': img_url, 'w': url_img_size[0]}
         else:
             # update() stores the error in the columns computed from an invalid file
@@ -3888,6 +3893,10 @@ class TestTable:
         method: Literal['update', 'batch_update'],
     ) -> None:
         """Several rows and columns can receive the same image, and computed columns read its local path."""
+
+        def count_tmp_files() -> int:
+            return sum(path.is_file() for path in Env.get().tmp_dir.rglob('*'))
+
         img_path = get_image_files()[0]
         img_size = PIL.Image.open(img_path).size
         img_url = sample_file_server.url(img_path, db_root)
@@ -3912,6 +3921,33 @@ class TestTable:
                     continue
                 assert row['img1'].size == row['img2'].size == img_size
                 assert row['size'] == os.path.getsize(img_path)
+        num_tmp_files = count_tmp_files()
+
+        # an operation that stores no file or fails leaves no temporary file
+        good_bytes = Path(img_path).read_bytes()
+        good_urls = [sample_file_server.url(f, db_root) for f in get_image_files()[1:4]]
+        missing_url = sample_file_server.url('tests/data/missing.jpg', db_root)
+        if method == 'update':
+            validate_update_status(t.update({'img1': good_bytes}, where=t.id == 100), expected_rows=0)
+        else:
+            status = t.batch_update([{'id': 100, 'img1': good_bytes}], if_not_exists='ignore')
+            validate_update_status(status, expected_rows=0)
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column 'img2': Not a valid image: 3 bytes"):
+            if method == 'update':
+                t.update({'img1': good_bytes, 'img2': b'bad'})
+            else:
+                t.batch_update([{'id': 0, 'img1': good_bytes, 'img2': b'bad'}])
+        with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match='Failed to download'):
+            if method == 'update':
+                t.update({'img1': good_urls[0], 'img2': missing_url})
+            else:
+                t.batch_update(
+                    [
+                        {'id': 0, 'img1': good_urls[0], 'img2': missing_url},
+                        {'id': 1, 'img1': good_urls[1], 'img2': good_urls[2]},
+                    ]
+                )
+        assert count_tmp_files() == num_tmp_files
 
     def test_batch_update_media_upsert(
         self, db_root: DatabaseRoot, sample_file_server: SampleFileServer, is_data_versioned: bool

@@ -377,9 +377,9 @@ a rename, a new or changed default, a changed parameter meaning, and changed CLI
 
 Data that enters or leaves Pixeltable through these paths becomes, or comes from, stored schemas and stored values.
 
-**Paths:** `pixeltable/io/**`, `pixeltable/utils/documents.py`, the `validate_media()` implementations in
-`pixeltable/type_system.py`, the iterators that parse media files (`pixeltable/functions/document.py`,
-`pixeltable/functions/audio.py`, `pixeltable/functions/video/iterators.py`)
+**Paths:** `pixeltable/io/**`, `pixeltable/utils/documents.py`, `pixeltable/utils/image.py`, the
+`validate_media()` implementations in `pixeltable/type_system.py`, the iterators that parse media files
+(`pixeltable/functions/document.py`, `pixeltable/functions/audio.py`, `pixeltable/functions/video/iterators.py`)
 
 ### <a id="io-0"></a>IO-0: Imports infer the same column types from the same source
 
@@ -403,8 +403,8 @@ Data that enters or leaves Pixeltable through these paths becomes, or comes from
   stored file decides what iterators and functions return for it.
 - **Breaks when:** a media type accepts or rejects a different set of files; a document, audio or video parser
   produces different content for the same file.
-- **Enforced in:** `validate_media()` in `pixeltable/type_system.py`; `pixeltable/utils/documents.py`; the media
-  iterators.
+- **Enforced in:** `validate_media()` in `pixeltable/type_system.py`; `load()` in `pixeltable/utils/image.py`;
+  `pixeltable/utils/documents.py`; the media iterators.
 
 **Higher-risk changes:** changes to type inference in an import; changes to an export's schema or encoding; changes
 to media validation or parsing.

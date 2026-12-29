@@ -201,7 +201,7 @@ class _Job:
     """A background job submitted to a router."""
 
     future: Future
-    uploads: dict[Path, str]  # temp path -> client's file name
+    uploads: dict[Path, str]  # temp path -> client's file name, or a description if it has none
     finished_at: float | None = None  # time.monotonic()
     fetched_at: float | None = None  # time.monotonic() of the first poll that returned the final status
 
@@ -626,7 +626,7 @@ class PxtEndpoint:
         media = _ResponseMedia(request, self.router._home_dir)
 
         # write out uploads while the request is still alive
-        uploads: dict[Path, str] = {}  # upload's tmp file path -> client name/reference
+        uploads: dict[Path, str] = {}  # temp path -> client's file name, or a description if it has none
         if len(self.route.spec.uploadfile_inputs) > 0:
             # list(...): make sure that the sequence of name/val pairs can't change underneath us
             for input_name, val in list(kwargs.items()):
@@ -1755,6 +1755,7 @@ class FastAPIRouter(fastapi.APIRouter):
             error_prefix='add_update_route()',
             route_type='update',
         )
+        upload_col_names = uploadfile_inputs or []
         output_cols = [cols_by_name[name] for name in output_col_names]
         _check_route_output_schema(output_cols, 'add_update_route()')
         json_output_col_names = [n for n in output_col_names if cols_by_name[n].col_type.is_json_type()]
@@ -1788,7 +1789,7 @@ class FastAPIRouter(fastapi.APIRouter):
             pk_col_names=pk_col_names,
             input_col_names=input_col_names,
             output_col_names=output_col_names,
-            uploadfile_inputs=uploadfile_inputs or [],
+            uploadfile_inputs=upload_col_names,
             return_fileresponse=return_fileresponse,
             background=background,
             export_sql=export_sql,

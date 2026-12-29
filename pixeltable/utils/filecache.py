@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import glob
 import hashlib
 import logging
@@ -9,6 +10,7 @@ import threading
 import time
 import warnings
 from collections import OrderedDict, defaultdict
+from concurrent import futures
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,9 +20,10 @@ from uuid import UUID
 from fasteners import InterProcessReaderWriterLock  # type: ignore[import-untyped]
 
 import pixeltable.exceptions as excs
+from pixeltable import telemetry, telemetry_schemas
 from pixeltable.config import Config
 from pixeltable.env import Env
-from pixeltable.utils.http import redact_url
+from pixeltable.utils.http import MAX_MEDIA_DOWNLOAD_WORKERS, download_media, redact_url
 
 _logger = logging.getLogger(__name__)
 
@@ -374,6 +377,52 @@ class FileCache:
             self.total_size += entry.size
             _logger.debug(f'FileCache: cached url {redact_url(url)} with file name {new_path}')
             return new_path
+
+    def fetch(self, urls: dict[str, int], tbl_id: UUID, tbl_name: str) -> dict[str, Path]:
+        """Return the local path of each URL in urls, after downloading the files that are not in the cache.
+
+        If a download fails, no further downloads start, and its error is raised once the others are in the cache.
+
+        Args:
+            urls: URL -> id of the column for which to register the file
+        """
+        paths: dict[str, Path] = {}
+        missing_urls: list[str] = []
+        for url in urls:
+            path = self.lookup(url)
+            if path is None:
+                missing_urls.append(url)
+            else:
+                paths[url] = path
+        if len(missing_urls) == 0:
+            return paths
+
+        with telemetry.span('pixeltable.media.prefetch', set_current=True):
+            hooks_ctx = telemetry.capture_context()
+            downloads: dict[str, ]
+            with futures.ThreadPoolExecutor(max_workers=MAX_MEDIA_DOWNLOAD_WORKERS) as executor:
+                downloads = {
+                    url: executor.submit(telemetry.run_in_context, hooks_ctx, functools.partial(download_media, url))
+                    for url in missing_urls
+                }
+                futures.wait(downloads.values(), return_when=futures.FIRST_EXCEPTION)
+                executor.shutdown(cancel_futures=True)
+
+            first_exc: BaseException | None = None
+            for url, download in downloads.items():
+                if download.cancelled():
+                    continue
+                exc = download.exception()
+                if exc is not None:
+                    if first_exc is None:
+                        first_exc = exc
+                    continue
+                tmp_path = download.result()
+                telemetry_schemas.media_fetched_bytes.add(tmp_path.stat().st_size, table=tbl_name, table_id=str(tbl_id))
+                paths[url] = self.add(tbl_id, urls[url], url, tmp_path)
+            if first_exc is not None:
+                raise first_exc
+        return paths
 
     def ensure_capacity(self, size: int) -> None:
         """

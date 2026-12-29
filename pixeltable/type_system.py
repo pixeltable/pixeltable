@@ -616,14 +616,10 @@ class ColumnType:
                 return
         self._validate_literal(val)
 
-    def validate_media(self, val: Any) -> PIL.Image.Image | None:
-        """
-        Raise an error if val is not a path to a valid media file for this type. Return the decoded image for an
-        ImageType, otherwise None.
-        """
+    def validate_media(self, val: Any) -> None:
+        """Raise an error if val is not a path to a valid media file for this type."""
         if self.is_media_type():
             raise NotImplementedError(f'validate_media() not implemented for {self.__class__.__name__}')
-        return None
 
     def _validate_file_path(self, val: Any) -> None:
         """Raises TypeError if not a valid local file path or not a path/byte sequence"""
@@ -1817,21 +1813,9 @@ class ImageType(ColumnType):
             return
         self._validate_file_path(val)
 
-    def validate_media(self, val: Any) -> PIL.Image.Image:
+    def validate_media(self, val: Any) -> None:
         assert isinstance(val, str)
-        try:
-            return image_utils.load(val)
-        except PIL.UnidentifiedImageError:
-            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {val}') from None
-        except Exception as e:
-            if isinstance(e, OSError) and e.errno is not None:
-                # the file can't be read, which says nothing about its content
-                raise
-            # the type of a decoder error depends on the image format
-            raise excs.RequestError(
-                excs.ErrorCode.INVALID_DATA_FORMAT,
-                f'Not a valid image: {val}: {e}. Check that the file is complete, or re-encode it.',
-            ) from None
+        image_utils.load(val)
 
 
 class VideoType(ColumnType):

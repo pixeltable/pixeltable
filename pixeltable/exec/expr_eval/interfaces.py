@@ -181,12 +181,14 @@ class ExprEvalCtx:
         self.all_exprs = output_ctx.exprs
         self.literals = {}
         self.literal_file_paths = {}
-        for e in (e for e in output_ctx.exprs if isinstance(e, exprs.Literal)):
+        for e in output_ctx.exprs:
+            if not isinstance(e, exprs.Literal):
+                continue
             self.literals[e.slot_idx] = e.val
             if e.col_type.is_media_type() and isinstance(e.val, str) and parse_local_file_path(e.val) is None:
                 path = FileCache.get().lookup(e.val)
-                if path is not None:
-                    self.literal_file_paths[e.slot_idx] = str(path)
+                assert path is not None, 'the file of a media literal must be in the FileCache'
+                self.literal_file_paths[e.slot_idx] = str(path)
         self.eval_ctx = np.zeros(self.row_builder.num_materialized, dtype=bool)
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True
@@ -208,8 +210,8 @@ class ExprEvalCtx:
         for expr in self.all_exprs:
             if isinstance(expr, exprs.ColumnRef):
                 if expr.perform_validation and expr.col_type.is_image_type():
-                    # a validating ColumnRef reads the image of its unvalidated ColumnRef, or of the new value that
-                    # an update substituted for it
+                    # a validating ColumnRef reads the image of its unvalidated ColumnRef, or of an expr substituted
+                    # for it
                     unvalidated_ref = expr.components[0]
                     if isinstance(unvalidated_ref, exprs.ColumnRef):
                         image_refs.append(unvalidated_ref)

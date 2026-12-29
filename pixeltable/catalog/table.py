@@ -1148,6 +1148,9 @@ class Table(SchemaObject):
         The update also recomputes all computed columns that transitively depend on the updated columns, including
         those in views.
 
+        A media value is a local path, a URL or a `PIL.Image.Image`, or the bytes of an image. If a file can't be
+        downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails and changes no row.
+
         Args:
             value_spec: a dictionary mapping column names to literal values or Pixeltable expressions.
             where: a predicate to filter rows to update.
@@ -1187,6 +1190,9 @@ class Table(SchemaObject):
 
         The update also recomputes all computed columns that transitively depend on the updated columns, including
         those in views.
+
+        A media value is a local path, a URL or a `PIL.Image.Image`, or the bytes of an image. If a file can't be
+        downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails and changes no row.
 
         Args:
             rows: an Iterable of dictionaries containing values for the updated columns plus values for the primary key

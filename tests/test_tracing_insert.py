@@ -266,7 +266,7 @@ class TestInsertTracing:
             assert sorted(s['end_attrs']['pxt.bytes'] for s in fetches) == sorted(sizes)
             assert recorder.counter_total(telemetry_schemas.media_fetched_bytes) == sum(sizes)
             assert all(
-                attrs == {'pxt.table': 'tracing_test', 'pxt.table_id': str(t._id)}
+                attrs == {'pxt.table': 'tracing_test', 'pxt.table_id': str(t.get_metadata()['id'])}
                 for counter, _, attrs in recorder.counter_adds
                 if counter is telemetry_schemas.media_fetched_bytes
             )

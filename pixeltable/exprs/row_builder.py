@@ -95,14 +95,12 @@ class RowBuilder:
     unstored_iter_outputs: dict[UUID, list['ColumnRef']]
 
     # transitive dependents for the purpose of exception propagation: an exception for slot i is propagated to
-    # _exc_dependents[i]
+    # exc_dependents[i]
     # (list of set of slot_idxs, indexed by slot_idx)
-    _exc_dependents: list[set[int]]
+    exc_dependents: list[set[int]]
 
     # dependents[i] = direct dependents of expr with slot idx i; dependents[i, j] == True: expr j depends on expr i
     dependents: np.ndarray  # of bool
-    # _exc_dependents as a matrix
-    transitive_dependents: np.ndarray  # of bool
     # dependencies[i] = direct dependencies of expr with slot idx i; transpose of dependents
     dependencies: np.ndarray  # of bool
     # num_dependencies[i] = number of direct dependencies of expr with slot idx i
@@ -282,16 +280,11 @@ class RowBuilder:
         self.num_dependencies = np.sum(self.dependencies, axis=1)
         self.dependents = self.dependencies.T
 
-        # transitive exception propagation
-        self.transitive_dependents = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
-        for slot_idx, dependency_slot_idxs in enumerate(exc_dependencies):
-            self.transitive_dependents[list(dependency_slot_idxs), slot_idx] = True
-
-        self._exc_dependents = [set() for _ in range(self.num_materialized)]
+        self.exc_dependents = [set() for _ in range(self.num_materialized)]
         for expr in self.unique_exprs:
             assert expr.slot_idx is not None
             for d_idx in exc_dependencies[expr.slot_idx]:
-                self._exc_dependents[d_idx].add(expr.slot_idx)
+                self.exc_dependents[d_idx].add(expr.slot_idx)
 
         self.output_expr_ids = [set() for _ in range(self.num_materialized)]
         for e in self.output_exprs:
@@ -503,19 +496,19 @@ class RowBuilder:
     def set_exc(self, data_row: DataRow, slot_idx: int, exc: Exception) -> None:
         """Record an exception in data_row and propagate it to dependents"""
         data_row.set_exc(slot_idx, exc)
-        for idx in self._exc_dependents[slot_idx]:
+        for idx in self.exc_dependents[slot_idx]:
             data_row.set_exc(idx, exc)
 
-    def raise_eval_error(self, data_row: DataRow) -> None:
-        """Raise the first error in data_row's table columns, except for errors read from the store.
+    def raise_if_error(self, data_row: DataRow, include_stored: bool) -> None:
+        """Raise the first error in data_row's table columns, if there is one.
 
-        ExprEvalNode raises every other error itself, but records a media validation error in the row.
+        An error that was read from the store counts only if include_stored is True.
         """
         if not data_row.has_exc():
             return
         for col, slot_idx in self.table_columns.items():
             exc = data_row.get_exc(slot_idx) if slot_idx is not None else None
-            if exc is None or isinstance(exc, StoredError):
+            if exc is None or (isinstance(exc, StoredError) and not include_stored):
                 continue
             if isinstance(exc, excs.Error) and col.name is not None:
                 raise exc.with_message(f'Column {col.name!r}: {exc.message}')

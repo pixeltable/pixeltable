@@ -314,6 +314,10 @@ def fetch_url(url: str, allow_local_file: bool = False) -> Path:
     return tmp_path
 
 
+# number of threads that download media files for one operation
+MAX_MEDIA_DOWNLOAD_WORKERS = 15
+
+
 def download_media(url: str) -> Path:
     """Fetches the media file at a remote URL into the TempStore and returns its path.
 

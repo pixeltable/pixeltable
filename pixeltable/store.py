@@ -518,6 +518,8 @@ class StoreBase:
 
         On a data-versioned table the new rows get the table's current version as their v_min.
 
+        With abort_on_exc, an error that exec_plan read from the store also aborts the insert.
+
         With skip_existing_keys, a row of an operational table whose primary key is already in the table is not
         inserted and counts as skipped.
 
@@ -561,11 +563,7 @@ class StoreBase:
                 ):
                     for row in row_batch:
                         if not exec_plan.ctx.ignore_errors:
-                            row_builder.raise_eval_error(row)
-                        # a row of an insert from a query can contain a stored error
-                        if abort_on_exc and row.has_exc():
-                            exc = row.get_first_exc()
-                            raise exc
+                            row_builder.raise_if_error(row, include_stored=abort_on_exc)
 
                         pk: tuple[int | UUID, ...]
                         if is_data_versioned:
@@ -790,7 +788,7 @@ class StoreBase:
                 with telemetry.span('pixeltable.store.build_rows', level=telemetry.DEBUG, rows=len(row_batch)):
                     for row in row_batch:
                         if not exec_plan.ctx.ignore_errors:
-                            row_builder.raise_eval_error(row)
+                            row_builder.raise_if_error(row, include_stored=False)
                         assert len(row.pk) == num_pk_cols
                         table_row, num_row_exc = row_builder.create_store_table_row(row, cols_with_excs, row.pk)
                         num_excs += num_row_exc

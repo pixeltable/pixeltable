@@ -1065,13 +1065,13 @@ class Planner:
 
         # Prepend assigned cols as ColumnRefs (RowUpdateNode modifies them in-place; no further substitution needed)
         evaluated_cols: list[Column] = assigned_cols_list + eval_cols
-        select_list: list[exprs.Expr] = [
-            exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list
-        ] + eval_exprs
+        assigned_col_refs = [exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list]
+        select_list: list[exprs.Expr] = [*assigned_col_refs, *eval_exprs]
 
         # ExecNode tree (from bottom to top):
         # - SqlLookupNode to retrieve the existing rows
         # - RowUpdateNode to update the retrieved rows
+        # - CachePrefetchNode to download the media files that the remaining output exprs can read
         # - ExprEvalNode to evaluate the remaining output exprs
         analyzer = Analyzer(FromClause(tbls=[tbl]), select_list)
 
@@ -1085,9 +1085,7 @@ class Planner:
         sql_lookup_exprs = list(
             exprs.Expr.list_subexprs(analyzer.all_exprs, filter=is_sql_lookup_expr, traverse_matches=False)
         )
-        input_exprs = exprs.ExprSet[exprs.Expr](
-            [*sql_lookup_exprs, *(exprs.ColumnRef(col.column_version_md()) for col in assigned_cols_list)]
-        )
+        input_exprs = exprs.ExprSet[exprs.Expr]([*sql_lookup_exprs, *assigned_col_refs])
         row_builder = exprs.RowBuilder(analyzer.all_exprs, [], input_exprs)
         analyzer.finalize(row_builder)
 
