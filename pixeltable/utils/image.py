@@ -26,24 +26,24 @@ def default_format(img: PIL.Image.Image) -> str:
     return 'tiff'
 
 
-def load(path: str) -> PIL.Image.Image:
-    """Return the decoded image stored in the file at path. Raise a RequestError if its content is invalid."""
+def load(path: str, validate: bool = False) -> PIL.Image.Image:
+    """Return the decoded image stored in the file at path.
+
+    If validate is True, raise a RequestError for invalid content instead of Pillow's own exception.
+    """
     try:
         img = PIL.Image.open(path)
         # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
         img.load()
         return img
-    except PIL.UnidentifiedImageError:
-        raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {path}') from None
     except Exception as e:
-        if isinstance(e, OSError) and e.errno is not None:
-            # the file can't be read, which says nothing about its content
+        # an OSError with an errno means that the file can't be read, which says nothing about its content
+        if not validate or (isinstance(e, OSError) and e.errno is not None):
             raise
-        # the type of a decoder error depends on the image format
-        raise excs.RequestError(
-            excs.ErrorCode.INVALID_DATA_FORMAT,
-            f'Not a valid image: {path}: {e}. Check that the file is complete, or re-encode it.',
-        ) from None
+        msg = f'Not a valid image: {path}'
+        if not isinstance(e, PIL.UnidentifiedImageError):
+            msg += f': {e}. Check that the file is complete, or re-encode it.'
+        raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, msg) from None
 
 
 def save(image: PIL.Image.Image, fp: str | Path | IO[bytes], format: str | None = None) -> None:

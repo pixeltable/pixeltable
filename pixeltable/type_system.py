@@ -1815,7 +1815,7 @@ class ImageType(ColumnType):
 
     def validate_media(self, val: Any) -> None:
         assert isinstance(val, str)
-        image_utils.load(val)
+        image_utils.load(val, validate=True)
 
 
 class VideoType(ColumnType):

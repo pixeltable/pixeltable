@@ -28,6 +28,7 @@ from pixeltable.utils import parse_local_file_path
 from pixeltable.utils.filecache import FileCache
 from pixeltable.utils.http import redact_url
 from pixeltable.utils.local_store import TempStore
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps
 
 from .column import Column
@@ -1617,8 +1618,15 @@ class TableVersion:
 
             # validation runs on this thread: concurrent decoding of audio files is slower than sequential
             for url, cols in cols_by_url.items():
+                path = str(local_paths[url])
                 for col in cols:
-                    col.validate_on_write(local_paths[url], display_names[url])
+                    if col.media_validation != MediaValidation.ON_WRITE:
+                        continue
+                    try:
+                        col.col_type.validate_media(path)
+                    except excs.Error as e:
+                        msg = replace_paths(e.message, {path: display_names[url]})
+                        raise e.with_message(f'Column {col.name!r}: {msg}') from None
             yield
         finally:
             for tmp_path in tmp_paths:

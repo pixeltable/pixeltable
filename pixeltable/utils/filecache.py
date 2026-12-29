@@ -399,7 +399,7 @@ class FileCache:
 
         with telemetry.span('pixeltable.media.prefetch', set_current=True):
             hooks_ctx = telemetry.capture_context()
-            downloads: dict[str, ]
+            downloads: dict[str, futures.Future[Path]]
             with futures.ThreadPoolExecutor(max_workers=MAX_MEDIA_DOWNLOAD_WORKERS) as executor:
                 downloads = {
                     url: executor.submit(telemetry.run_in_context, hooks_ctx, functools.partial(download_media, url))
