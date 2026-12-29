@@ -48,6 +48,7 @@ __all__ = ['Query', 'ResultCursor', 'ResultSet']
 
 
 _SAMPLE_ROWS_HINT = '`sample(n=...)` sets the number of rows. Run the sampled query with `collect()`.'
+_GROUP_BY_SELECT_HINT = ' After `group_by()`, first select the grouping columns or aggregates with `select()`.'
 
 
 class ResultSet:
@@ -606,7 +607,7 @@ class Query(QueryBase):
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 'head() cannot be used with group_by() or distinct(). Use `limit(n).collect()`; to choose the groups, '
-                'call `order_by()` before `limit()`.',
+                f'call `order_by()` before `limit()`.{_GROUP_BY_SELECT_HINT if self.select_list is None else ""}',
             )
         return self.order_by(*self._rowid_order_by(), asc=True).limit(n)._collect(media_as_urls=media_as_urls)
 
@@ -655,7 +656,8 @@ class Query(QueryBase):
             raise excs.RequestError(
                 excs.ErrorCode.UNSUPPORTED_OPERATION,
                 'tail() cannot be used with group_by() or distinct(). Use '
-                '`order_by(..., asc=False).limit(n).collect()`.',
+                '`order_by(..., asc=False).limit(n).collect()`.'
+                f'{_GROUP_BY_SELECT_HINT if self.select_list is None else ""}',
             )
         result = self.order_by(*self._rowid_order_by(), asc=False).limit(n)._collect(media_as_urls=media_as_urls)
         result._reverse()
@@ -921,6 +923,9 @@ class Query(QueryBase):
         self._validate_mutable('delete')
         return self._mutation_target().delete(where=self.where_clause)
 
+    def _has_primary_key(self) -> bool:
+        return any(col.is_pk for col in self._from_clause.tbls[0].column_md())
+
     def _validate_mutable(self, op_name: str) -> None:
         """Tests whether this Query can be mutated (such as by an update operation).
 
@@ -933,13 +938,12 @@ class Query(QueryBase):
         where_hint = f'`where()` chooses the rows to {verb}, as in `t.where(...).{call}`.'
         clause: str | None = None
         hint = where_hint
-        has_pk = any(col.is_pk for col in self._from_clause.tbls[0].column_md())
         guide: excs.GuideTopic | None = None
         if self.group_by_clause is not None or self.grouping_tbl_key is not None:
             clause = 'group_by'
         elif self.limit_val is not None:
             clause = 'order_by' if self.order_by_clause is not None else 'limit'
-            if has_pk:
+            if self._has_primary_key():
                 hint += (
                     f' To {verb} only the first n rows of `t.order_by(...)`, collect their primary keys from '
                     '`t.order_by(...).limit(n)` and pass them to `where()`.'
@@ -950,12 +954,17 @@ class Query(QueryBase):
             hint = f'Leave out `order_by()`: {where_hint}'
         elif self.sample_clause is not None:
             clause = 'sample'
+            if self._has_primary_key():
+                hint += (
+                    f' To {verb} only the sampled rows, collect their primary keys from `t.sample(...)` and pass them '
+                    'to `where()`.'
+                )
         elif self.select_list is not None:
             clause = 'select'
             hint = f'Leave out `select()`: {where_hint}'
         elif self._has_joins():
             clause = 'join'
-            if has_pk:
+            if self._has_primary_key():
                 hint += (
                     ' To choose rows by another table, collect their primary keys from the join query and pass them to '
                     '`where()`.'

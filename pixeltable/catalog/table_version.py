@@ -1200,7 +1200,14 @@ class TableVersion:
         assert self.is_mutable
         assert col.is_computed
         assert col.get_tbl().id == self.id
-        assert new_value_expr.col_type.with_open_dicts() == col.col_type
+        if new_value_expr.col_type.with_open_dicts() != col.col_type:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                f'Column {col.name!r}: the new value expression has type `{new_value_expr.col_type}`, but the column '
+                f'has type `{col.col_type}`. The type of a computed column cannot change: add a column with the new '
+                'expression under another name, and then remove the old column.',
+                guide='tables',
+            )
         col.set_value_expr(new_value_expr)
         col.check_value_expr()
         self._schema_version_md.columns[col.id].value_expr = col.value_expr_dict

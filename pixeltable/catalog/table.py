@@ -1085,7 +1085,6 @@ class Table(SchemaObject):
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {name!r} is a computed column, which `add_column()` and `add_columns()` do not support. '
                     f'Use `add_computed_column({name}=...)`.',
-                    guide='tables',
                 )
 
     def _validate_insert_source(self, source: TableDataSource | None) -> None:

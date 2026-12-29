@@ -116,10 +116,7 @@ class JsonMapper(Expr):
                 keys = [row.vals[target_slot] for row in rows]
                 type_names = sorted({type(k).__name__ for k in keys if k is not None})
                 if any(k is None for k in keys):
-                    reason = (
-                        'one of them is null. Drop the elements with a null key first, as in '
-                        '`x.filter(lambda e: e.k != None).sort(lambda e: e.k)`.'
-                    )
+                    reason = 'one of them is null. Drop the elements with a null sort key first, with `filter()`.'
                 elif len(type_names) == 1:
                     reason = (
                         f'values of type `{type_names[0]}` cannot be compared. Return a number or a string from the '

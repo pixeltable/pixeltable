@@ -1397,12 +1397,26 @@ class TestExprs:
         ).collect()
         assert list(res) == [{'ratio': 1.0, 'qty': 3.0, 'bits': 2}]
 
+        # to_list() is an Array method
+        t_arr = pxt.create_table(db_root.make_catalog_path('test_array'), {'j': pxt.Json})
+        t_arr.insert([{'j': {'arr': np.array([1.5, 2.5])}}])
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                'if the value is a NumPy array, cast it first, as in `value.astype(pxt.Array | None).to_list()`.'
+            ),
+            guide='json',
+        ):
+            _ = t_arr.j.arr.to_list()
+        res = t_arr.select(values=t_arr.j.arr.astype(pxt.Array | None).to_list()).collect()
+        assert list(res) == [{'values': [1.5, 2.5]}]
+
         # the error leaves out literal arguments of the expression
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'`upper\(\)` calls the key', guide='json') as exc_info:
             _ = pxtf.json.loads('{"password": "hunter2", "name": "abc"}').name.upper()
         assert 'hunter2' not in str(exc_info.value)
 
-        # a slice or '*' returns a list, which can't be cast to String
+        # a slice or '*' returns a list, which has no String methods
         assert t.select(names=t.j['items'][:].name).collect()['names'] == [['a']]
         for path in (t.j.tags[:], t.j.tags[0:1], t.j.tags['*'], t.j['items'][:].name, t.j['items']['*'].name):
             with pxt_raises(

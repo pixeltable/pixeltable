@@ -5678,7 +5678,6 @@ class TestTable:
                 with pxt_raises(
                     pxt.ErrorCode.UNSUPPORTED_OPERATION,
                     match=r"Column 'r' is a computed column, .*Use `add_computed_column\(r=\.\.\.\)`",
-                    guide='tables',
                 ):
                     add_fn(spec)
         assert t.count() == 1

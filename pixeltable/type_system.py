@@ -1722,8 +1722,7 @@ class ArrayType(ColumnType):
         # Check that the dtype is one of the supported types
         if val.dtype.type != np.str_ and val.dtype not in ARRAY_SUPPORTED_NUMPY_DTYPES:
             raise TypeError(
-                f'Unsupported dtype {val.dtype}. {_ARRAY_DTYPES_HINT} Convert the array first, as in '
-                '`arr.astype(np.float32)`.'
+                f'Unsupported dtype {val.dtype}. {_ARRAY_DTYPES_HINT} Convert the array to one of these dtypes first.'
             )
 
         # If a shape is specified, check that there's a match

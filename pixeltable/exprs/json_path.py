@@ -361,11 +361,12 @@ class JsonPath(Expr):
             (ts.IntType(), 'an integer'),
             (ts.TimestampType(), 'an ISO timestamp string'),
             (ts.DateType(), 'an ISO date string'),
+            (ts.ArrayType(), 'a NumPy array'),
         ):
             method = func.FunctionRegistry.get().lookup_type_method(value_type.type_enum, key)
             if method is not None:
                 break
-        # a slice or '*' in value_path makes the value a list, and a list can't be cast to any of these types
+        # a slice or '*' in value_path makes the value a list, which has none of these methods
         returns_list = any(isinstance(el, slice) or el == '*' for el in value_path)
         if method is None or returns_list:
             raise excs.RequestError(

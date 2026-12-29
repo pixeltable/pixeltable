@@ -2477,8 +2477,8 @@ class Catalog(CatalogBase):
             if num_subdirs + num_tbls > 0:
                 raise excs.RequestError(
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'Directory {dir_path!r} is not empty. Pass `force=True` to drop everything in it as well, or '
-                    'run `pxt drop-dir PATH -r`.',
+                    f'Directory {dir_path!r} is not empty. To drop it with all of its tables and their data, pass '
+                    '`force=True` or run `pxt drop-dir PATH -r`.',
                 )
 
         # drop existing subdirs

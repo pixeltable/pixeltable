@@ -766,11 +766,20 @@ class TestQuery:
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
             _ = t.order_by(t.c2).head(10)
         assert 'cannot be used with order_by' in str(exc_info.value)
-        # group_by() is an error
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'head\(\) cannot be used with group_by\(\) or distinct\(\)\.'
-        ):
-            _ = t.group_by(t.c2).head(10)
+        # group_by() is an error; without a select(), the message also asks for one
+        grouped = t.group_by(t.c2)
+        for query, has_select_hint in ((grouped, True), (grouped.select(t.c2), False)):
+            for method in ('head', 'tail'):
+                with pxt_raises(
+                    pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                    match=rf'{method}\(\) cannot be used with group_by\(\) or distinct\(\)\.',
+                ) as exc_info:
+                    _ = getattr(query, method)(10)
+                assert ('first select the grouping columns' in str(exc_info.value)) == has_select_hint
+        res = grouped.select(t.c2).order_by(t.c2).limit(2).collect()
+        assert res['c2'] == [0, 1]
+        res = grouped.select(t.c2).order_by(t.c2, asc=False).limit(2).collect()
+        assert res['c2'] == [99, 98]
 
         res = t.tail().to_pandas()
         assert np.all(res.c2 == list(range(90, 100)))
@@ -788,11 +797,6 @@ class TestQuery:
                 match=r'tail\(\) cannot be used with order_by\(\).*' + re.escape(f'use `{hint}.limit(n).collect()`'),
             ):
                 _ = query.tail(10)
-        # group_by() is an error
-        with pxt_raises(
-            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'tail\(\) cannot be used with group_by\(\) or distinct\(\)\.'
-        ):
-            _ = t.group_by(t.c2).tail(10)
         res = t.order_by(t.c2, asc=False).limit(3).collect()
         assert res['c2'] == [99, 98, 97]
         res = t.order_by(t.c2, asc=True).limit(3).collect()
@@ -1162,7 +1166,7 @@ class TestQuery:
             # a group_by() over a base table
             (v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2), 'group_by'),
             (t.order_by(t.c2), 'order_by'),
-            (t.sample(n=1), 'sample'),
+            (t2.sample(n=1), 'sample'),
         ]
         ops: list[tuple[str, Callable[[pxt.Query], Any]]] = [
             ('update', lambda q: q.update({'c3': 0.0})),
@@ -1177,6 +1181,11 @@ class TestQuery:
                     match=rf'Cannot use `{op_name}` after `{clause}`\. .*`where\(\)` chooses the rows to {verb}',
                 ):
                     op(q)
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=rf'Cannot use `{op_name}` after `sample`\. .*To {verb} only the sampled rows, collect their',
+            ):
+                op(t.sample(n=1))
             # t has a primary key, t2 does not: only the hint for t suggests collecting the keys
             for q, clause, hint in (
                 (t.limit(10), 'limit', f'To {verb} only the first n rows'),
@@ -1208,6 +1217,11 @@ class TestQuery:
         keys = t.order_by(t.c2, asc=False).limit(3).select(t.c2).collect()['c2']
         assert t.where(t.c2.isin(keys)).update({'c3': -1.0}).num_rows == 3
         assert sorted(t.where(t.c3 == -1.0).select(t.c2).collect()['c2']) == sorted(keys)
+
+        # 3 sampled rows, chosen by their keys
+        keys = t.sample(n=3).select(t.c2).collect()['c2']
+        assert t.where(t.c2.isin(keys)).update({'c3': -2.0}).num_rows == 3
+        assert sorted(t.where(t.c3 == -2.0).select(t.c2).collect()['c2']) == sorted(keys)
 
     def __check_constant_query(self, query: pxt.Query, v: Any) -> None:
         r = query.limit(5).collect()

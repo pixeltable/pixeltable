@@ -5,6 +5,7 @@
 import os
 import pathlib
 import re
+import sys
 import textwrap
 from typing import Any, Iterator, TypedDict
 
@@ -13,7 +14,7 @@ import pytest
 
 import pixeltable as pxt
 import pixeltable.functions as pxtf
-from pixeltable import exceptions as excs
+from pixeltable import exceptions as excs, func
 from pixeltable.catalog.model import BtreeIndex, Column, EmbeddingIndex
 from pixeltable.catalog.model.diff import format_diff
 from pixeltable.config import Config
@@ -66,6 +67,16 @@ def as_dict(diff: TableDiff) -> dict[str, Any]:
 
 class LegRow(TypedDict):
     leg: int
+
+
+@pxt.udf
+def strip_or_none(s: str) -> str | None:
+    return s.strip()
+
+
+@pxt.udf
+def strip_non_nullable(s: str) -> str:
+    return s.strip()
 
 
 @pxt.iterator
@@ -2667,10 +2678,10 @@ class TestTableModel:
 
         class Items(Base1, name='test_table', _is_data_versioned=is_data_versioned):
             id: pxt.Int
-            old_name: pxt.String | None
+            title: pxt.String | None
 
         Base1.create_all(db_root.make_catalog_path(''))
-        Items.insert([{'id': 1, 'old_name': 'a'}])
+        Items.insert([{'id': 1, 'title': 'a'}])
 
         # a column that is only dropped is not a rename
         Base2 = pxt.model_base()
@@ -2678,7 +2689,7 @@ class TestTableModel:
         class ItemsDropped(Base2, name='test_table', _is_data_versioned=is_data_versioned):
             id: pxt.Int
 
-        with pxt_raises(excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match="'old_name'") as exc_info:
+        with pxt_raises(excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match="'title'") as exc_info:
             Base2.update_all(db_root.make_catalog_path(''))
         assert 'rename_column' not in str(exc_info.value)
 
@@ -2686,16 +2697,30 @@ class TestTableModel:
 
         class ItemsRenamed(Base3, name='test_table', _is_data_versioned=is_data_versioned):
             id: pxt.Int
-            new_name: pxt.String | None
+            headline: pxt.String | None
 
         with pxt_raises(
             excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
-            match=re.escape(f"`pxt.get_table({path!r}).rename_column('old_name', 'new_name')`."),
+            match=re.escape(f"`pxt.get_table({path!r}).rename_column('title', 'headline')`."),
         ):
             Base3.update_all(db_root.make_catalog_path(''))
-        pxt.get_table(path).rename_column('old_name', 'new_name')
+
+        # with two added columns, the diff doesn't show which one is the renamed column
+        Base4 = pxt.model_base()
+
+        class ItemsRenamedAndAdded(Base4, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            headline: pxt.String | None
+            author: pxt.String | None
+
+        with pxt_raises(
+            excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match=re.escape("rename_column('old_name', 'new_name')")
+        ):
+            Base4.update_all(db_root.make_catalog_path(''))
+
+        pxt.get_table(path).rename_column('title', 'headline')
         assert Base3.update_all(db_root.make_catalog_path(''))['test_table'].resolution == 'up_to_date'
-        assert list(ItemsRenamed.table.collect()) == [{'id': 1, 'new_name': 'a'}]
+        assert list(ItemsRenamed.table.collect()) == [{'id': 1, 'headline': 'a'}]
 
     def test_table_model_errors(self, db_root: DatabaseRoot) -> None:
         """Reproduce each error condition raised by pixeltable.catalog.model."""
@@ -3985,6 +4010,68 @@ class TestTableModel:
         t = pxt.get_table(p('test_table'))
         assert t.select(t.derived, t.derived2).collect()[0] == {'derived': 2, 'derived2': True}
         assert all(d.resolution == 'up_to_date' for d in TableModel.get_model_diff(root).values())
+
+    def test_update_all_narrowed_udf_return_type(
+        self, db_root: DatabaseRoot, is_data_versioned: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`update_all()` rejects a value expression that is nullable only because it references a computed column
+        created before its UDF's return type became non-nullable."""
+        p = db_root.make_catalog_path
+        root = p('')
+
+        TableModel = pxt.model_base()
+
+        class OriginalTable(TableModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            size = n + 1
+
+        TableModel.create_all(root)
+        t = pxt.get_table(p('test_table'))
+        t.insert([{'s': ' abc ', 'n': 1}])
+
+        # the return type of strip_or_none() changes to str
+        assert isinstance(strip_non_nullable, func.CallableFunction)
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            'strip_or_none',
+            func.CallableFunction(
+                strip_non_nullable.signatures, strip_non_nullable.py_fns, f'{__name__}.strip_or_none'
+            ),
+        )
+
+        AlteredModel = pxt.model_base()
+
+        class AlteredTable(AlteredModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            size = stripped.len()
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=re.escape(
+                "Column 'size': the new value expression has type `Int | None`, but the column has type `Int`."
+            ),
+            guide='tables',
+        ):
+            AlteredModel.update_all(root)
+        assert list(t.select(t.stripped, t.size).collect()) == [{'stripped': 'abc', 'size': 2}]
+
+        # the suggested fix: a column under another name replaces the old one
+        RenamedModel = pxt.model_base()
+
+        class RenamedTable(RenamedModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            stripped_size = stripped.len()
+
+        RenamedModel.update_all(root, allow_destructive=True)
+        t = pxt.get_table(p('test_table'))
+        assert list(t.select(t.stripped, t.stripped_size).collect()) == [{'stripped': 'abc', 'stripped_size': 3}]
+        assert 'size' not in t.columns()
 
     def test_update_all_widened_column(self, db_root: DatabaseRoot) -> None:
         """`update_all()` makes a data column nullable in place."""
