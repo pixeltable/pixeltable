@@ -638,17 +638,13 @@ class TestIndex:
         img_t.update(repl_row, where=img_t.pkey == 0)
         print(img_t.select(img_t.pkey, img_t.img).collect())
 
-        # Update the row with a new image
+        # Replace the image with batch_update(), twice
         repl_row = rows[7]
         repl_row['pkey'] = 0
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
-            img_t.batch_update([repl_row])
-        print(img_t.select(img_t.pkey, img_t.img).collect())
-
-        # Update the row again, looking for an error
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="cannot update the media column 'img'"):
-            img_t.batch_update([repl_row])
-        print(img_t.select(img_t.pkey, img_t.img).collect())
+        for _ in range(2):
+            validate_update_status(img_t.batch_update([repl_row]), expected_rows=1)
+            url = img_t.where(img_t.pkey == 0).select(url=img_t.img.fileurl).collect()[0]['url']
+            assert url == repl_row['img']
 
     @pytest.mark.db_roots('local', 'proxy', reason='Extremely slow on cloud')
     def test_embedding_access(

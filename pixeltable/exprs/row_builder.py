@@ -15,7 +15,7 @@ from pixeltable.row import CellError, RowBatch
 from pixeltable.type_system import ColumnType
 from pixeltable.utils.misc import non_none_dict_factory
 
-from .data_row import DataRow
+from .data_row import DataRow, StoredError
 from .expr import Expr, ExprScope
 from .expr_dict import ExprDict
 from .expr_set import ExprSet
@@ -101,7 +101,6 @@ class RowBuilder:
 
     # dependents[i] = direct dependents of expr with slot idx i; dependents[i, j] == True: expr j depends on expr i
     dependents: np.ndarray  # of bool
-    transitive_dependents: np.ndarray  # of bool
     # dependencies[i] = direct dependencies of expr with slot idx i; transpose of dependents
     dependencies: np.ndarray  # of bool
     # num_dependencies[i] = number of direct dependencies of expr with slot idx i
@@ -261,30 +260,25 @@ class RowBuilder:
 
         # determine transitive dependencies for the purpose of exception propagation
         # (list of set of slot_idxs, indexed by slot_idx)
-        # self.dependents = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
         self.dependencies = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
-        exc_dependencies: list[set[int]] = [set() for _ in range(self.num_materialized)]
+        exc_dependencies: list[set[int]] = [set() for _ in range(self.num_materialized)]  # indexed by slot_idx
 
         for expr in self.unique_exprs:
             if expr.slot_idx in self.input_expr_slot_idxs:
                 # this is input and therefore doesn't depend on other exprs
                 continue
-            # error properties don't have exceptions themselves
-            if isinstance(expr, ColumnPropertyRef) and expr.is_cellmd_prop():
-                continue
             dependency_idxs = [d.slot_idx for d in expr.dependencies()]
             self.dependencies[expr.slot_idx, dependency_idxs] = True
+
+            # an error property is evaluated after its column, but doesn't receive the column's exception
+            if isinstance(expr, ColumnPropertyRef) and expr.is_cellmd_prop():
+                continue
             for d in expr.dependencies():
                 exc_dependencies[expr.slot_idx].add(d.slot_idx)
                 exc_dependencies[expr.slot_idx].update(exc_dependencies[d.slot_idx])
 
         self.num_dependencies = np.sum(self.dependencies, axis=1)
         self.dependents = self.dependencies.T
-        self.transitive_dependents = np.zeros((self.num_materialized, self.num_materialized), dtype=bool)
-        for i in reversed(range(self.num_materialized)):
-            self.transitive_dependents[i] = self.dependents[i] | np.any(
-                self.transitive_dependents[self.dependents[i]], axis=0
-            )
 
         self._exc_dependents = [set() for _ in range(self.num_materialized)]
         for expr in self.unique_exprs:
@@ -504,6 +498,21 @@ class RowBuilder:
         data_row.set_exc(slot_idx, exc)
         for idx in self._exc_dependents[slot_idx]:
             data_row.set_exc(idx, exc)
+
+    def raise_if_error(self, data_row: DataRow, include_stored: bool) -> None:
+        """Raise the first error in data_row's table columns, if there is one.
+
+        An error that was read from the store counts only if include_stored is True.
+        """
+        if not data_row.has_exc():
+            return
+        for col, slot_idx in self.table_columns.items():
+            exc = data_row.get_exc(slot_idx) if slot_idx is not None else None
+            if exc is None or (isinstance(exc, StoredError) and not include_stored):
+                continue
+            if isinstance(exc, excs.Error) and col.name is not None:
+                raise exc.with_message(f'Column {col.name!r}: {exc.message}')
+            raise exc
 
     def eval(
         self,

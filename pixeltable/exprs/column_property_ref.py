@@ -21,6 +21,7 @@ class ColumnPropertyRef(Expr):
     """A reference to a property of a table column
 
     The properties themselves are type-specific and may or may not need to reference the underlying column data.
+    The input is the column's ColumnRef, or an expr substituted for it.
     """
 
     class Property(enum.Enum):
@@ -61,6 +62,8 @@ class ColumnPropertyRef(Expr):
         return self.prop in (self.Property.ERRORTYPE, self.Property.ERRORMSG, self.Property.CELLMD)
 
     def sql_expr(self, sql_elements: SqlElementCache) -> sql.ColumnElement | None:
+        if not isinstance(self.components[0], ColumnRef):
+            return None
         col = self.col_ref.col
         if not col.is_stored:
             return None
@@ -93,16 +96,17 @@ class ColumnPropertyRef(Expr):
         return {'errortype': type(exc).__name__, 'errormsg': str(exc)}
 
     def eval(self, data_row: DataRow, row_builder: RowBuilder) -> None:
+        input_slot_idx = self.components[0].slot_idx
         if self.prop == self.Property.FILEURL:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_urls[self.col_ref.slot_idx]
+            assert data_row.has_val[input_slot_idx]
+            data_row[self.slot_idx] = data_row.file_urls[input_slot_idx]
             return
         elif self.prop == self.Property.LOCALPATH:
-            assert data_row.has_val[self.col_ref.slot_idx]
-            data_row[self.slot_idx] = data_row.file_paths[self.col_ref.slot_idx]
+            assert data_row.has_val[input_slot_idx]
+            data_row[self.slot_idx] = data_row.file_paths[input_slot_idx]
             return
         elif self.is_cellmd_prop():
-            exc = data_row.get_exc(self.col_ref.slot_idx)
+            exc = data_row.get_exc(input_slot_idx)
             if exc is None:
                 data_row[self.slot_idx] = None
             elif self.prop == self.Property.ERRORTYPE:

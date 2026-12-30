@@ -58,7 +58,11 @@ def headline(*, title_upper: str) -> Headline:
 - An insert route stores one row and returns the `outputs`.
 - The `inputs` of an insert route must include every non-nullable input column.
 - An update route finds the row by its primary key; the body always has the primary key fields.
-- The `inputs` of an update route cannot include primary key or media columns.
+- The `inputs` of an update route cannot include primary key columns.
+- The default `inputs` of an update route leave out media columns; list a media column in `inputs` to accept a URL, or
+  in `uploadfile_inputs` to accept a file.
+- With `uploadfile_inputs`, an update route has no default `inputs`; list each other column to update.
+- A nullable input missing from the body of an update request is set to null.
 - For an unknown primary key, an update route returns 404 `row not found`.
 - A delete route deletes the rows whose primary key columns, or the columns in `match_columns=`, match the body's
   values, and returns `{"num_rows": n}`.

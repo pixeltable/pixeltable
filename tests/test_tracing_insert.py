@@ -1,5 +1,6 @@
+import os
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import pytest
 
@@ -9,6 +10,7 @@ from pixeltable import telemetry, telemetry_schemas
 from pixeltable.func import Batch
 from pixeltable.functions import huggingface
 
+from .conftest import SampleFileServer
 from .utils import dummy_embedding, get_image_files, pxt_raises, record_telemetry, skip_test_if_not_installed
 
 
@@ -233,6 +235,62 @@ class TestInsertTracing:
             assert len(sa_spans) > 0
             assert all(s['parent_id'] == insert_rows['id'] for s in sa_spans)
             assert sum(s['attrs']['pxt.rows'] for s in sa_spans) == 3
+
+    @pytest.mark.parametrize('method', ['update', 'batch_update'])
+    def test_update_media_fetch_spans(
+        self, uses_db: None, sample_file_server: SampleFileServer, method: Literal['update', 'batch_update']
+    ) -> None:
+        """Downloads of new media values are timed as part of the operation and counted in the fetched bytes."""
+        img_paths = get_image_files()[:3]
+        t = pxt.create_table(
+            'tracing_test', {'id': pxt.Int, 'img': pxt.Image | None, 'img2': pxt.Image | None}, primary_key='id'
+        )
+        t.insert([{'id': 0}])
+        new_vals = {'img': sample_file_server.url(img_paths[0]), 'img2': sample_file_server.url(img_paths[1])}
+
+        def update(vals: dict[str, Any]) -> None:
+            if method == 'update':
+                t.update(vals, where=t.id == 0)
+            else:
+                t.batch_update([{'id': 0, **vals}])
+
+        with record_telemetry(span_level=telemetry.DEBUG) as recorder:
+            update(new_vals)
+            op = recorder.find(f'pixeltable.{method}')
+            prefetch = recorder.find('pixeltable.media.prefetch')
+            assert prefetch['parent_id'] == op['id']
+            fetches = [s for s in recorder.spans if s['name'] == 'pixeltable.media.fetch']
+            assert {s['attrs']['pxt.url'] for s in fetches} == set(new_vals.values())
+            assert all(s['parent_id'] == prefetch['id'] for s in fetches)
+            sizes = [os.path.getsize(path) for path in img_paths[:2]]
+            assert sorted(s['end_attrs']['pxt.bytes'] for s in fetches) == sorted(sizes)
+            assert recorder.counter_total(telemetry_schemas.media_fetched_bytes) == sum(sizes)
+            assert all(
+                attrs == {'pxt.table': 'tracing_test', 'pxt.table_id': str(t.get_metadata()['id'])}
+                for counter, _, attrs in recorder.counter_adds
+                if counter is telemetry_schemas.media_fetched_bytes
+            )
+            assert all(s['ended'] for s in recorder.spans)
+
+        # the files are cached now
+        with record_telemetry(span_level=telemetry.DEBUG) as recorder:
+            update(new_vals)
+            assert not any(s['name'].startswith('pixeltable.media.') for s in recorder.spans)
+            assert recorder.counter_total(telemetry_schemas.media_fetched_bytes) == 0
+
+        # the default span level times the downloads without a span per file
+        with record_telemetry() as recorder:
+            update({'img': sample_file_server.url(img_paths[2])})
+            assert recorder.find('pixeltable.media.prefetch')['ended']
+            assert not any(s['name'] == 'pixeltable.media.fetch' for s in recorder.spans)
+
+        # a failed download
+        with record_telemetry(span_level=telemetry.DEBUG) as recorder:
+            with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match='Failed to download'):
+                update({'img': f'{sample_file_server.base_url}does_not_exist.jpg'})
+            for name in (f'pixeltable.{method}', 'pixeltable.media.prefetch', 'pixeltable.media.fetch'):
+                span = recorder.find(name)
+                assert span['ended'] and span['exc'] is not None
 
     def test_store_write_spans(self, uses_db: None) -> None:
         """The store write spans contain the execution pipeline that feeds them."""

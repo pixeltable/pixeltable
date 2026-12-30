@@ -6,6 +6,8 @@ from typing import IO
 
 import PIL.Image
 
+from pixeltable import exceptions as excs
+
 _WEBP_MODES = frozenset(['RGBA', 'RGBa'])
 _JPEG_MODES = frozenset(['L', 'RGB', 'RGBX', 'CMYK', 'YCbCr'])
 # PNG round-trips these modes, including their transparency; it would store mode I as I;16
@@ -24,12 +26,29 @@ def default_format(img: PIL.Image.Image) -> str:
     return 'tiff'
 
 
-def load(path: str) -> PIL.Image.Image:
-    """Return the decoded image stored in the file at path."""
-    img = PIL.Image.open(path)
-    # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
-    img.load()
-    return img
+def load(path: str, validate: bool = False) -> PIL.Image.Image:
+    """Return the decoded image stored in the file at path.
+
+    If validate is True, raise a RequestError for invalid content instead of Pillow's own exception.
+    """
+    try:
+        img = PIL.Image.open(path)
+        try:
+            # PIL.Image.open() reads only the file header. load() decodes the pixels now, on the calling thread.
+            img.load()
+        except Exception:
+            # load() leaves the file open when it fails, and Windows can't move or delete an open file
+            img.close()
+            raise
+        return img
+    except Exception as e:
+        # an OSError with an errno means that the file can't be read, which says nothing about its content
+        if not validate or (isinstance(e, OSError) and e.errno is not None):
+            raise
+        msg = f'Not a valid image: {path}'
+        if not isinstance(e, PIL.UnidentifiedImageError):
+            msg += f': {e}. Check that the file is complete, or re-encode it.'
+        raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, msg) from None
 
 
 def save(image: PIL.Image.Image, fp: str | Path | IO[bytes], format: str | None = None) -> None:

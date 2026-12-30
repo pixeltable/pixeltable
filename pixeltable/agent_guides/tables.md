@@ -105,6 +105,19 @@ docs.delete(where=docs.id == 3)
   in its views.
 - `batch_update()` matches rows by primary key.
 - `batch_update(if_not_exists='insert')` inserts the rows with unknown keys; `'ignore'` skips them.
+- `update()` and `batch_update()` take a media value in the same forms as `insert()`: a local path (`str` or
+  `pathlib.Path`), a URL, a `PIL.Image.Image`, or the bytes of an image.
+- With `media_validation='on_write'` (the default), `update()` and `batch_update()` fail on an invalid media file and
+  change no row.
+- With `'on_read'`, an invalid media file is an error only in the computed columns that read it. `update()` stores the
+  error; `batch_update()` fails if it recomputes such a column, even when the batch doesn't set the media column.
+- `update()` and `batch_update()` fail on a media URL that can't be downloaded, and change no row.
+- If the expression of a computed column raises, `batch_update()` fails and applies none of the rows; `update()` stores
+  the error, as an insert with `on_error='ignore'` does.
+- If a view's computed column raises, `insert()`, `update()` and `batch_update()` on the base table succeed, and the
+  view stores the error.
+- Known issue (PXT-1720): on a table in a `pxt://` database, `update()` doesn't upload a local file; pass a URL or
+  use `batch_update()`.
 - Each row inserted by `batch_update()` needs every non-nullable input column; a missing one raises
   `Missing required column(s)`, and `batch_update()` applies none of the rows.
 - `batch_update()` recomputes the dependent computed columns of every matched row, even when the new values equal the

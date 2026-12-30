@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import itertools
 import logging
+import tempfile
 import time
 import warnings
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Literal, Sequence
 from uuid import UUID
 
@@ -22,6 +25,10 @@ from pixeltable.exprs.inline_expr import InlineDict
 from pixeltable.func.iterator import GeneratingFunctionCall
 from pixeltable.metadata import schema
 from pixeltable.runtime import get_runtime
+from pixeltable.utils import parse_local_file_path
+from pixeltable.utils.filecache import FileCache
+from pixeltable.utils.http import redact_url
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps
 
 from .column import Column
@@ -1465,28 +1472,31 @@ class TableVersion:
 
         assert self.is_mutable
 
-        update_spec = self._validate_update_spec(value_spec, allow_pk=False, allow_exprs=True, allow_media=True)
+        update_spec = self._validate_update_spec(value_spec, allow_pk=False, allow_exprs=True)
         if where is not None:
             self._validate_where_clause(where, error_prefix='`where` argument')
 
-        with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
-            update_plan = Planner.create_update_plan(
-                self.path, update_targets=update_spec, recompute_targets=[], where=where, return_rows=return_rows
-            )
-            telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
+        update_plan: UpdatePlan
+        result: UpdateStatus
+        with self._local_media_files([update_spec]):
+            with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
+                update_plan = Planner.create_update_plan(
+                    self.path, update_targets=update_spec, recompute_targets=[], where=where, return_rows=return_rows
+                )
+                telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
-        propagate = ViewPropagationInfo(
-            updated_cols=update_plan.updated_cols,
-            recomputed_cols=update_plan.recomputed_cols,
-            first_inserted_rowid=None,
-            timestamp=time.time(),
-        )
-        if self.is_data_versioned:
-            self.bump_version(propagate.timestamp, bump_schema_version=False)
-        result = self._update_rows(update_plan, return_rows=return_rows)
-        if self.is_data_versioned:
-            result += self._propagate_to_views([self.version], propagate)
-            self._record_version(result)
+            propagate = ViewPropagationInfo(
+                updated_cols=update_plan.updated_cols,
+                recomputed_cols=update_plan.recomputed_cols,
+                first_inserted_rowid=None,
+                timestamp=time.time(),
+            )
+            if self.is_data_versioned:
+                self.bump_version(propagate.timestamp, bump_schema_version=False)
+            result = self._update_rows(update_plan, return_rows=return_rows)
+            if self.is_data_versioned:
+                result += self._propagate_to_views([self.version], propagate)
+                self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
         )
@@ -1516,57 +1526,126 @@ class TableVersion:
         # if we do lookups of rowids, we must have one for each row in the batch
         assert len(rowids) == 0 or len(rowids) == len(batch)
 
-        with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
-            update_plan = Planner.create_batch_update_plan(self.path, batch, rowids, return_rows=return_rows)
-            telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
+        update_plan: UpdatePlan
+        result: UpdateStatus
+        with self._local_media_files(batch):
+            with telemetry.span('pixeltable.plan.create', level=telemetry.DEBUG) as plan_span:
+                update_plan = Planner.create_batch_update_plan(self.path, batch, rowids, return_rows=return_rows)
+                telemetry.add_attrs(plan_span, **telemetry_schemas.PlanAttrs(nodes=_plan_node_names(update_plan.root)))
 
-        timestamp = time.time()
-        if self.is_data_versioned:
-            self.bump_version(timestamp, bump_schema_version=False)
-        result = self._update_rows(update_plan, return_rows=return_rows)
-
-        assert update_plan.row_update_node is not None
-        unmatched_rows = update_plan.row_update_node.unmatched_rows()
-        insert_plan: exec.ExecNode | None = None
-        if len(unmatched_rows) > 0:
-            if error_if_not_exists:
-                raise excs.NotFoundError(
-                    excs.ErrorCode.ROW_NOT_FOUND,
-                    f"batch_update(): {len(unmatched_rows)} row(s) not found. Pass `if_not_exists='insert'` to "
-                    "insert them, or `if_not_exists='ignore'` to skip them.",
-                )
-            if insert_if_not_exists:
-                if not self.is_insertable:
-                    raise excs.RequestError(
-                        excs.ErrorCode.UNSUPPORTED_OPERATION, f'batch_update(): cannot insert into {self.display_str()}'
-                    )
-                Planner.check_required_input_columns(self.path, unmatched_rows, None)
-                insert_plan = self._create_insert_plan(
-                    unmatched_rows, None, fail_on_exception=False, skip_existing_keys=False
-                )
-
-        with get_runtime().report_progress():
-            first_inserted_rowid: int | None = None
-            if insert_plan is not None:
-                new_rowids: Iterator[int] | None = None
-                if self.is_data_versioned:
-                    first_inserted_rowid, new_rowids = self._new_rowids()
-                result += self._insert_rows(insert_plan, rowids=new_rowids, return_rows=return_rows)
+            timestamp = time.time()
             if self.is_data_versioned:
-                propagate = ViewPropagationInfo(
-                    updated_cols=update_plan.updated_cols,
-                    recomputed_cols=update_plan.recomputed_cols,
-                    first_inserted_rowid=first_inserted_rowid,
-                    timestamp=timestamp,
-                )
-                result += self._propagate_to_views([self.version], propagate)
-                self._record_version(result)
+                self.bump_version(timestamp, bump_schema_version=False)
+            result = self._update_rows(update_plan, return_rows=return_rows)
+
+            assert update_plan.row_update_node is not None
+            unmatched_rows = update_plan.row_update_node.unmatched_rows()
+            insert_plan: exec.ExecNode | None = None
+            if len(unmatched_rows) > 0:
+                if error_if_not_exists:
+                    raise excs.NotFoundError(
+                        excs.ErrorCode.ROW_NOT_FOUND,
+                        f"batch_update(): {len(unmatched_rows)} row(s) not found. Pass `if_not_exists='insert'` to "
+                        "insert them, or `if_not_exists='ignore'` to skip them.",
+                    )
+                if insert_if_not_exists:
+                    if not self.is_insertable:
+                        raise excs.RequestError(
+                            excs.ErrorCode.UNSUPPORTED_OPERATION,
+                            f'batch_update(): cannot insert into {self.display_str()}',
+                        )
+                    Planner.check_required_input_columns(self.path, unmatched_rows, None)
+                    insert_plan = self._create_insert_plan(
+                        unmatched_rows, None, fail_on_exception=True, skip_existing_keys=False
+                    )
+
+            with get_runtime().report_progress():
+                first_inserted_rowid: int | None = None
+                if insert_plan is not None:
+                    new_rowids: Iterator[int] | None = None
+                    if self.is_data_versioned:
+                        first_inserted_rowid, new_rowids = self._new_rowids()
+                    result += self._insert_rows(
+                        insert_plan, rowids=new_rowids, abort_on_exc=True, return_rows=return_rows
+                    )
+                if self.is_data_versioned:
+                    propagate = ViewPropagationInfo(
+                        updated_cols=update_plan.updated_cols,
+                        recomputed_cols=update_plan.recomputed_cols,
+                        first_inserted_rowid=first_inserted_rowid,
+                        timestamp=timestamp,
+                    )
+                    result += self._propagate_to_views([self.version], propagate)
+                    self._record_version(result)
         return result + UpdateStatus(
             updated_cols=[c.qualified_name for c in update_plan.updated_cols if c.is_stored and c.name is not None]
         )
 
+    @contextlib.contextmanager
+    def _local_media_files(self, update_specs: list[dict[Column, exprs.Expr]]) -> Iterator[None]:
+        """Make each constant media value of update_specs available as a local file while the context is active.
+
+        Replaces image bytes with the path of a temporary file, and downloads URLs into the FileCache. Raises an error
+        if a download fails, or if a value of a column with on-write validation is invalid.
+        """
+        cols_by_url: dict[str, list[Column]] = {}  # key: URL or local path
+        media_literals: list[exprs.Literal] = []  # the media values that are URLs or local paths
+        display_names: dict[str, str] = {}  # URL or local path -> description of the file in an error message
+        # Not in the TempStore: ObjectStoreSaveNode moves a TempStore file, but all rows of an update() need the file.
+        # ignore_cleanup_errors: Windows can't delete an open file, and Pillow keeps the file of an animated image open.
+        with tempfile.TemporaryDirectory(prefix='pxt_', ignore_cleanup_errors=True) as tmp_dir:
+            for spec in update_specs:
+                for col, val_expr in spec.items():
+                    if not col.col_type.is_media_type() or not isinstance(val_expr, exprs.Literal):
+                        continue
+                    val = val_expr.val
+                    if col.col_type.is_image_type() and isinstance(val, bytes):
+                        tmp_path: str
+                        with tempfile.NamedTemporaryFile(dir=tmp_dir, delete=False) as tmp_file:
+                            tmp_file.write(val)
+                            tmp_path = tmp_file.name
+                        display_names[tmp_path] = f'{len(val)} bytes'
+                        val = tmp_path
+                        spec[col] = exprs.Literal(val, col.col_type)
+                    elif isinstance(val, str):
+                        media_literals.append(val_expr)
+                    if isinstance(val, str):
+                        cols = cols_by_url.setdefault(val, [])
+                        if col not in cols:
+                            cols.append(col)
+
+            local_paths: dict[str, Path] = {}
+            remote_urls: dict[str, int] = {}  # URL -> id of the first column that receives it
+            for url, cols in cols_by_url.items():
+                local_path = parse_local_file_path(url)
+                if local_path is None:
+                    remote_urls[url] = cols[0].id
+                    display_names[url] = redact_url(url)
+                else:
+                    local_paths[url] = local_path
+                    display_names.setdefault(url, str(local_path))
+            local_paths.update(FileCache.get().fetch(remote_urls, self.id, self.name))
+            for literal in media_literals:
+                if literal.val in remote_urls:
+                    literal.file_path = str(local_paths[literal.val])
+
+            # validation runs on this thread: concurrent decoding of audio files is slower than sequential
+            for url, cols in cols_by_url.items():
+                path = str(local_paths[url])
+                validated_types: set[ts.ColumnType.Type] = set()
+                for col in cols:
+                    if col.media_validation != MediaValidation.ON_WRITE or col.col_type.type_enum in validated_types:
+                        continue
+                    try:
+                        col.col_type.validate_media(path)
+                    except excs.Error as e:
+                        msg = replace_paths(e.message, {path: display_names[url]})
+                        raise e.with_message(f'Column {col.name!r}: {msg}') from None
+                    validated_types.add(col.col_type.type_enum)
+            yield
+
     def _validate_update_spec(
-        self, value_spec: dict[str, Any], allow_pk: bool, allow_exprs: bool, allow_media: bool
+        self, value_spec: dict[str, Any], allow_pk: bool, allow_exprs: bool
     ) -> dict[Column, exprs.Expr]:
         update_targets: dict[Column, exprs.Expr] = {}
         for raw_col_name in value_spec:
@@ -1609,11 +1688,6 @@ class TableVersion:
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Column {col_name!r} is a primary key column and cannot be updated',
                 )
-            if col.col_type.is_media_type() and not allow_media:
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    f'batch_update() cannot update the media column {col_name!r}; use update() with `where=` instead.',
-                )
 
             # make sure that the value is compatible with the column type, whose dict schemas are closed on update
             closed_type = col.col_type.with_closed_dicts()
@@ -1622,6 +1696,12 @@ class TableVersion:
                 # check if this is a literal
                 value_expr = exprs.Literal(val, col_type=closed_type)
             except TypeError as exc:
+                if col.col_type.is_media_type() and isinstance(val, (str, Path)):
+                    path = parse_local_file_path(str(val))
+                    if path is not None and not path.is_file():
+                        raise excs.RequestError(
+                            excs.ErrorCode.UNSUPPORTED_OPERATION, f'Column {col_name!r}: file not found: {path}'
+                        ) from None
                 if not allow_exprs:
                     raise excs.RequestError(
                         excs.ErrorCode.UNSUPPORTED_OPERATION,

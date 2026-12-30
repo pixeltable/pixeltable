@@ -42,7 +42,7 @@ class RowUpdateNode(ExecNode):
         all_col_slot_idxs = {
             col_ref.col: col_ref.slot_idx
             for col_ref in row_builder.unique_exprs
-            if isinstance(col_ref, exprs.ColumnRef)
+            if isinstance(col_ref, exprs.ColumnRef) and not col_ref.perform_validation
         }
         # all update target columns should have assigned slot idxs
         assert all(col in all_col_slot_idxs for col in col_vals_batch[0])

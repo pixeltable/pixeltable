@@ -16,6 +16,8 @@ from requests.adapters import HTTPAdapter, Retry
 from tenacity import retry_if_exception
 from urllib3.connection import HTTPConnection
 
+from pixeltable import exceptions as excs, telemetry, telemetry_schemas
+
 _logger = logging.getLogger(__name__)
 
 # maximum number of connections kept open per host, sized for concurrent calls from multiple threads
@@ -310,6 +312,30 @@ def fetch_url(url: str, allow_local_file: bool = False) -> Path:
     _logger.debug(f'Downloaded {safe_url} to {tmp_path}')
 
     return tmp_path
+
+
+# number of threads that download media files for one operation
+MAX_MEDIA_DOWNLOAD_WORKERS = 15
+
+
+def download_media(url: str) -> Path:
+    """Fetches the media file at a remote URL into the TempStore and returns its path.
+
+    A failure raises ExternalServiceError with the redacted URL and the type of the original error, whose message can
+    contain a signed URL.
+    """
+    safe_url = redact_url(url)
+    with telemetry.span(
+        'pixeltable.media.fetch', level=telemetry.DEBUG, **telemetry_schemas.MediaFetchAttrs(url=safe_url)
+    ) as fetch_span:
+        try:
+            tmp_path = fetch_url(url)
+            telemetry.add_attrs(fetch_span, **telemetry_schemas.MediaFetchAttrs(bytes=tmp_path.stat().st_size))
+            return tmp_path
+        except Exception as e:
+            raise excs.ExternalServiceError(
+                excs.ErrorCode.PROVIDER_ERROR, f'Failed to download {safe_url}: {type(e).__name__}'
+            ) from None
 
 
 def parse_duration_str(duration_str: str) -> float | None:

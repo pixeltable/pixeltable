@@ -37,6 +37,7 @@ from pixeltable.io.data_sources import SqlDataSource
 from pixeltable.row import RowBatch
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.local_store import TempStore
+from pixeltable.utils.misc import replace_paths
 from pixeltable.utils.object_stores import ObjectOps, home_bucket_uri
 
 from . import proxy_protocol
@@ -112,9 +113,9 @@ def _handle(request_json: str | bytes, request_parts: list[bytes], *, include_er
             _logger.info('Error detail handling %s.%s:\n%s', request.class_name, request.method, e.detail)
         _logger.info('%s.%s error (%.2fs)', request.class_name, request.method, time.monotonic() - t0)
         error_dict = e.to_dict(with_detail=include_error_detail)
-        error_dict['message'] = _restore_upload_names(error_dict['message'], request._uploaded_names)
+        error_dict['message'] = replace_paths(error_dict['message'], request._uploaded_names)
         if 'cause' in error_dict:
-            error_dict['cause'] = _restore_upload_names(error_dict['cause'], request._uploaded_names)
+            error_dict['cause'] = replace_paths(error_dict['cause'], request._uploaded_names)
         return _encode_response({'error': error_dict})
 
     except ProhibitedWriteError as e:
@@ -308,13 +309,6 @@ def _convert_result(key: tuple[str, str], result: Any) -> Any:
     """Apply this method's registered output converter (if any) to prepare its result for the wire."""
     converter = _RESULT_CONVERTERS.get(key)
     return result if converter is None else converter(result)
-
-
-def _restore_upload_names(text: str, uploaded_names: dict[str, str]) -> str:
-    """Replace any uploaded-file temp path in text with the client's original filename."""
-    for temp_path, original_name in uploaded_names.items():
-        text = text.replace(temp_path, original_name)
-    return text
 
 
 def _deserialize_args(request: ProxyRequest) -> dict:

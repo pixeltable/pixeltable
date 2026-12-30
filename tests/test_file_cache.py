@@ -1,16 +1,19 @@
 import os
 import platform
+import re
 import warnings
 from collections import OrderedDict
+from pathlib import Path
 
 import pytest
 
 import pixeltable as pxt
 from pixeltable.env import Env
 from pixeltable.utils.filecache import FileCache
+from pixeltable.utils.local_store import TempStore
 
 from .conftest import SampleFileServer
-from .utils import get_image_files
+from .utils import get_image_files, pxt_raises
 
 pytestmark = pytest.mark.db_roots('local', reason='inspects local FileCache internals')
 
@@ -84,6 +87,40 @@ class TestFileCache:
             t.insert({'index': len(image_files) + n, 'image': image_urls[n]} for n in range(10, 15))
         # Check that we saw the warning exactly once
         assert sum(r.category is pxt.PixeltableWarning for r in record) == 1
+
+    def test_batch_update_full_cache(self, uses_db: None, sample_file_server: SampleFileServer) -> None:
+        """An update whose files don't fit into the cache fails and leaves no temporary files."""
+        fc = FileCache.get()
+        fc.clear()
+        t = pxt.create_table('images', {'id': pxt.Int, 'image': pxt.Image | None}, primary_key='id')
+        t.insert({'id': i} for i in range(5))
+        num_tmp_files = TempStore.count()
+        fc.set_capacity(1)
+        with pxt_raises(pxt.ErrorCode.FILE_CACHE_FULL, match='The file cache .* is too small'):
+            t.batch_update(
+                {'id': i, 'image': sample_file_server.url(file)} for i, file in enumerate(get_image_files()[:5])
+            )
+        assert TempStore.count() == num_tmp_files
+        assert t.where(t.image != None).count() == 0
+
+    def test_relative_cache_dir(
+        self, uses_db: None, sample_file_server: SampleFileServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The error for an invalid file contains its URL, even if PIXELTABLE_HOME is a relative path."""
+        FileCache.get().clear()
+        url = sample_file_server.url(get_image_files(include_bad_image=True)[0])
+        t = pxt.create_table('images', {'id': pxt.Int, 'image': pxt.Image | None}, primary_key='id')
+        t.insert([{'id': 0}])
+        cache_dir = Env.get().file_cache_dir
+        monkeypatch.chdir(cache_dir.parent)
+        monkeypatch.setattr(Env.get(), '_file_cache_dir', Path(cache_dir.name))
+        msg = f"Column 'image': Not a valid image: {re.escape(url)}"
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=msg):
+            t.insert([{'id': 1, 'image': url}])
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=msg):
+            t.update({'image': url})
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=msg):
+            t.batch_update([{'id': 0, 'image': url}])
 
     def test_eviction_warning_as_error(self, uses_db: None) -> None:
         """With warnings as errors, a re-download warning fails only the operation that triggered it."""

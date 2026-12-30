@@ -2,6 +2,7 @@ import datetime
 import enum
 import errno
 import functools
+import io
 import json
 import math
 import operator
@@ -120,6 +121,21 @@ def reciprocal(n: int) -> float:
 @pxt.udf
 def halve(x: float) -> float:
     return x / 2
+
+
+@pxt.udf
+def os_path_size(path: str) -> int:
+    return os.path.getsize(path)
+
+
+@pxt.udf
+def video_size(video: pxt.Video) -> int:
+    return os.path.getsize(video)
+
+
+@pxt.udf
+def document_size(doc: pxt.Document) -> int:
+    return os.path.getsize(doc)
 
 
 @pxt.udf
@@ -2543,6 +2559,45 @@ class TestTable:
         rows = [{'media': r['img'], 'is_bad_media': r['is_bad_image']} for r in rows]
         self.check_bad_media(p, rows, pxt.Image, validate_local_path=False)
 
+        # with on_read validation, the error properties don't need the image in the select list
+        t = pxt.create_table(p('on_read'), {'id': pxt.Int, 'img': pxt.Image | None}, media_validation='on_read')
+        t.insert([{'id': 0, 'img': get_image_files()[0]}, {'id': 1, 'img': get_image_files(include_bad_image=True)[0]}])
+        res = t.select(msg=t.img.errormsg, err=t.img.errortype).order_by(t.id).collect()
+        assert res[0] == {'msg': None, 'err': None}
+        assert 'Not a valid image' in res[1]['msg'] and res[1]['err'] == 'RequestError'
+        assert t.where(t.img.errortype != None).select(t.id).collect()['id'] == [1]
+
+    def test_validate_truncated_image(self, db_root: DatabaseRoot, tmp_path: Path) -> None:
+        """An image with a valid header and incomplete pixel data is invalid."""
+        p = db_root.make_catalog_path
+        img_path = get_image_files()[0]
+        truncated_path = tmp_path / 'truncated.jpg'
+        truncated_path.write_bytes(Path(img_path).read_bytes()[:-1000])
+        msg = 'Not a valid image: .*: image file is truncated .* Check that the file is complete'
+
+        t = pxt.create_table(p('on_write'), {'img': pxt.Image | None}, media_validation='on_write')
+        t.add_computed_column(w=t.img.width)
+        for val in (str(truncated_path), truncated_path.read_bytes()):
+            with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': {msg}"):
+                t.insert([{'img': img_path}, {'img': val}])
+        assert t.count() == 0
+        status = t.insert([{'img': str(truncated_path)}], on_error='ignore')
+        assert status.num_excs == 2
+        row = t.select(t.img, t.w, msg=t.img.errormsg).collect()[0]
+        assert row['img'] is None and row['w'] is None
+        assert re.match(msg, row['msg']) is not None
+
+        t = pxt.create_table(p('on_read'), {'id': pxt.Int, 'img': pxt.Image | None}, media_validation='on_read')
+        validate_update_status(t.insert([{'id': 0, 'img': img_path}, {'id': 1, 'img': str(truncated_path)}]))
+        rows = t.select(t.img, msg=t.img.errormsg, err=t.img.errortype).order_by(t.id).collect()
+        assert rows[0]['img'].size == PIL.Image.open(img_path).size
+        assert rows[0]['msg'] is None and rows[0]['err'] is None
+        assert rows[1]['img'] is None and rows[1]['err'] == 'RequestError'
+        assert re.match(msg, rows[1]['msg']) is not None
+        # the error properties also work without the image in the select list
+        assert re.match(msg, t.where(t.id == 1).select(msg=t.img.errormsg).collect()[0]['msg']) is not None
+        assert t.where(t.img.errortype != None).select(t.id).collect()['id'] == [1]
+
     def test_validate_video(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path
         files = get_video_files(include_bad_video=True)
@@ -3122,11 +3177,13 @@ class TestTable:
         # update every type with a literal
         test_cases = [
             ('c1', 'new string'),
+            ('c1', Path('a.txt')),
             # TODO: ('c1n', None),
             ('c3', -1.0),
             ('c4', True),
             ('c5', datetime.datetime.now()),
             ('c6', [{'x': 1, 'y': 2}]),
+            ('c6', {'path': Path('a.txt')}),
         ]
         count = t.count()
         for col_name, literal in test_cases:
@@ -3591,6 +3648,423 @@ class TestTable:
         assert status.cols_with_excs == ['op_update.inv']
         assert t.where(t.inv.errortype != None).count() == 1
         assert t.where(t.id == 0).collect()[0]['inv'] == 0.1
+
+        # batch_update() fails on an error in a recomputed column and changes no row
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'reciprocal.* encountered exception ZeroDivisionError'
+        ):
+            t.batch_update([{'id': 0, 'val': 0}])
+        assert t.where(t.id == 0).collect()[0]['inv'] == 0.1
+
+        # the same error in an inserted row also undoes the update of the existing row
+        num_rows = t.count()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'reciprocal.* encountered exception ZeroDivisionError'
+        ):
+            t.batch_update([{'id': 0, 'val': 5}, {'id': 1000, 'val': 0}], if_not_exists='insert')
+        assert t.count() == num_rows
+        assert t.where(t.id == 0).collect()[0]['inv'] == 0.1
+
+        # an error in a view's computed column is stored in the view
+        if is_data_versioned:  # TODO(PXT-1101): update operational tables with views
+            t.drop_column('inv')
+            t.update({'val': 1}, where=t.id == 3)
+            v = pxt.create_view(p('op_update_view'), t)
+            v.add_computed_column(inv=reciprocal(v.val))
+            status = t.batch_update([{'id': 0, 'val': 0}, {'id': 1000, 'val': 0}], if_not_exists='insert')
+            assert status.num_excs == 2
+            assert status.cols_with_excs == ['op_update_view.inv']
+            assert t.where(t.val == 0).select(t.id).order_by(t.id).collect()['id'] == [0, 1000]
+            assert v.where(v.inv.errortype != None).select(v.id).order_by(v.id).collect()['id'] == [0, 1000]
+
+    @pytest.mark.parametrize('method', ['update', 'batch_update'])
+    @pytest.mark.parametrize('media_validation', ['on_write', 'on_read'])
+    def test_update_media(
+        self,
+        db_root: DatabaseRoot,
+        sample_file_server: SampleFileServer,
+        is_data_versioned: bool,
+        method: Literal['update', 'batch_update'],
+        media_validation: Literal['on_write', 'on_read'],
+    ) -> None:
+        """Updating a media column stores each kind of value and recomputes the columns computed from it."""
+        p = db_root.make_catalog_path
+        img_path = get_image_files()[0]
+        img_size = PIL.Image.open(img_path).size
+        url_img_path = next(f for f in get_image_files() if PIL.Image.open(f).size != img_size)
+        url_img_size = PIL.Image.open(url_img_path).size
+        img_url = sample_file_server.url(url_img_path, db_root)
+        t = pxt.create_table(
+            p('media_update'),
+            {'id': pxt.Int, 'img': pxt.Image | None, 'n': pxt.Int},
+            primary_key='id',
+            media_validation=media_validation,
+            _is_data_versioned=is_data_versioned,
+        )
+        t.add_computed_column(w=t.img.width)
+        t.add_computed_column(wn=t.img.width * t.n)
+        t.insert([{'id': 0, 'img': img_path, 'n': 1}])
+        # an operational table with views can't be updated yet (PXT-1101)
+        v = pxt.create_view(p('media_view'), t) if is_data_versioned else None
+        if v is not None:
+            v.add_computed_column(vw=v.img.width)
+
+        def update_row(**vals: Any) -> pxt.UpdateStatus:
+            if method == 'update':
+                return t.update(vals, where=t.id == 0, return_rows=True)
+            return t.batch_update([{'id': 0, **vals}], return_rows=True)
+
+        png_bytes = io.BytesIO()
+        PIL.Image.new('RGB', (31, 17)).save(png_bytes, format='PNG')
+        # Pillow keeps the file of an animated image open after decoding the first frame
+        gif_bytes = io.BytesIO()
+        frames = [PIL.Image.new('RGB', (19, 13), color) for color in ('red', 'blue')]
+        frames[0].save(gif_bytes, format='GIF', save_all=True, append_images=frames[1:])
+        # each new value with the size of its image
+        new_vals: list[tuple[Any, tuple[int, int] | None]] = [
+            (img_url, url_img_size),
+            (PIL.Image.new('RGB', (23, 29)), (23, 29)),
+            (png_bytes.getvalue(), (31, 17)),
+            (gif_bytes.getvalue(), (19, 13)),
+            (None, None),
+        ]
+        if db_root.id == 'local' or method == 'batch_update':
+            # TODO(PXT-1720): proxy and hosted update() uploads local files
+            new_vals[1:1] = [(img_path, img_size), (Path(url_img_path), url_img_size)]
+        prev_size: tuple[int, int] | None = img_size
+        for val, size in new_vals:
+            version_before = t.get_metadata()['version']
+            status = update_row(img=val)
+            validate_update_status(status, expected_row_counts=RowCountStats(updated_rows=1))
+            width = None if size is None else size[0]
+            assert status.rows is not None and status.rows[0]['w'] == width
+            row = t.select(t.img, t.w, t.wn).collect()[0]
+            if size is None:
+                assert row == {'img': None, 'w': None, 'wn': None}
+            else:
+                assert row['img'].size == size
+                assert row['w'] == row['wn'] == width
+            if v is not None:
+                assert v.select(v.vw).collect()[0]['vw'] == width
+            if is_data_versioned:
+                prev = pxt.get_table(p(f'media_update:{version_before}'))
+                assert prev.select(prev.img).collect()[0]['img'].size == prev_size
+            prev_size = size
+
+        # the columns computed from a stored URL read the downloaded file
+        t.add_computed_column(url=t.img.fileurl)
+        update_row(img=img_url)
+        assert t.select(t.url).collect()[0]['url'] == img_url
+        validate_update_status(update_row(n=2), expected_row_counts=RowCountStats(updated_rows=1))
+        assert t.select(t.wn).collect()[0]['wn'] == 2 * url_img_size[0]
+
+        bad_img_path = get_image_files(include_bad_image=True)[0]
+        bad_img_url = sample_file_server.url(bad_img_path, db_root)
+        missing_url = sample_file_server.url('tests/data/missing.jpg', db_root)
+        with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match=f'Failed to download {re.escape(missing_url)}'):
+            update_row(img=missing_url)
+        bad_vals: list[tuple[Any, str]] = [
+            (f'{bad_img_url}?token=abc', 'Not a valid image'),
+            (Path(bad_img_path).read_bytes(), 'Not a valid image'),
+        ]
+        if media_validation == 'on_write':
+            # the error message has the URL without its query, which can contain a credential
+            bad_vals = [
+                (f'{bad_img_url}?token=abc', f'Not a valid image: {re.escape(bad_img_url)}$'),
+                (Path(bad_img_path).read_bytes(), r'Not a valid image: \d+ bytes$'),
+            ]
+        # Pillow opens a truncated JPEG file and fails to decode it, but can't open a truncated WebP file
+        webp_bytes = io.BytesIO()
+        PIL.Image.open(img_path).save(webp_bytes, format='WEBP')
+        bad_vals += [
+            (Path(img_path).read_bytes()[:-1000], 'Not a valid image: .*: image file is truncated'),
+            (webp_bytes.getvalue()[:-1000], 'Not a valid image: .*: could not create decoder object'),
+        ]
+        if media_validation == 'on_write' or method == 'batch_update':
+            # with on_read validation, the error is in a computed column that reads the image
+            err_col = 'img' if media_validation == 'on_write' else '(w|wn|url)'
+            for bad_val, msg in bad_vals:
+                with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column '{err_col}': {msg}"):
+                    update_row(img=bad_val)
+            if media_validation == 'on_write':
+                # insert() refers to the file in the same way
+                bad_url, msg = bad_vals[0]
+                with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': {msg}"):
+                    t.insert([{'id': 1, 'img': bad_url, 'n': 1}])
+            assert t.select(t.url, t.w).collect()[0] == {'url': img_url, 'w': url_img_size[0]}
+            if media_validation == 'on_read':
+                # a computed column that reads an invalid stored file also fails an update of another column
+                t.insert([{'id': 1, 'img': bad_img_url, 'n': 1}], on_error='ignore')
+                with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column '(w|wn|url)': Not a valid image"):
+                    t.batch_update([{'id': 1, 'n': 2}])
+                assert t.where(t.id == 1).select(t.n).collect()[0] == {'n': 1}
+        else:
+            # update() stores the error in the columns computed from an invalid file
+            for bad_val, msg in bad_vals:
+                status = update_row(img=bad_val)
+                assert status.num_excs > 0
+                row = t.select(t.img.errormsg, t.w.errormsg).collect()[0]
+                assert re.match(msg, row['img_errormsg']) is not None
+                assert re.match(msg, row['w_errormsg']) is not None
+
+    def test_update_media_old_value(
+        self, db_root: DatabaseRoot, sample_file_server: SampleFileServer, is_data_versioned: bool
+    ) -> None:
+        """An update value computed from a media column reads that column's old value."""
+        p = db_root.make_catalog_path
+        img_urls = [sample_file_server.url(f, db_root) for f in get_image_files()[:3]]
+        t = pxt.create_table(
+            p('media_update'),
+            {
+                'id': pxt.Int,
+                'img': pxt.Image,
+                'img2': pxt.Image,
+                'prev_url': pxt.String | None,
+                'prev_w': pxt.Int | None,
+            },
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.add_computed_column(url=t.img.fileurl)
+        t.add_computed_column(w=t.img.width)
+        t.insert([{'id': 0, 'img': img_urls[0], 'img2': img_urls[2]}])
+
+        new_vals = {'img': img_urls[1], 'prev_url': t.img.fileurl, 'prev_w': t.img.width}
+        validate_update_status(t.update(new_vals), expected_rows=1)
+        widths = [PIL.Image.open(f).width for f in get_image_files()[:3]]
+        assert t.select(t.url, t.w, t.prev_url, t.prev_w).collect()[0] == {
+            'url': img_urls[1],
+            'w': widths[1],
+            'prev_url': img_urls[0],
+            'prev_w': widths[0],
+        }
+
+        # a value copied from another media column has that column's URL
+        validate_update_status(t.update({'img': t.img2}), expected_rows=1)
+        assert t.select(t.url, t.w).collect()[0] == {'url': img_urls[2], 'w': widths[2]}
+
+        # fileurl is evaluated before the image of a function call is stored
+        validate_update_status(t.update({'img': t.img2.resize((10, 20))}), expected_rows=1)
+        assert t.select(t.url, t.w).collect()[0] == {'url': None, 'w': 10}
+
+    @pytest.mark.parametrize('method', ['update', 'batch_update'])
+    def test_update_video_and_document(
+        self,
+        db_root: DatabaseRoot,
+        sample_file_server: SampleFileServer,
+        is_data_versioned: bool,
+        method: Literal['update', 'batch_update'],
+    ) -> None:
+        """Updating a video or document column stores the new file and recomputes the columns computed from it."""
+        p = db_root.make_catalog_path
+        video_paths = get_video_files(include_vfr=False, include_mpgs=False)[:2]
+        doc_paths = [f for f in get_documents() if f.endswith('.pdf')][:2]
+        t = pxt.create_table(
+            p('media_update'),
+            {'id': pxt.Int, 'video': pxt.Video | None, 'doc': pxt.Document | None},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.add_computed_column(video_size=video_size(t.video))
+        t.add_computed_column(doc_size=document_size(t.doc))
+        t.insert([{'id': 0, 'video': video_paths[0], 'doc': doc_paths[0]}])
+
+        def update_row(**vals: Any) -> pxt.UpdateStatus:
+            if method == 'update':
+                return t.update(vals, where=t.id == 0)
+            return t.batch_update([{'id': 0, **vals}])
+
+        # each pair of new values with the paths of their files
+        new_vals: list[tuple[str, str, str, str]] = [
+            (
+                sample_file_server.url(video_paths[1], db_root),
+                video_paths[1],
+                sample_file_server.url(doc_paths[1], db_root),
+                doc_paths[1],
+            )
+        ]
+        if db_root.id == 'local' or method == 'batch_update':
+            # TODO(PXT-1720): proxy and hosted update() uploads local files
+            new_vals.append((video_paths[0], video_paths[0], doc_paths[0], doc_paths[0]))
+        for video, video_path, doc, doc_path in new_vals:
+            validate_update_status(update_row(video=video, doc=doc), expected_rows=1)
+            row = t.select(t.video_size, t.doc_size).collect()[0]
+            assert row == {'video_size': os.path.getsize(video_path), 'doc_size': os.path.getsize(doc_path)}
+        validate_update_status(update_row(video=None, doc=None), expected_rows=1)
+        assert t.select(t.video_size, t.doc_size).collect()[0] == {'video_size': None, 'doc_size': None}
+
+        bad_video = next(f for f in get_video_files(include_bad_video=True) if 'bad_video' in f)
+        bad_video_url = sample_file_server.url(bad_video, db_root)
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'video': Not a valid video: {re.escape(bad_video_url)}"
+        ):
+            update_row(video=bad_video_url)
+        # an image is not a document
+        bad_doc_url = sample_file_server.url(get_image_files()[0], db_root)
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_DATA_FORMAT,
+            match=f"Column 'doc': Unrecognized document format: {re.escape(bad_doc_url)}",
+        ):
+            update_row(doc=bad_doc_url)
+        assert t.select(t.video_size, t.doc_size).collect()[0] == {'video_size': None, 'doc_size': None}
+
+    def test_media_relative_path(self, db_root: DatabaseRoot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A relative path refers to a file in the client's working directory."""
+        p = db_root.make_catalog_path
+        sizes = {'a.png': (31, 17), 'b.png': (23, 29)}
+        for name, size in sizes.items():
+            PIL.Image.new('RGB', size).save(tmp_path / name)
+        t = pxt.create_table(p('relative_path'), {'id': pxt.Int, 'img': pxt.Image | None}, primary_key='id')
+        t.add_computed_column(w=t.img.width)
+        monkeypatch.chdir(tmp_path)
+        for i, path_type in enumerate((str, Path)):
+            t.insert([{'id': i, 'img': path_type('a.png')}])
+            assert t.where(t.id == i).select(t.w).collect()[0] == {'w': 31}
+            t.batch_update([{'id': i, 'img': path_type('b.png')}])
+            assert t.where(t.id == i).select(t.w).collect()[0] == {'w': 23}
+            assert t.compute([{'id': i, 'img': path_type('a.png')}])[0]['w'] == 31
+
+    @pytest.mark.db_roots('local', reason='reads local paths')
+    @pytest.mark.parametrize('method', ['update', 'batch_update'])
+    def test_update_media_files(
+        self,
+        db_root: DatabaseRoot,
+        sample_file_server: SampleFileServer,
+        is_data_versioned: bool,
+        method: Literal['update', 'batch_update'],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Several rows and columns can receive the same image, and computed columns read its local path."""
+        # a system temp directory without the files of other processes
+        monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+
+        def count_tmp_files() -> int:
+            return sum(path.is_file() for tmp_dir in (Env.get().tmp_dir, tmp_path) for path in tmp_dir.rglob('*'))
+
+        img_path = get_image_files()[0]
+        img_size = PIL.Image.open(img_path).size
+        img_url = sample_file_server.url(img_path, db_root)
+        t = pxt.create_table(
+            'media_files',
+            {'id': pxt.Int, 'img1': pxt.Image | None, 'img2': pxt.Image | None, 'doc': pxt.Document | None},
+            primary_key='id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.add_computed_column(size=os_path_size(t.img1.localpath))
+        t.insert([{'id': i, 'img1': None, 'img2': None} for i in range(3)])
+
+        status: pxt.UpdateStatus
+        for val in (Path(img_path).read_bytes(), img_path, img_url, None):
+            if method == 'update':
+                status = t.update({'img1': val, 'img2': val})
+            else:
+                status = t.batch_update([{'id': i, 'img1': val, 'img2': val} for i in range(3)])
+            validate_update_status(status, expected_rows=3)
+            for row in t.select(t.img1, t.img2, t.size).collect():
+                if val is None:
+                    assert all(v is None for v in row.values())
+                    continue
+                assert row['img1'].size == row['img2'].size == img_size
+                assert row['size'] == os.path.getsize(img_path)
+        # a file that is valid for one column can be invalid for a column of another type
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column 'doc': Unrecognized document format"):
+            if method == 'update':
+                t.update({'img1': img_path, 'img2': img_path, 'doc': img_path})
+            else:
+                t.batch_update([{'id': 0, 'img1': img_path, 'img2': img_path, 'doc': img_path}])
+        missing_path = tmp_path / 'missing.jpg'
+        missing_vals: list[str | Path] = [str(missing_path), missing_path.as_uri(), missing_path]
+        for missing_val in missing_vals:
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION,
+                match=f"Column 'img1': file not found: {re.escape(str(missing_path))}",
+            ):
+                if method == 'update':
+                    t.update({'img1': missing_val})
+                else:
+                    t.batch_update([{'id': 0, 'img1': missing_val}])
+        num_tmp_files = count_tmp_files()
+
+        # an operation that stores no file or fails leaves no temporary file
+        good_bytes = Path(img_path).read_bytes()
+        good_urls = [sample_file_server.url(f, db_root) for f in get_image_files()[1:4]]
+        missing_url = sample_file_server.url('tests/data/missing.jpg', db_root)
+        if method == 'update':
+            validate_update_status(t.update({'img1': good_bytes}, where=t.id == 100), expected_rows=0)
+        else:
+            status = t.batch_update([{'id': 100, 'img1': good_bytes}], if_not_exists='ignore')
+            validate_update_status(status, expected_rows=0)
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match="Column 'img2': Not a valid image: 3 bytes"):
+            if method == 'update':
+                t.update({'img1': good_bytes, 'img2': b'bad'})
+            else:
+                t.batch_update([{'id': 0, 'img1': good_bytes, 'img2': b'bad'}])
+        with pxt_raises(pxt.ErrorCode.PROVIDER_ERROR, match='Failed to download'):
+            if method == 'update':
+                t.update({'img1': good_urls[0], 'img2': missing_url})
+            else:
+                t.batch_update(
+                    [
+                        {'id': 0, 'img1': good_urls[0], 'img2': missing_url},
+                        {'id': 1, 'img1': good_urls[1], 'img2': good_urls[2]},
+                    ]
+                )
+        assert count_tmp_files() == num_tmp_files
+
+        # more rows than ObjectStoreSaveNode processes at a time
+        num_rows = 3000
+        t.insert([{'id': i, 'img1': None, 'img2': None} for i in range(3, num_rows)])
+        if method == 'update':
+            status = t.update({'img1': good_bytes})
+        else:
+            status = t.batch_update([{'id': i, 'img1': good_bytes} for i in range(num_rows)])
+        validate_update_status(status, expected_rows=num_rows)
+        assert t.where(t.size == len(good_bytes)).count() == num_rows
+        paths = t.select(path=t.img1.localpath).collect()['path']
+        assert all(Path(path).read_bytes() == good_bytes for path in set(paths))
+        assert count_tmp_files() == num_tmp_files
+
+    def test_batch_update_media_upsert(
+        self, db_root: DatabaseRoot, sample_file_server: SampleFileServer, is_data_versioned: bool
+    ) -> None:
+        """batch_update(if_not_exists='insert') stores the media of new rows and of existing rows."""
+        p = db_root.make_catalog_path
+        img_paths = get_image_files()[:3]
+        t = pxt.create_table(
+            p('posters'),
+            {'item_id': pxt.String, 'img': pxt.Image},
+            primary_key='item_id',
+            _is_data_versioned=is_data_versioned,
+        )
+        t.add_computed_column(w=t.img.width)
+
+        img_bytes = Path(img_paths[0]).read_bytes()
+        validate_update_status(t.batch_update([{'item_id': 'a', 'img': img_bytes}], if_not_exists='insert'))
+        assert t.select(t.img).collect()[0]['img'].size == PIL.Image.open(img_paths[0]).size
+        validate_update_status(
+            t.batch_update(
+                [{'item_id': 'a', 'img': img_paths[1]}, {'item_id': 'b', 'img': img_paths[2]}], if_not_exists='insert'
+            )
+        )
+        rows = t.select(t.item_id, t.img, t.w).order_by(t.item_id).collect()
+        assert [row['item_id'] for row in rows] == ['a', 'b']
+        for row, img_path in zip(rows, img_paths[1:]):
+            expected_img = PIL.Image.open(img_path)
+            assert np.array_equal(np.asarray(row['img']), np.asarray(expected_img))
+            assert row['w'] == expected_img.width
+
+        # an invalid file fails the call, in an existing row and in a new row
+        bad_img = sample_file_server.url(get_image_files(include_bad_image=True)[0], db_root)
+        for good_id, bad_id in (('b', 'a'), ('a', 'c')):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_DATA_FORMAT, match=f"Column 'img': Not a valid image: {re.escape(bad_img)}"
+            ):
+                t.batch_update(
+                    [{'item_id': good_id, 'img': img_paths[0]}, {'item_id': bad_id, 'img': bad_img}],
+                    if_not_exists='insert',
+                )
+            assert t.select(t.w).order_by(t.item_id).collect()['w'] == rows['w']
 
     def test_delete(
         self, test_tbl: pxt.Table, small_img_tbl: pxt.Table, db_root: DatabaseRoot, is_data_versioned: bool

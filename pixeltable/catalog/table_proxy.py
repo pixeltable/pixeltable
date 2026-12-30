@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence
 from uuid import UUID
 
@@ -22,8 +23,6 @@ from .types import TableVersionKey, TableVersionMd
 from .utils import rebase_table_md
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     import torch.utils.data
 
     from pixeltable import exprs
@@ -373,8 +372,8 @@ class TableProxy(Table):
             new_row = row
             for name in media_cols & row.keys():
                 val = row[name]
-                if isinstance(val, str):
-                    p = parse_local_file_path(val)
+                if isinstance(val, (str, Path)):
+                    p = parse_local_file_path(str(val))
                     if p is not None:
                         if new_row is row:
                             new_row = dict(row)
@@ -432,7 +431,7 @@ class TableProxy(Table):
     ) -> UpdateStatus:
         bound_args = self._dispatch_args(locals())
         self._check_mutable('update')
-        bound_args['rows'] = list(rows)
+        bound_args['rows'] = self._convert_local_paths(rows)
         return self._dispatch('batch_update', bound_args)
 
     def recompute_columns(

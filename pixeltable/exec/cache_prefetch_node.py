@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import itertools
 import logging
 from collections import deque
@@ -10,9 +11,9 @@ from pathlib import Path
 from typing import AsyncGenerator, AsyncIterator, Iterator
 from uuid import UUID
 
-from pixeltable import exceptions as excs, exprs, telemetry, telemetry_schemas
+from pixeltable import exprs, telemetry, telemetry_schemas
 from pixeltable.utils.filecache import FileCache
-from pixeltable.utils.http import fetch_url, redact_url
+from pixeltable.utils.http import MAX_MEDIA_DOWNLOAD_WORKERS, download_media, redact_url
 from pixeltable.utils.progress_reporter import ProgressReporter
 
 from .data_row_batch import DataRowBatch
@@ -32,7 +33,6 @@ class CachePrefetchNode(ExecNode):
     QUEUE_DEPTH_LOW_WATER = 20  # target number of in-flight requests
     BATCH_SIZE = 16
     MAX_BUFFERED_ROWS = 2048
-    MAX_WORKERS = 15
 
     retain_input_order: bool  # if True, return rows in the exact order they were received
     file_col_info: list[exprs.ColumnSlotIdx]
@@ -107,7 +107,7 @@ class CachePrefetchNode(ExecNode):
 
     async def __aiter__(self) -> AsyncGenerator[DataRowBatch, None]:
         async with contextlib.aclosing(aiter(self.input)) as input_iter:
-            with futures.ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
+            with futures.ThreadPoolExecutor(max_workers=MAX_MEDIA_DOWNLOAD_WORKERS) as executor:
                 while True:
                     # Fetch whole batches; buffered rows can overshoot the limit by less than one input batch.
                     while (
@@ -171,11 +171,14 @@ class CachePrefetchNode(ExecNode):
 
         for f in done:
             url = self.in_flight_requests.pop(f)
-            tmp_path, exc = f.result()
-            if exc is not None and not ignore_errors:
-                raise exc
+            exc = f.exception()
+            if exc is not None:
+                _logger.debug(str(exc))
+                if not ignore_errors or not isinstance(exc, Exception):
+                    raise exc
             local_path: Path | None = None
-            if tmp_path is not None:
+            if exc is None:
+                tmp_path = f.result()
                 num_objects += 1
                 file_size = tmp_path.stat().st_size
                 num_bytes += file_size
@@ -253,29 +256,6 @@ class CachePrefetchNode(ExecNode):
         # carry the ambient instrumentation span onto the worker threads so fetch spans nest correctly
         hooks_ctx = telemetry.capture_context()
         for url in cache_misses:
-            f = executor.submit(self.__fetch_url, url, hooks_ctx)
+            f = executor.submit(telemetry.run_in_context, hooks_ctx, functools.partial(download_media, url))
             _logger.debug(f'submitted {redact_url(url)} for idx {url_pos[url]}')
             self.in_flight_requests[f] = url
-
-    def __fetch_url(self, url: str, hooks_ctx: telemetry.CtxSnapshot | None) -> tuple[Path | None, Exception | None]:
-        """Runs on a worker thread of the ThreadPoolExecutor."""
-        hooks_token = telemetry.restore_context(hooks_ctx)
-        safe_url = redact_url(url)
-        try:
-            with telemetry.span(
-                'pixeltable.media.fetch', level=telemetry.DEBUG, **telemetry_schemas.MediaFetchAttrs(url=safe_url)
-            ) as fetch_span:
-                try:
-                    tmp_path = fetch_url(url)
-                    telemetry.add_attrs(fetch_span, **telemetry_schemas.MediaFetchAttrs(bytes=tmp_path.stat().st_size))
-                    return tmp_path, None
-                except Exception as e:
-                    # The original exception can repeat the signed URL; export only its type and the redacted URL.
-                    raise excs.ExternalServiceError(
-                        excs.ErrorCode.PROVIDER_ERROR, f'Failed to download {safe_url}: {type(e).__name__}'
-                    ) from None
-        except Exception as e:
-            _logger.debug(f'Failed to download {safe_url}: {type(e).__name__}')
-            return None, e
-        finally:
-            telemetry.exit_context(hooks_token)

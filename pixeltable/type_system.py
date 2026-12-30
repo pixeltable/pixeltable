@@ -23,7 +23,7 @@ import sqlalchemy as sql
 from typing_extensions import TypeForm, TypeIs
 
 import pixeltable.exceptions as excs
-from pixeltable.utils import parse_local_file_path
+from pixeltable.utils import image as image_utils, parse_local_file_path
 
 
 def is_type_form(x: object) -> TypeIs[TypeForm]:
@@ -617,9 +617,7 @@ class ColumnType:
         self._validate_literal(val)
 
     def validate_media(self, val: Any) -> None:
-        """
-        Raise TypeError if val is not a path to a valid media file (or a valid in-memory byte sequence) for this type
-        """
+        """Raise an error if val is not a path to a valid media file for this type."""
         if self.is_media_type():
             raise NotImplementedError(f'validate_media() not implemented for {self.__class__.__name__}')
 
@@ -1817,11 +1815,7 @@ class ImageType(ColumnType):
 
     def validate_media(self, val: Any) -> None:
         assert isinstance(val, str)
-        try:
-            with PIL.Image.open(val):
-                pass
-        except PIL.UnidentifiedImageError:
-            raise excs.RequestError(excs.ErrorCode.INVALID_DATA_FORMAT, f'Not a valid image: {val}') from None
+        image_utils.load(val, validate=True)
 
 
 class VideoType(ColumnType):

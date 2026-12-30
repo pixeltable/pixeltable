@@ -1214,7 +1214,7 @@ class LocalTable(Table):
 
             for row_spec in rows:
                 col_vals = self._tbl_version.get()._validate_update_spec(
-                    row_spec, allow_pk=not has_rowid, allow_exprs=False, allow_media=False
+                    row_spec, allow_pk=not has_rowid, allow_exprs=False
                 )
                 if has_rowid:
                     # every row must specify _rowid if any does
@@ -1235,13 +1235,17 @@ class LocalTable(Table):
                 row_updates.append(col_vals)
 
             tv = self._tbl_version.get()
-            result = tv.batch_update(
-                row_updates,
-                rowids,
-                error_if_not_exists=if_not_exists == 'error',
-                insert_if_not_exists=if_not_exists == 'insert',
-                return_rows=return_rows,
-            )
+            result: UpdateStatus
+            try:
+                result = tv.batch_update(
+                    row_updates,
+                    rowids,
+                    error_if_not_exists=if_not_exists == 'error',
+                    insert_if_not_exists=if_not_exists == 'insert',
+                    return_rows=return_rows,
+                )
+            except excs.ExprEvalError as e:
+                excs.raise_from_expr_eval_err(e)
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.OpAttrs(table=tv.name, version=tv.version))
             telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.op_attrs_from_update_status(result))
             FileCache.get().emit_eviction_warnings()

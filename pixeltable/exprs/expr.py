@@ -8,6 +8,7 @@ import inspect
 import json
 import sys
 import typing
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, NoReturn, Self, TypeVar, overload
 from uuid import UUID
 
@@ -588,6 +589,9 @@ class Expr(abc.ABC):
         # literals.
         if isinstance(o, Literal):
             return o
+
+        if isinstance(o, Path):
+            o = str(o)
 
         if isinstance(o, (list, tuple, dict, Expr)):
             expr: Expr

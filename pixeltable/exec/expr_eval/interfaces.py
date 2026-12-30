@@ -161,6 +161,7 @@ class ExprEvalCtx:
     gc_targets: np.ndarray  # bool per slot; True if this is an intermediate expr (ie, not part of our output)
     eval_ctx: np.ndarray  # bool per slot; EvalCtx.slot_idxs as a mask
     literals: dict[int, Any]  # key: slot idx; value: literal value for this slot; used to pre-populate rows
+    literal_file_paths: dict[int, str]  # key: slot idx; value: Literal.file_path
     all_exprs: list[exprs.Expr]  # all evaluated exprs; needed for cleanup
     image_decode_slot_idxs: list[int]  # stored image slots that an ImageLoadEvaluator decodes
 
@@ -176,7 +177,14 @@ class ExprEvalCtx:
 
         output_ctx = self.row_builder.create_eval_ctx(output_exprs, exclude=input_exprs)
         self.all_exprs = output_ctx.exprs
-        self.literals = {e.slot_idx: e.val for e in output_ctx.exprs if isinstance(e, exprs.Literal)}
+        self.literals = {}
+        self.literal_file_paths = {}
+        for e in output_ctx.exprs:
+            if not isinstance(e, exprs.Literal):
+                continue
+            self.literals[e.slot_idx] = e.val
+            if e.file_path is not None:
+                self.literal_file_paths[e.slot_idx] = e.file_path
         self.eval_ctx = np.zeros(self.row_builder.num_materialized, dtype=bool)
         non_literal_slot_idxs = [e.slot_idx for e in output_ctx.exprs if not isinstance(e, exprs.Literal)]
         self.eval_ctx[non_literal_slot_idxs] = True
@@ -198,10 +206,11 @@ class ExprEvalCtx:
         for expr in self.all_exprs:
             if isinstance(expr, exprs.ColumnRef):
                 if expr.perform_validation and expr.col_type.is_image_type():
-                    # a validating ColumnRef reads the image of its unvalidated ColumnRef
+                    # a validating ColumnRef reads the image of its unvalidated ColumnRef, or of an expr substituted
+                    # for it
                     unvalidated_ref = expr.components[0]
-                    assert isinstance(unvalidated_ref, exprs.ColumnRef)
-                    image_refs.append(unvalidated_ref)
+                    if isinstance(unvalidated_ref, exprs.ColumnRef):
+                        image_refs.append(unvalidated_ref)
                 if expr.iter_arg_ctx is not None:
                     iter_arg_slot_idxs.update(expr.iter_arg_ctx.slot_idxs)
             elif isinstance(expr, exprs.FunctionCall) and isinstance(expr.fn, func.CallableFunction):
@@ -262,6 +271,8 @@ class ExprEvalCtx:
         for row in rows:
             for slot_idx, val in self.literals.items():
                 row[slot_idx] = val
+            for slot_idx, path in self.literal_file_paths.items():
+                row.set_file_path(slot_idx, path)
 
         # clear has_val of a stored image that is not decoded yet, so that dispatch() schedules the decode
         image_slot_idxs = self.image_decode_slot_idxs
