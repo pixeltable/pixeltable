@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import sqlalchemy as sql
 
-from pixeltable import catalog, exceptions as excs, type_system as ts
+from pixeltable import catalog, exceptions as excs, func, type_system as ts
 
 from .column_ref import ColumnRef
 from .data_row import DataRow
@@ -186,11 +186,25 @@ class JsonPath(Expr):
                     new_type = ts.JsonType(ts.JsonType.TypeSchema([], variadic_type=supertype), nullable=True)
                     return cls.__resolve_type(new_type, path_elements[1:], per_element)
 
-        raise excs.RequestError(
-            excs.ErrorCode.UNSUPPORTED_OPERATION,
+        msg = (
             f'Invalid JsonPath: cannot resolve {cls.__errstr(el)}, '
-            f'because it does not match the expected type schema:\n{col_type}',
+            f'because it does not match the expected type schema:\n{col_type}'
         )
+        if isinstance(el, (int, slice)) and isinstance(schema.type_spec, dict) and len(schema.type_spec) > 0:
+            first_key = next(iter(schema.type_spec))
+            msg += (
+                f'\n{cls.__errstr(el)} selects list elements, but this value is an object: select a key, as in '
+                f"`['{first_key}']`."
+            )
+        elif (
+            isinstance(el, int)
+            and isinstance(schema.type_spec, list)
+            and schema.variadic_type is None
+            and len(schema.type_spec) > 0
+        ):
+            n = len(schema.type_spec)
+            msg += f'\nThis list has {n} elements: use an index from {-n} to {n - 1}.'
+        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, msg)
 
     def release(self) -> None:
         if self.cell_files is not None:
@@ -306,13 +320,88 @@ class JsonPath(Expr):
             self.col_type.is_json_type()
             and FunctionRegistry.get().lookup_type_method(self.col_type.type_enum, name) is None
         ):
-            return self._append(name)
+            try:
+                return self._append(name)
+            except excs.Error as e:
+                # hasattr() expects an AttributeError
+                raise AttributeError(str(e)) from e
         return super().__getattr__(name)
 
     def __getitem__(self, index: object) -> 'JsonPath':
         if isinstance(index, (str, int, slice)):
             return self._append(index)
-        raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Invalid json list index: {index!s}')
+        raise excs.RequestError(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            f"Invalid json list index: {index!s}. A Json path takes a key, an int or a slice, as in `x['key']`, "
+            '`x[0]` or `x[1:3]`; an index from a column is not supported.',
+        )
+
+    def __call__(self, *args: Any, **kwargs: Any) -> NoReturn:
+        """Raise an error that explains how to call the intended method."""
+        from .function_call import FunctionCall
+
+        # for t.data.name.upper(), self is the path t.data.name.upper: key is 'upper' and value_path is ['name']
+        key = self.path_elements[-1] if len(self.path_elements) > 0 else None
+        if not isinstance(key, str):
+            raise NotImplementedError(f'Expression of type `{type(self)}` is not callable')
+        value_path = self.path_elements[:-1]
+        # my_query(x).head(): value_path is ['*'] if my_query() returns a list, because _append() inserts the '*'
+        if isinstance(self.anchor, FunctionCall) and value_path in ([], ['*']):
+            query_msg = self.anchor.query_method_msg(key)
+            if query_msg is not None:
+                raise excs.RequestError(excs.ErrorCode.INVALID_EXPRESSION, query_msg, guide='queries')
+
+        # don't print the whole path: it can start with a function call that has a password as an argument
+        msg = f'`{key}()` calls the key {key!r} of a Json value, which is not callable'
+        # Suggest a cast to the first type that has a method called key. Float has to come before Int: both have the
+        # numeric methods, but casting 1.5 to Int fails.
+        for value_type, value_descr in (  # noqa: B007
+            (ts.StringType(), 'a string'),
+            (ts.FloatType(), 'a number'),
+            (ts.IntType(), 'an integer'),
+            (ts.TimestampType(), 'an ISO timestamp string'),
+            (ts.DateType(), 'an ISO date string'),
+            (ts.ArrayType(), 'a NumPy array'),
+        ):
+            method = func.FunctionRegistry.get().lookup_type_method(value_type.type_enum, key)
+            if method is not None:
+                break
+        if method is None:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{msg}. `pxt functions --on Json` lists the methods of Json values.',
+                guide='json',
+            )
+        type_name = value_type.type_name()
+        # required_parameters includes the value itself, so a method with required arguments has at least two
+        needs_args = all(len(sig.required_parameters) > 1 for sig in method.signatures)
+        call_args = '...' if needs_args or len(args) > 0 or len(kwargs) > 0 else ''
+
+        # a slice or '*' in value_path makes the value a list, which has none of these methods
+        if any(isinstance(el, slice) or el == '*' for el in value_path):
+            method_descr, access = ('property', key) if method.is_property else ('method', f'{key}({call_args})')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{msg}. The value is a list, and `{key}` is a {type_name} {method_descr}: if each element is '
+                f'{value_descr}, use `map()`, as in `value.map(lambda x: x.astype(pxt.{type_name} | None).{access})`.',
+                guide='json',
+            )
+
+        cast_value = f'value.astype(pxt.{type_name} | None)'
+        if method.is_property:
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_EXPRESSION,
+                f'{msg}. `{key}` is a {type_name} property: if the value is {value_descr}, cast it first and leave '
+                f'out the parentheses, as in `{cast_value}.{key}`.',
+                guide='json',
+            )
+
+        raise excs.RequestError(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            f'{msg}. `{key}()` is a {type_name} method: if the value is {value_descr}, cast it first, as in '
+            f'`{cast_value}.{key}({call_args})`.',
+            guide='json',
+        )
 
     def default_column_name(self) -> str | None:
         anchor_name = self.anchor.default_column_name() if self.anchor is not None else ''

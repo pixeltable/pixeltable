@@ -1626,7 +1626,7 @@ class TestRecompute:
         pxt.create_view(p('cli_rc_err/v'), t, if_exists='replace')
         cases = [
             # an unknown column
-            ('cli_rc_err/t', 'nosuch', 'Unknown column: nosuch [COLUMN_NOT_FOUND]'),
+            ('cli_rc_err/t', 'nosuch', "Unknown column: nosuch. The columns of table 't' are"),
             # a stored, non-computed column has nothing to recompute
             ('cli_rc_err/t', 'a', "Column 'a' is not a computed column [UNSUPPORTED_OPERATION]"),
             # a snapshot is not mutable, whatever the column

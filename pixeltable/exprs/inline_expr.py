@@ -103,7 +103,15 @@ class InlineList(Expr):
     """
 
     def __init__(self, elements: Iterable):
-        exprs = [Expr.from_object(el) for el in elements]
+        exprs: list[Expr] = []
+        for i, el in enumerate(elements):
+            expr = Expr.from_object(el)
+            if expr is None:
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'List element {i} is not a valid Pixeltable expression: {ts.unsupported_value_hint(el)}',
+                )
+            exprs.append(expr)
 
         type_schema = ts.JsonType.TypeSchema(type_spec=[expr.col_type for expr in exprs])
         super().__init__(ts.JsonType(type_schema))
@@ -155,8 +163,14 @@ class InlineDict(Expr):
                     excs.ErrorCode.UNSUPPORTED_OPERATION,
                     f'Dictionary requires string keys; {key!s} has type {type(key)}',
                 )
+            expr = Expr.from_object(val)
+            if expr is None:
+                raise excs.RequestError(
+                    excs.ErrorCode.INVALID_EXPRESSION,
+                    f'Dictionary value {key!r} is not a valid Pixeltable expression: {ts.unsupported_value_hint(val)}',
+                )
             self.keys.append(key)
-            exprs.append(Expr.from_object(val))
+            exprs.append(expr)
 
         type_schema = ts.JsonType.TypeSchema(type_spec={key: expr.col_type for key, expr in zip(self.keys, exprs)})
         super().__init__(ts.JsonType(type_schema))

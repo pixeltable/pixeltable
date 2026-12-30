@@ -47,12 +47,19 @@ class LocalStore(ObjectStoreBase):
         """Convert a Column destination parameter to a URI, else raise errors."""
         dest_path = self.__base_dir
 
+        prefix = f'{error_col_name}: ' if error_col_name != '' else ''
         # Check if path exists and validate it's a directory
         if not dest_path.exists():
-            raise excs.NotFoundError(excs.ErrorCode.STORAGE_NOT_FOUND, f'{error_col_name}`destination` does not exist')
+            raise excs.NotFoundError(
+                excs.ErrorCode.STORAGE_NOT_FOUND,
+                f'{prefix}`destination` directory {str(dest_path)!r} does not exist. Create the directory first, or '
+                'pass an existing directory or an object store URL, such as `s3://bucket/prefix`.',
+                guide='tables',
+            )
         if not dest_path.is_dir():
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_ARGUMENT, f'{error_col_name}`destination` must be a directory, not a file'
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f'{prefix}`destination` must be a directory, not a file: {str(dest_path)!r}.',
             )
 
         # Check if path is absolute
@@ -66,7 +73,7 @@ class LocalStore(ObjectStoreBase):
             return absolute_path.as_uri()
         except (OSError, ValueError) as e:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_ARGUMENT, f'{error_col_name}`destination` must be a valid path. Error: {e}'
+                excs.ErrorCode.INVALID_ARGUMENT, f'{prefix}`destination` must be a valid path. Error: {e}'
             ) from None
 
     @staticmethod

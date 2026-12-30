@@ -149,7 +149,7 @@ class TableProxy(Table):
             raise AttributeError(name)
         col_md = self._tbl_path.get_column_md_by_name(name)
         if col_md is None:
-            raise AttributeError(f'Unknown column: {name}')
+            raise AttributeError(self._tbl_path.unknown_column_msg(name))
         return ColumnRef(col_md, self._tbl_path.is_validate_on_read(col_md))
 
     def __getitem__(self, name: str) -> 'exprs.ColumnRef':

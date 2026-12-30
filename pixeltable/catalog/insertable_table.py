@@ -201,7 +201,10 @@ class InsertableTable(LocalTable):
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_ARGUMENT,
                 f"insert(): if_exists='ignore' matches rows by primary key, and {self._display_str()} does not "
-                'have one',
+                'have one. A primary key is declared when the table is created: to add one, create a new table with '
+                "the key, as in `new_t = pxt.create_table(path, {'id': pxt.Int, ...}, primary_key='id')`, and insert "
+                "this table's rows with `new_t.insert(t.where(t.id != None).select(...))`.",
+                guide='tables',
             )
         for col in pk_cols:
             if col.col_type.is_json_type() or col.col_type.is_array_type():

@@ -5,6 +5,7 @@
 import os
 import pathlib
 import re
+import sys
 import textwrap
 from typing import Any, Iterator, TypedDict
 
@@ -13,7 +14,7 @@ import pytest
 
 import pixeltable as pxt
 import pixeltable.functions as pxtf
-from pixeltable import exceptions as excs
+from pixeltable import exceptions as excs, func
 from pixeltable.catalog.model import BtreeIndex, Column, EmbeddingIndex
 from pixeltable.catalog.model.diff import format_diff
 from pixeltable.config import Config
@@ -66,6 +67,16 @@ def as_dict(diff: TableDiff) -> dict[str, Any]:
 
 class LegRow(TypedDict):
     leg: int
+
+
+@pxt.udf
+def strip_or_none(s: str) -> str | None:
+    return s.strip()
+
+
+@pxt.udf
+def strip_non_nullable(s: str) -> str:
+    return s.strip()
 
 
 @pxt.iterator
@@ -677,7 +688,7 @@ class TestTableModel:
         t = Notes.table
         assert t.get_metadata()['columns']['note_id']['is_primary_key']
         validate_update_status(t.insert([{'note_id': 1, 'val': 1}, {'note_id': 2, 'val': 2}]), expected_rows=2)
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'note_id': 1, 'val': 3}])
 
         # one change set that both adds and drops a column
@@ -694,7 +705,7 @@ class TestTableModel:
         assert t.get_metadata()['columns']['note_id']['is_primary_key']
 
         # the key is still enforced afterwards, and the rows that were already there are intact
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'note_id': 1, 'extra': 'dupe'}])
         validate_update_status(t.insert([{'note_id': 3, 'extra': 'e3'}]), expected_rows=1)
         assert t.order_by(t.note_id).collect()['val'] == [1, 2, None]
@@ -704,7 +715,7 @@ class TestTableModel:
         reload_catalog()
         t = pxt.get_table(tbl_path)
         assert t.get_metadata()['columns']['note_id']['is_primary_key']
-        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key'):
+        with pxt_raises(pxt.ErrorCode.CONSTRAINT_VIOLATION, match='Duplicate primary key', guide='tables'):
             t.insert([{'note_id': 1}])
 
     def test_btree_index_validation(self, db_root: DatabaseRoot) -> None:
@@ -1545,7 +1556,7 @@ class TestTableModel:
         class Notes(TableModel2, name='notes'):
             doc_id: pxt.Int
 
-        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not bound to a table'):
+        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'`Notes` is not bound to a table', guide='tables'):
             Docs.join(Notes, on=Docs.id == Notes.doc_id)  # type: ignore[arg-type]
 
     @pytest.mark.skip(reason='PXT-1710: ModelQuery called in a joined Query is never bound')
@@ -2278,7 +2289,11 @@ class TestTableModel:
                 fc1 = ExampleTableV3.id + 1
 
         # Refuses without opt-in, since columns are being dropped.
-        with pxt_raises(excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match='destructive'):
+        with pxt_raises(
+            excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
+            match=r'(?s)If you renamed a column in the model, .*test_table.*'
+            r're-run `update_all\(\)` with `allow_destructive=True`\.$',
+        ):
             TableModelV3.update_all(root)
 
         # Succeeds with the opt-in.
@@ -2509,6 +2524,42 @@ class TestTableModel:
             TableModelV4.update_all(p(''))
         assert 'inverse' not in ExampleTable.table.columns()
 
+    def test_unstored_window_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        p = db_root.make_catalog_path
+        TableModel = pxt.model_base()
+
+        class Running(TableModel, name='running', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            running = Column(value=pxtf.sum(n, order_by=n), stored=False)
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'running': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            TableModel.create_all(p(''))
+
+        TableModelV2 = pxt.model_base()
+
+        class Unstored(TableModelV2, name='unstored', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            x = Column(value=n + 1, stored=False)
+
+        TableModelV2.create_all(p(''))
+
+        TableModelV3 = pxt.model_base()
+
+        class UnstoredV2(TableModelV3, name='unstored', _is_data_versioned=is_data_versioned):
+            n: pxt.Int | None
+            x = Column(value=pxtf.sum(n, order_by=n), stored=False)
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r"Column 'x': `stored=False` is not supported for a column computed with a window function",
+            guide='queries',
+        ):
+            TableModelV3.update_all(p(''))
+
     def test_bind_all_missing_table(self, db_root: DatabaseRoot) -> None:
         """bind_all() binds only existing tables; for a missing table or directory, its error gives the
         `pxt schema update` command that creates them."""
@@ -2529,7 +2580,9 @@ class TestTableModel:
                 TableModel.bind_all(catalog_dir)
         if db_root.id == 'local':
             # for the CLI, the catalog root is '/'
-            with pxt_raises(excs.ErrorCode.PATH_NOT_FOUND, match=r'`pxt schema update app\.py /` creates them'):
+            with pxt_raises(
+                excs.ErrorCode.PATH_NOT_FOUND, match=r'`pxt schema update app\.py /` creates them', guide='tables'
+            ):
                 TableModel.bind_all('')
 
         TableModel.create_all(p('app'))
@@ -2618,6 +2671,57 @@ class TestTableModel:
 
         assert 'value' in ExampleTable.table.columns()
 
+    def test_update_all_renamed_column(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """update_all() suggests rename_column() for a column renamed in the model, which keeps the column's data."""
+        path = db_root.make_catalog_path('test_table')
+        Base1 = pxt.model_base()
+
+        class Items(Base1, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            title: pxt.String | None
+
+        Base1.create_all(db_root.make_catalog_path(''))
+        Items.insert([{'id': 1, 'title': 'a'}])
+
+        # a column that is only dropped is not a rename
+        Base2 = pxt.model_base()
+
+        class ItemsDropped(Base2, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+
+        with pxt_raises(excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match="'title'") as exc_info:
+            Base2.update_all(db_root.make_catalog_path(''))
+        assert 'rename_column' not in str(exc_info.value)
+
+        Base3 = pxt.model_base()
+
+        class ItemsRenamed(Base3, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            headline: pxt.String | None
+
+        with pxt_raises(
+            excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
+            match=re.escape(f"`pxt.get_table({path!r}).rename_column('title', 'headline')`."),
+        ):
+            Base3.update_all(db_root.make_catalog_path(''))
+
+        # with two added columns, the diff doesn't show which one is the renamed column
+        Base4 = pxt.model_base()
+
+        class ItemsRenamedAndAdded(Base4, name='test_table', _is_data_versioned=is_data_versioned):
+            id: pxt.Int
+            headline: pxt.String | None
+            author: pxt.String | None
+
+        with pxt_raises(
+            excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE, match=re.escape("rename_column('old_name', 'new_name')")
+        ):
+            Base4.update_all(db_root.make_catalog_path(''))
+
+        pxt.get_table(path).rename_column('title', 'headline')
+        assert Base3.update_all(db_root.make_catalog_path(''))['test_table'].resolution == 'up_to_date'
+        assert list(ItemsRenamed.table.collect()) == [{'id': 1, 'headline': 'a'}]
+
     def test_table_model_errors(self, db_root: DatabaseRoot) -> None:
         """Reproduce each error condition raised by pixeltable.catalog.model."""
         p = db_root.make_catalog_path
@@ -2656,10 +2760,45 @@ class TestTableModel:
             class BadMediaValidation(TableModel, name='bad_media_validation', media_validation='on_ragnarok'):
                 pass
 
-        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r"Conflicting type annotation for column 'name'."):
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r"Conflicting type annotation for column 'name': the annotation is `Int \| None`, but the column has "
+            r'type `String \| None`\. .*`type=` sets the type',
+        ):
 
             class TypeConflict(TableModel, name='type_conflict'):
                 name: pxt.Int | None = Column(type=pxt.String | None)  # type: ignore[assignment]
+
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r"Conflicting type annotation for column 'n': the annotation is `String`, but the column has type "
+            r'`Int`\. .*a computed column takes its type from its value',
+        ):
+
+            class ComputedTypeConflict(TableModel, name='computed_type_conflict'):
+                s: pxt.String
+                n: pxt.String = pxtf.string.len(s)  # type: ignore[assignment]
+
+        # the fixes: no annotation, or a cast of the value
+        class ComputedType(TableModel, name='computed_type'):
+            s: pxt.String
+            n = pxtf.string.len(s)
+            n_str: pxt.String = pxtf.string.len(s).astype(pxt.String)  # type: ignore[assignment]
+
+        # every attribute of a model class declares a column
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r"Invalid column name: '_cache'\."):
+
+            class UnderscoreAttribute(TableModel, name='underscore_attribute'):
+                id: pxt.Int
+                _cache: dict = {}
+
+        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r"Column 'helper': invalid value"):
+
+            class MethodAttribute(TableModel, name='method_attribute'):
+                id: pxt.Int
+
+                def helper(self) -> int:
+                    return 1
 
         with pxt_raises(
             excs.ErrorCode.INVALID_ARGUMENT,
@@ -2725,25 +2864,31 @@ class TestTableModel:
                 id: pxt.Int | None
                 both = Column(type=pxt.Int, value=1)
 
-        # `references columns that are not in the model's scope` is raised at `create()` time, when a computed
-        # column refers to a column outside the model (here, a column belonging to a different, unbound model).
         class OtherModel(TableModel, name='other_model'):
             x: pxt.Int | None
 
-        class RefsOutOfScope(TableModel, name='refs_out_of_scope'):
+        ScopeModel = pxt.model_base()
+
+        class RefsOutOfScope(ScopeModel, name='refs_out_of_scope'):
             y: pxt.Int | None
             bad = OtherModel.x + 1
 
-        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r"references columns that are not in the model's scope"):
-            RefsOutOfScope._create(p(''))
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA,
+            match=r"Column 'bad' in model `RefsOutOfScope` references columns that are not in the model's scope: "
+            r"\['x'\]",
+            guide='queries',
+        ):
+            ScopeModel.create_all(p(''))
 
-        class NullablePk(TableModel, name='nullable_pk'):
+        PkModel = pxt.model_base()
+
+        class NullablePk(PkModel, name='nullable_pk'):
             note_id = Column(type=pxt.Int | None, primary_key=True)
 
         with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r"Primary key column 'note_id' cannot be nullable"):
-            NullablePk._create(p(''))
+            PkModel.create_all(p(''))
 
-        # rejected by the class definition itself, before _create() is ever reached
         with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r'cannot combine `has_default_idxs=True`'):
 
             class DefaultsPlusBtree(TableModel, name='defaults_plus_btree_table', has_default_idxs=True):
@@ -2944,11 +3089,15 @@ class TestTableModel:
 
         # the same refusal from a declared query, rather than from the model
         declared = ValidTableModel.where(ValidTableModel.id > 0)  # type: ignore[arg-type]
-        with pxt_raises(excs.ErrorCode.NOT_BOUND, match=r'collect\(\): `ValidTableModel` is not bound to a table'):
+        with pxt_raises(
+            excs.ErrorCode.NOT_BOUND, match=r'collect\(\): `ValidTableModel` is not bound to a table', guide='tables'
+        ):
             declared.collect()
 
         # similarity() on a column the model declares no embedding index on has nothing to resolve against
-        with pxt_raises(excs.ErrorCode.INDEX_NOT_FOUND, match=r"No embedding index found for column 'id'"):
+        with pxt_raises(
+            excs.ErrorCode.INDEX_NOT_FOUND, match=r"No embedding index found for column 'id'", guide='indexes'
+        ):
             _ = ValidTableModel.id.similarity(string='hello')  # type: ignore[attr-defined]
 
         # clause methods reject being specified more than once
@@ -2957,6 +3106,17 @@ class TestTableModel:
 
         with pxt_raises(excs.ErrorCode.INVALID_ARGUMENT, match=r'Invalid name: bad name'):
             ValidTableModel.select(**{'bad name': ValidTableModel.id})
+
+        with pxt_raises(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            match=r'group_by\(\) takes columns and expressions, .* not the model class `ValidTableModel`\.',
+        ):
+            ValidTableModel.group_by(ValidTableModel)  # type: ignore[call-overload]
+        with pxt_raises(
+            excs.ErrorCode.INVALID_EXPRESSION,
+            match=r'select\(\) takes columns and expressions, .* not the model class `ValidTableModel`\.',
+        ):
+            ValidTableModel.select(ValidTableModel)
 
         with pxt_raises(excs.ErrorCode.INVALID_STATE, match=r'[Ww]here.*already specified'):
             ValidTableModel.where(ValidTableModel.id > 0).where(ValidTableModel.id > 0)  # type: ignore[arg-type]
@@ -2968,6 +3128,7 @@ class TestTableModel:
         with pxt_raises(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             match=r'model `GroupedBase`: `group_by` cannot be used in a view definition\.',
+            guide='views',
         ):
 
             class GroupedBase(TableModel, name='grouped_base', base=ValidTableModel.group_by(ValidTableModel.id)):
@@ -2976,6 +3137,7 @@ class TestTableModel:
         with pxt_raises(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             match=r'model `OrderedBase`: `order_by` cannot be used in a view definition\.',
+            guide='views',
         ):
 
             class OrderedBase(TableModel, name='ordered_base', base=ValidTableModel.order_by(ValidTableModel.id)):
@@ -2984,17 +3146,21 @@ class TestTableModel:
         with pxt_raises(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             match=r'model `LimitedBase`: `limit` cannot be used in a view definition\.',
+            guide='views',
         ):
 
             class LimitedBase(TableModel, name='limited_base', base=ValidTableModel.limit(10)):
                 pass
 
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'`ValidTableModel` cannot be joined'):
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'`ValidTableModel` cannot be joined', guide='queries'
+        ):
             ValidTableModel.join(OtherModel, on=ValidTableModel.id == OtherModel.x)  # type: ignore[arg-type]
 
         with pxt_raises(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             match=r'model `DistinctBase`: `group_by` cannot be used in a view definition\.',
+            guide='views',
         ):
 
             class DistinctBase(TableModel, name='distinct_base', base=ValidTableModel.distinct()):
@@ -3004,6 +3170,7 @@ class TestTableModel:
         with pxt_raises(
             excs.ErrorCode.UNSUPPORTED_OPERATION,
             match=r'model `MultiBase`: `order_by` cannot be used in a view definition\.',
+            guide='views',
         ):
 
             class MultiBase(TableModel, name='multi_base', base=ValidTableModel.order_by(ValidTableModel.id).limit(10)):
@@ -3024,7 +3191,9 @@ class TestTableModel:
             class AggBase(TableModel, name='agg_base', base=Base.select(total=pxtf.sum(Base.val))):
                 pass
 
-        with pxt_raises(excs.ErrorCode.INVALID_SCHEMA, match=r"Column 'total' aggregates over the table"):
+        with pxt_raises(
+            excs.ErrorCode.INVALID_SCHEMA, match=r"Column 'total' aggregates over the table", guide='queries'
+        ):
 
             class AggCol(TableModel, name='agg_col'):
                 val: pxt.Int
@@ -3793,7 +3962,7 @@ class TestTableModel:
             derived = id * 2
             derived2 = derived.errortype != None  # type: ignore[attr-defined]
 
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("'errortype' property")):
+        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("'errortype' property"), guide='tables'):
             CellMdModel.update_all(root)
 
         # the same prohibited reference in a newly added column
@@ -3806,7 +3975,7 @@ class TestTableModel:
             derived2 = id > 0
             derived3 = derived.errortype != None  # type: ignore[attr-defined]
 
-        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("'errortype' property")):
+        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=re.escape("'errortype' property"), guide='tables'):
             AddCellMdModel.update_all(root)
 
         # referencing a column of a snapshot, which pins it to a version the live table has moved past
@@ -3841,6 +4010,68 @@ class TestTableModel:
         t = pxt.get_table(p('test_table'))
         assert t.select(t.derived, t.derived2).collect()[0] == {'derived': 2, 'derived2': True}
         assert all(d.resolution == 'up_to_date' for d in TableModel.get_model_diff(root).values())
+
+    def test_update_all_narrowed_udf_return_type(
+        self, db_root: DatabaseRoot, is_data_versioned: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`update_all()` rejects a value expression that is nullable only because it references a computed column
+        created before its UDF's return type became non-nullable."""
+        p = db_root.make_catalog_path
+        root = p('')
+
+        TableModel = pxt.model_base()
+
+        class OriginalTable(TableModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            size = n + 1
+
+        TableModel.create_all(root)
+        t = pxt.get_table(p('test_table'))
+        t.insert([{'s': ' abc ', 'n': 1}])
+
+        # the return type of strip_or_none() changes to str
+        assert isinstance(strip_non_nullable, func.CallableFunction)
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            'strip_or_none',
+            func.CallableFunction(
+                strip_non_nullable.signatures, strip_non_nullable.py_fns, f'{__name__}.strip_or_none'
+            ),
+        )
+
+        AlteredModel = pxt.model_base()
+
+        class AlteredTable(AlteredModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            size = stripped.len()
+
+        with pxt_raises(
+            excs.ErrorCode.UNSUPPORTED_OPERATION,
+            match=re.escape(
+                "Column 'size': the new value expression has type `Int | None`, but the column has type `Int`."
+            ),
+            guide='tables',
+        ):
+            AlteredModel.update_all(root)
+        assert list(t.select(t.stripped, t.size).collect()) == [{'stripped': 'abc', 'size': 2}]
+
+        # the suggested fix: a column under another name replaces the old one
+        RenamedModel = pxt.model_base()
+
+        class RenamedTable(RenamedModel, name='test_table', _is_data_versioned=is_data_versioned):
+            s: pxt.String
+            n: pxt.Int
+            stripped = strip_or_none(s)
+            stripped_size = stripped.len()
+
+        RenamedModel.update_all(root, allow_destructive=True)
+        t = pxt.get_table(p('test_table'))
+        assert list(t.select(t.stripped, t.stripped_size).collect()) == [{'stripped': 'abc', 'stripped_size': 3}]
+        assert 'size' not in t.columns()
 
     def test_update_all_widened_column(self, db_root: DatabaseRoot) -> None:
         """`update_all()` makes a data column nullable in place."""
@@ -3942,9 +4173,82 @@ class TestTableModel:
         assert extra_op.description == (
             "column 'extra' cannot become nullable: non-nullable columns depend on it: notes_view.extra_len"
         )
-        with pxt_raises(excs.ErrorCode.SCHEMA_MISMATCH, match='cannot be updated'):
+        with pxt_raises(excs.ErrorCode.SCHEMA_MISMATCH, match='cannot be updated', guide='tables'):
             ViewBlockedModel.update_all(root)
         assert_type_eq(pxt.get_table(p('notes')).extra.col_type, pxt.String)
+
+    def test_update_all_refused_column_changes(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """`update_all()` refuses to add a primary key or a non-nullable column, to drop the primary key, or to change
+        the type of a computed column, and leaves the table unchanged."""
+        p = db_root.make_catalog_path
+        root = p('')
+
+        TableModel = pxt.model_base()
+
+        class Orders(TableModel, name='orders', _is_data_versioned=is_data_versioned):
+            id = Column(type=pxt.Int, primary_key=True)
+            qty: pxt.Int
+            doubled = qty * 2
+
+        TableModel.create_all(root)
+        pxt.get_table(p('orders')).insert([{'id': 1, 'qty': 1}])
+
+        KeyModel = pxt.model_base()
+
+        class KeyOrders(KeyModel, name='orders', _is_data_versioned=is_data_versioned):
+            id = Column(type=pxt.Int, primary_key=True)
+            qty: pxt.Int
+            doubled = qty * 2
+            sku = Column(type=pxt.String, primary_key=True)
+
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="Cannot add primary key column 'sku' after table creation",
+            guide='tables',
+        ):
+            KeyModel.update_all(root)
+
+        RequiredModel = pxt.model_base()
+
+        class RequiredOrders(RequiredModel, name='orders', _is_data_versioned=is_data_versioned):
+            id = Column(type=pxt.Int, primary_key=True)
+            qty: pxt.Int
+            doubled = qty * 2
+            note: pxt.String
+
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match="Cannot add non-nullable column 'note' to table 'orders' with existing rows",
+            guide='tables',
+        ):
+            RequiredModel.update_all(root)
+
+        UnkeyedModel = pxt.model_base()
+
+        class UnkeyedOrders(UnkeyedModel, name='orders', _is_data_versioned=is_data_versioned):
+            qty: pxt.Int
+            doubled = qty * 2
+
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match="Cannot drop primary key column 'id'"):
+            UnkeyedModel.update_all(root, allow_destructive=True)
+
+        # the diff, not the table, refuses a new type for a computed column
+        RetypedModel = pxt.model_base()
+
+        class RetypedOrders(RetypedModel, name='orders', _is_data_versioned=is_data_versioned):
+            id = Column(type=pxt.Int, primary_key=True)
+            qty: pxt.Int
+            doubled = qty * 2.5
+
+        assert RetypedModel.get_model_diff(root)['orders'].resolution == 'unsupported'
+        with pxt_raises(
+            pxt.ErrorCode.SCHEMA_MISMATCH, match="'doubled' type: model='Float', existing='Int'", guide='tables'
+        ):
+            RetypedModel.update_all(root)
+
+        assert TableModel.get_model_diff(root)['orders'].resolution == 'up_to_date'
+        rows = pxt.get_table(p('orders')).collect()
+        assert len(rows) == 1 and rows[0] == {'id': 1, 'qty': 1, 'doubled': 2}
 
     # PXT-1343: a @pxt.query UDF's table is not in the operation's lock set
     @pytest.mark.filterwarnings('ignore:.*was not locked for read:pixeltable.exceptions.PixeltableWarning')

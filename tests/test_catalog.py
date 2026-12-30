@@ -129,12 +129,12 @@ class TestCatalog:
         pxt.create_dir(p('target'))
         for creator, _ in creators.values():
             # dirs cannot be replaced by table subtypes
-            with pxt_raises(excs.ErrorCode.PATH_ALREADY_EXISTS, match='expected a table, view or snapshot'):
+            with pxt_raises(excs.ErrorCode.PATH_ALREADY_EXISTS, match=r'expected a table, view or snapshot\.'):
                 creator()
             # table subtypes cannot be replaced by dirs
             pxt.drop_dir(p('target'))
             creator()
-            with pxt_raises(excs.ErrorCode.PATH_ALREADY_EXISTS, match='expected a directory'):
+            with pxt_raises(excs.ErrorCode.PATH_ALREADY_EXISTS, match=r'expected a directory\.'):
                 pxt.create_dir(p('target'), if_exists='replace')
             pxt.drop_table(p('target'))
             pxt.create_dir(p('target'))

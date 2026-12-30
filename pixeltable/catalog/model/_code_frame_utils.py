@@ -56,7 +56,19 @@ def find_class_body_code(caller: types.FrameType, cls_name: str) -> types.CodeTy
 
 
 def _annotate_code(body_code: types.CodeType) -> types.CodeType | None:
-    return next((c for c in body_code.co_consts if isinstance(c, types.CodeType) and c.co_name == '__annotate__'), None)
+    # A method's annotate function is also a class-body constant; the class body stores only its own, as
+    # __annotate__ or __annotate_func__ (see annotationlib.get_annotate_from_class_namespace()).
+    annotate: types.CodeType | None = None
+    for instr in dis.get_instructions(body_code):
+        if (
+            instr.opname.startswith('LOAD_CONST')
+            and isinstance(instr.argval, types.CodeType)
+            and instr.argval.co_name == '__annotate__'
+        ):
+            annotate = instr.argval
+        elif instr.opname == 'STORE_NAME' and instr.argval in ('__annotate__', '__annotate_func__'):
+            return annotate
+    return None
 
 
 def annotation_lines(body_code: types.CodeType) -> list[tuple[str, int]]:

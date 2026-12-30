@@ -649,6 +649,13 @@ class TestTypes:
             with pytest.raises((excs.RequestError, ValueError), match=message):
                 Json[subscript]
 
+    def test_image_type_params(self, init_env: None) -> None:
+        params: list[tuple[Any, str]] = [(224, '224'), ('rgb', "'rgb'"), ((224,), r'\(224,\)')]
+        for param, param_str in params:
+            with pytest.raises(TypeError, match=rf'Invalid Image type parameter: {param_str}\.'):
+                pxt.Image[param]
+        assert pxt.Image[(224, 224), 'RGB'] is not None
+
     def test_type_errors(self, init_env: None) -> None:
         from .module_with_future_annotations import make_unresolvable_typed_dict
 

@@ -3,6 +3,7 @@
 
 import base64
 import datetime
+import decimal
 import gc
 import json
 import logging
@@ -1026,7 +1027,10 @@ class TestExprs:
 
     def test_json_path(self, test_tbl: pxt.Table) -> None:
         t = test_tbl
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Invalid json list index: c2'):
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'Invalid json list index: c2\. .*an index from a column is not supported',
+        ):
             _ = t.c6.f5[t.c2]
         t.add_computed_column(attr=t.c6.f5)
         t.add_computed_column(item=t['c6']['f5'])
@@ -1279,6 +1283,23 @@ class TestExprs:
             regex = rf'Invalid JsonPath: cannot resolve {re.escape(errstring)}'
             with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=regex):
                 _ = expr[el]
+            if isinstance(el, str):
+                # an attribute of a String is a method, not a key
+                attr_regex = regex if expr.col_type.is_json_type() else f'Unknown method .*: {el}'
+                with pytest.raises(AttributeError, match=attr_regex):
+                    _ = getattr(expr, el)
+                assert not hasattr(expr, el)
+        # an index or a slice on an object, or an index past the end of a fixed-length list
+        for el in (3, slice(3, 10)):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION, match='selects list elements, but this value is an object'
+            ):
+                _ = t.col[el]
+        for el in (93, -93):
+            with pxt_raises(
+                pxt.ErrorCode.UNSUPPORTED_OPERATION, match='This list has 4 elements: use an index from -4 to 3.'
+            ):
+                _ = t.col.f2.f2b[el]
 
         # an index after a key selected on a list applies to each element of the list
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='index the list before the key', guide='json'):
@@ -1289,6 +1310,156 @@ class TestExprs:
         # an unknown method/property on such a json path raises, like any missing attribute
         with pytest.raises(AttributeError):
             _ = t.col.img.not_a_method
+
+        # calling an undeclared key: a method of another type needs a cast of the value first
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                "`upper()` calls the key 'upper' of a Json value, which is not callable. `upper()` is a String method"
+            ),
+            guide='json',
+        ):
+            _ = t.col.f2.f2x.upper()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('Json value, which is not callable. `pxt functions --on Json` lists the methods'),
+            guide='json',
+        ):
+            _ = t.col.f2.f2x.no_such_method()
+        # a key on a typed list applies to each element, so a cast of the list does not help
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('The value is a list, and `upper` is a String method'),
+            guide='json',
+        ):
+            _ = t.col.f4.upper()
+
+    def test_json_method_call_hints(self, db_root: DatabaseRoot) -> None:
+        """Calling a method of another type on untyped Json suggests a cast that works."""
+        t = pxt.create_table(db_root.make_catalog_path('test_tbl'), {'j': pxt.Json})
+        row = {
+            'name': 'abc',
+            'at': '2026-01-02T00:00:00',
+            'dates': ['2026-01-02T00:00:00'],
+            'ratio': 1.5,
+            'qty': 3,
+            'tags': ['a', 'b'],
+            'items': [{'name': 'a'}],
+        }
+        t.insert([{'j': row}])
+
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                'if the value is a string, cast it first, as in `value.astype(pxt.String | None).upper()`.'
+            ),
+            guide='json',
+        ):
+            _ = t.j.name.upper()
+        for call in (
+            lambda: t.j.name.startswith('a'),
+            lambda: t.j.name.startswith(substr='a'),
+            lambda: t.j.name.startswith(),
+        ):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=re.escape('as in `value.astype(pxt.String | None).startswith(...)`.'),
+                guide='json',
+            ):
+                _ = call()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                '`year` is a Timestamp property: if the value is an ISO timestamp string, cast it first and leave out '
+                'the parentheses, as in `value.astype(pxt.Timestamp | None).year`.'
+            ),
+            guide='json',
+        ):
+            _ = t.j.at.year()
+        res = t.select(
+            upper=t.j.name.astype(pxt.String | None).upper(),
+            starts=t.j.name.astype(pxt.String | None).startswith('a'),
+            year=t.j.at.astype(pxt.Timestamp | None).year,
+        ).collect()
+        assert list(res) == [{'upper': 'ABC', 'starts': True, 'year': 2026}]
+
+        # a Float method works on ints and floats; bitwise_and() is an Int method
+        for call, hint in (
+            (lambda: t.j.ratio.floor(), 'value.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.floor(), 'value.astype(pxt.Float | None).floor()'),
+            (lambda: t.j.qty.bitwise_and(2), 'value.astype(pxt.Int | None).bitwise_and(...)'),
+        ):
+            with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=re.escape(f'as in `{hint}`.'), guide='json'):
+                _ = call()
+        res = t.select(
+            ratio=t.j.ratio.astype(pxt.Float | None).floor(),
+            qty=t.j.qty.astype(pxt.Float | None).floor(),
+            bits=t.j.qty.astype(pxt.Int | None).bitwise_and(2),
+        ).collect()
+        assert list(res) == [{'ratio': 1.0, 'qty': 3.0, 'bits': 2}]
+
+        # to_list() is an Array method
+        t_arr = pxt.create_table(db_root.make_catalog_path('test_array'), {'j': pxt.Json})
+        t_arr.insert([{'j': {'arr': np.array([1.5, 2.5])}}])
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                'if the value is a NumPy array, cast it first, as in `value.astype(pxt.Array | None).to_list()`.'
+            ),
+            guide='json',
+        ):
+            _ = t_arr.j.arr.to_list()
+        res = t_arr.select(values=t_arr.j.arr.astype(pxt.Array | None).to_list()).collect()
+        assert list(res) == [{'values': [1.5, 2.5]}]
+
+        # the error leaves out literal arguments of the expression
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'`upper\(\)` calls the key', guide='json') as exc_info:
+            _ = pxtf.json.loads('{"password": "hunter2", "name": "abc"}').name.upper()
+        assert 'hunter2' not in str(exc_info.value)
+
+        # a slice or '*' returns a list, which has no String methods
+        assert t.select(names=t.j['items'][:].name).collect()['names'] == [['a']]
+        for path, expected in (
+            (t.j.tags[:], ['A', 'B']),
+            (t.j.tags[0:1], ['A']),
+            (t.j.tags['*'], ['A', 'B']),
+            (t.j['items'][:].name, ['A']),
+            (t.j['items']['*'].name, ['A']),
+        ):
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=re.escape(
+                    '`upper` is a String method: if each element is a string, use `map()`, as in '
+                    '`value.map(lambda x: x.astype(pxt.String | None).upper())`.'
+                ),
+                guide='json',
+            ):
+                _ = path.upper()
+            res = t.select(upper=path.map(lambda x: x.astype(pxt.String | None).upper())).collect()
+            assert res['upper'] == [expected]
+            with pxt_raises(
+                pxt.ErrorCode.INVALID_EXPRESSION,
+                match=re.escape('which is not callable. `pxt functions --on Json` lists the methods of Json values.'),
+                guide='json',
+            ):
+                _ = path.no_such_method()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape('as in `value.map(lambda x: x.astype(pxt.String | None).startswith(...))`.'),
+            guide='json',
+        ):
+            _ = t.j.tags['*'].startswith('a')
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=re.escape(
+                '`year` is a Timestamp property: if each element is an ISO timestamp string, use `map()`, as in '
+                '`value.map(lambda x: x.astype(pxt.Timestamp | None).year)`.'
+            ),
+            guide='json',
+        ):
+            _ = t.j.dates['*'].year()
+        res = t.select(year=t.j.dates['*'].map(lambda x: x.astype(pxt.Timestamp | None).year)).collect()
+        assert res['year'] == [[2026]]
 
     def test_json_mapper(self, test_tbl: pxt.Table, reload_tester: ReloadTester) -> None:
         t = test_tbl
@@ -1576,18 +1747,19 @@ class TestExprs:
 
         assert selection_equals(t.array_col[0, 1], [1] * 100)
 
-        with pytest.raises(AttributeError) as excinfo:
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. An Array takes int indices'):
             t.array_col[1, 'string']
-        assert 'Invalid array indices' in str(excinfo.value)
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col['a':'b']
         assert 'Invalid array indices' in str(excinfo.value)
 
         # a zero step is rejected here; numpy and slice.indices() would both raise ValueError on it
-        with pytest.raises(AttributeError) as excinfo:
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. A slice step cannot be 0\.'):
             t.array_col[::0]
-        assert 'Invalid array indices' in str(excinfo.value)
+
+        with pytest.raises(AttributeError, match=r'Invalid array indices\. An Array takes int indices'):
+            t.array_col[:: t.c2]
 
         with pytest.raises(AttributeError) as excinfo:
             t.array_col[0:2:0, 1]
@@ -1946,6 +2118,7 @@ class TestExprs:
         with pxt_raises(
             pxt.ErrorCode.UNSUPPORTED_OPERATION,
             match=r"Computed column 'c1_str' uses `str\(\)`, which has no module path that Pixeltable can import",
+            guide='udfs',
         ):
             t.add_computed_column(c1_str=t.c1.apply(str))
 
@@ -1953,7 +2126,7 @@ class TestExprs:
             return str(x)
 
         # Now test that a function without a return type throws an exception ...
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='udfs') as exc_info:
             t.c2.apply(f1)
         assert 'Column type of `f1` cannot be inferred.' in str(exc_info.value)
 
@@ -2026,15 +2199,15 @@ class TestExprs:
         match = r'has no module path that Pixeltable can import'
 
         # computed column
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             t.add_computed_column(bad=t.c2.apply(lambda x: x + 1, col_type=pxt.Int))
 
         # view filter
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             pxt.create_view(p('vfilter'), t.where(t.c2.apply(lambda x: x > 1, col_type=pxt.Bool)))
 
         # stratified sampling in a snapshot view
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             pxt.create_view(
                 p('vsample'),
                 t.sample(fraction=0.5, stratify_by=[t.c2.apply(lambda x: x % 2, col_type=pxt.Int)]),
@@ -2046,7 +2219,7 @@ class TestExprs:
         def local_embed(s: str) -> pxt.Array[(4,), pxt.Float]:
             return np.ones(4, dtype=np.float32)
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=match, guide='udfs'):
             t.add_embedding_index('s', string_embed=local_embed)
 
     def test_select_list(self, img_tbl: pxt.Table) -> None:
@@ -2247,11 +2420,11 @@ class TestExprs:
         _ = t.select(pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3)).show(100)
 
         # conflicting ordering requirements
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries'):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Compute them in separate queries', guide='queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION):
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, guide='queries'):
             _ = t.select(
                 pxtf.sum(t.c2, group_by=t.c4, order_by=t.c3), pxtf.sum(t.c2, group_by=t.c3, order_by=t.c4)
             ).show(100)
@@ -2612,9 +2785,20 @@ class TestExprs:
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
             # aggregate in group_by clause
             _ = t.group_by(sum(t.c2)).select(sum(t.c2)).collect()
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
-            # mixing aggregates and non-aggregates
+        # mixing aggregates and non-aggregates
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'mixes aggregate with non-aggregate: .*\. Each column outside an aggregate must be in group_by\(\)',
+        ):
             _ = t.group_by(t.c2 % 2).select(sum(t.c2) + t.c2).collect()
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'mixes aggregate with non-aggregate: .*\. Compute the aggregate in its own query',
+        ):
+            _ = t.select(share=t.c2 / sum(t.c2)).collect()
+        total = t.select(s=sum(t.c2)).collect()[0]['s']
+        res = t.select(share=t.c2 / total).collect()
+        assert res['share'] == pytest.approx([row['c2'] / total for row in t.select(t.c2).collect()])
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION):
             # nested aggregates
             _ = t.group_by(t.c2 % 2).select(sum(count(t.c2))).collect()
@@ -2685,7 +2869,10 @@ class TestExprs:
         assert sorted(res['out']) == [[2, 3], [5], [7, 8, 9]]
         for mapper_fn in (pxtf.map, pxtf.filter, pxtf.sort):
             name = mapper_fn.__name__
-            match = re.escape(f'{name}(): aggregate function applied to the lambda parameter: globals.count(R)')
+            match = re.escape(
+                f'{name}(): aggregate function applied to the lambda parameter: globals.count(R). An aggregate '
+                'combines rows; for a list in each element, use a Json method'
+            )
             with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=match):
                 _ = mapper_fn(t.j, lambda x: pxtf.count(x) > 0)
 
@@ -2693,7 +2880,8 @@ class TestExprs:
         t = test_tbl
         with pxt_raises(
             pxt.ErrorCode.INVALID_EXPRESSION,
-            match=r"Argument 2 in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression",
+            match=r"Argument 2 in call to 'tests.test_exprs.udf1' is not a valid Pixeltable expression: got a `type`\. "
+            'Pass a column, an expression, or a constant of a supported type',
         ):
             udf1(t.c2, bool)
         with pxt_raises(
@@ -2712,6 +2900,29 @@ class TestExprs:
             match=r"Argument 1 in call to 'pixeltable.functions.globals.count' is not a valid Pixeltable expression",
         ):
             pxtf.count(bool)
+
+        # a list, dict or array constant with an element of an unsupported type
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r'List element 1 is not a valid Pixeltable expression: got a `Decimal`\.',
+        ):
+            t.select(out=[t.c2, decimal.Decimal(1)])
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION,
+            match=r"Dictionary value 'b' is not a valid Pixeltable expression: got a `Decimal`\.",
+        ):
+            t.select(out={'a': t.c2, 'b': decimal.Decimal(1)})
+        with pytest.raises(TypeError, match=r'Not a valid literal: got a `Decimal`\.'):
+            pxt.array([1, decimal.Decimal(2)])
+
+        # an array constant with an unsupported dtype
+        for arr in (np.array([1, None]), np.array([1j])):
+            for call in (lambda a: udf1(t.c2, a), lambda a: t.select(a), lambda a: t.select([t.c2, a])):
+                with pxt_raises(
+                    pxt.ErrorCode.INVALID_EXPRESSION,
+                    match=rf'got an array with the unsupported dtype {arr.dtype}\. An array takes the NumPy dtypes',
+                ):
+                    call(arr)
 
     @pxt.uda(allows_window=True, requires_order_by=False)
     class window_agg(pxt.Aggregator):
@@ -2766,15 +2977,29 @@ class TestExprs:
             _ = t.select(self.ordered_agg(t.c2, order_by=t.c2)).collect()
         assert 'order_by invalid' in str(exc_info.value).lower()
 
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            # order_by for non-window function
+        # order_by and group_by for non-window functions
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'std_agg\(\) is not a window function and does not allow `order_by`\. To use it as a window',
+        ):
             _ = t.select(self.std_agg(t.c2, order_by=t.c2)).collect()
-        assert 'does not allow windows' in str(exc_info.value).lower()
-
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
-            # group_by for non-window function
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'make_list\(\) is not a window function and does not allow `order_by`\. To sort the list',
+        ):
+            _ = t.select(pxtf.json.make_list(t.c2, order_by=t.c5)).collect()
+        res = t.select(xs=pxtf.json.make_list({'ts': t.c5, 'x': t.c2}).sort(lambda e: e.ts)).collect()
+        assert [e['x'] for e in res[0]['xs']] == [row['c2'] for row in t.order_by(t.c5).select(t.c2).collect()]
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'mean\(\) is not a window function and does not allow `order_by`\.$',
+        ):
+            _ = t.select(pxtf.mean(t.c2, order_by=t.c5)).collect()
+        with pxt_raises(
+            pxt.ErrorCode.UNSUPPORTED_OPERATION,
+            match=r'std_agg\(\) is not a window function and does not allow `group_by`\.',
+        ):
             _ = t.select(self.std_agg(t.c2, group_by=t.c4)).collect()
-        assert 'group_by invalid' in str(exc_info.value).lower()
 
         with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION) as exc_info:
             # group_by with non-ancestor table

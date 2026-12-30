@@ -259,7 +259,9 @@ class GeneratingFunction:
                     f'(with Python type `{getattr(type_, "__name__", type_)}`).'
                     '\nThis field was mentioned in the return type '
                     f'`{output_schema_type.__module__}.{output_schema_type.__qualname__}` '
-                    f'in function `{iter_fn.__module__}.{iter_fn.__qualname__}()`.',
+                    f'in function `{iter_fn.__module__}.{iter_fn.__qualname__}()`. Declare the field with a supported '
+                    'type, such as `str`, `int`, `float`, `PIL.Image.Image` or `pxt.Video`.',
+                    guide='udfs',
                 )
             self._default_output_schema[name] = col_type
 
@@ -605,10 +607,16 @@ def iterator(*args, **kwargs):  # type: ignore[no-untyped-def]
         unstored_cols = kwargs.pop('unstored_cols', [])
         if len(kwargs) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_CONFIGURATION, f'Invalid @iterator decorator kwargs: {", ".join(kwargs.keys())}'
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'Invalid @iterator decorator kwargs: {", ".join(kwargs.keys())}. The only keyword argument of '
+                '`@pxt.iterator` is `unstored_cols`.',
             )
         if len(args) > 0:
-            raise excs.RequestError(excs.ErrorCode.INVALID_CONFIGURATION, 'Unexpected @iterator decorator arguments.')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                'Unexpected @iterator decorator arguments. `@pxt.iterator` takes keyword arguments only, as in '
+                "`@pxt.iterator(unstored_cols=['frame'])`.",
+            )
 
         def decorator(decorated_fn: Callable) -> GeneratingFunction:
             return GeneratingFunction(decorated_callable=decorated_fn, unstored_cols=unstored_cols)

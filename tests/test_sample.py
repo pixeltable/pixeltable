@@ -9,6 +9,11 @@ import pixeltable as pxt
 from .utils import SAMPLE_IMAGE_FILE_PATH, DatabaseRoot, ReloadTester, create_test_tbl, pxt_raises
 
 
+@pxt.udf
+def is_even(n: int) -> bool:
+    return n % 2 == 0
+
+
 def _local_path(name: str) -> str:
     """Path-builder for local-only tests: paths are used as-is."""
     return name
@@ -118,10 +123,14 @@ class TestSample:
         # test stratify_by list
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='must be a list of scalar expressions'):
             _ = t.select().sample(n=10, stratify_by=47)
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Invalid expression'):
+        with pxt_raises(
+            pxt.ErrorCode.INVALID_EXPRESSION, match=r'`stratify_by` takes columns and expressions, .* not `None`'
+        ):
             _ = t.select().sample(n=10, stratify_by=[None])
-        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match='Invalid expression'):
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'not a value of type `int`'):
             _ = t.select().sample(n=10, stratify_by=[123])
+        with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'not a column name'):
+            _ = t.select().sample(n=10, stratify_by=['c1'])
         with pxt_raises(pxt.ErrorCode.INVALID_ARGUMENT, match='Invalid type'):
             _ = t.select().sample(n=10, stratify_by=[t.c6])
         with pxt_raises(pxt.ErrorCode.INVALID_EXPRESSION, match=r'c1\.upper is the method upper\(\)'):
@@ -131,8 +140,12 @@ class TestSample:
         _ = t.select().sample(n=10, seed=27, stratify_by=[t.c1, t.c2, t.c3, t.c4, t.c5])
 
         # Preceding where clauses must be suitable for direct sql translation
-        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='not expressible in SQL'):
-            t.select().where(t.c2.apply(str) == '11').sample(n=10).collect()
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match=r'not expressible in SQL: with sample\(\)'):
+            t.where(is_even(t.c2)).sample(n=10).collect()
+        t.add_computed_column(keep=is_even(t.c2))
+        res = t.where(t.keep == True).select(t.c2).sample(n=10).collect()
+        assert len(res) == 10
+        assert all(c2 % 2 == 0 for c2 in res['c2'])
 
     def test_sample_display(self, db_root: DatabaseRoot) -> None:
         p = db_root.make_catalog_path

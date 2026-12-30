@@ -4,7 +4,7 @@ from typing import Any
 
 import pixeltable as pxt
 import pixeltable.exceptions as excs
-from pixeltable.catalog.globals import fold_identifier, is_reserved_column_name
+from pixeltable.catalog.globals import COLUMN_NAME_HINT, fold_identifier, is_reserved_column_name
 
 
 def normalize_pxt_col_name(name: str) -> str:
@@ -95,7 +95,9 @@ def normalize_schema_names(
     if len(invalid_names) > 0 and require_valid_pxt_column_names:
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
-            f'Column names must be valid pixeltable identifiers. Invalid names: {", ".join(invalid_names)}',
+            f'Column names must be valid pixeltable identifiers. Invalid names: {", ".join(invalid_names)}. '
+            f'{COLUMN_NAME_HINT} Rename the keys of the rows, as in {col_mapping[invalid_names[0]]!r} for '
+            f'{invalid_names[0]!r}.',
         )
     # Determine if the col_mapping is the identity mapping
     if all(k == v for k, v in col_mapping.items()):

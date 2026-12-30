@@ -804,8 +804,4 @@ def format_diff(name: str, diff: TableDiff) -> list[str]:
 
 # closing lines of the refusals raised by create_all()/update_all(), phrased for the Python API
 _PY_MISMATCH_HINT = 'Call `update_all()` instead if you intended to also modify existing tables.'
-PY_DESTRUCTIVE_HINT = (
-    'If you wish to apply these changes, re-run `update_all()` with `allow_destructive=True`.\n'
-    'If you intended to rename columns or indexes instead of dropping them, apply those changes '
-    'directly with `pxt.move()`.'
-)
+PY_DESTRUCTIVE_HINT = 'If you wish to apply these changes, re-run `update_all()` with `allow_destructive=True`.'

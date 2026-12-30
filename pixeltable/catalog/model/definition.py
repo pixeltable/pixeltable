@@ -41,6 +41,7 @@ from pixeltable.types import ColumnSpec
 
 from ..globals import (
     AGGREGATE_IN_COLUMN_HINT,
+    COLUMN_NAME_HINT,
     MediaValidation,
     col_type_from_spec,
     fold_identifier,
@@ -107,6 +108,11 @@ for method in FORWARDED_TABLE_METHODS:
 assert DEFINABLE_QUERY_METHODS <= FORWARDED_TABLE_METHODS
 assert ROW_METHODS <= FORWARDED_TABLE_METHODS
 assert not (DEFINABLE_QUERY_METHODS & ROW_METHODS)
+
+_MODEL_ATTRIBUTE_HINT = (
+    'Each attribute of a model class declares a column, unless it starts and ends with `__`, as `__indexes__` does: '
+    'define helper functions and constants outside the class.'
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -318,7 +324,10 @@ class _ModelNamespace(dict):
             # "Dunder" methods and attributes are not table columns.
             super().__setitem__(key, value)
         elif not is_valid_identifier(key):
-            raise excs.RequestError(excs.ErrorCode.INVALID_SCHEMA, f'Invalid column name: {key!r}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_SCHEMA,
+                f'Invalid column name: {key!r}. {COLUMN_NAME_HINT} {_MODEL_ATTRIBUTE_HINT}',
+            )
         else:
             self.set_col_value(key, value)
             if key in self.pending_ann_types:
@@ -369,7 +378,8 @@ class _ModelNamespace(dict):
             if expr is None:
                 raise excs.RequestError(
                     excs.ErrorCode.INVALID_SCHEMA,
-                    f'Column {name!r}: invalid value (not a literal or expression recognized by Pixeltable).',
+                    f'Column {name!r}: invalid value (not a literal or expression recognized by Pixeltable). '
+                    f'{_MODEL_ATTRIBUTE_HINT}',
                 )
             if _contains_aggregate(expr):
                 raise excs.RequestError(
@@ -398,9 +408,18 @@ class _ModelNamespace(dict):
         type_ = ts.ColumnType.normalize_type(type_, allow_builtin_types=False)
         if name in self.known_cols:
             # We previously processed this column via set_col_value(). Sanity check the type.
-            if col_type_from_spec(self.known_cols[name]) != type_:
+            spec = self.known_cols[name]
+            col_type = col_type_from_spec(spec)
+            if col_type != type_:
+                hint = (
+                    'a computed column takes its type from its value; to change it, cast the value with `.astype()`.'
+                    if 'value' in spec
+                    else '`type=` sets the type.'
+                )
                 raise excs.RequestError(
-                    excs.ErrorCode.INVALID_SCHEMA, f'Conflicting type annotation for column {name!r}.'
+                    excs.ErrorCode.INVALID_SCHEMA,
+                    f'Conflicting type annotation for column {name!r}: the annotation is `{type_}`, but the column '
+                    f'has type `{col_type}`. Leave out the annotation: {hint}',
                 )
             return
         # Bare annotation (col: SomeType): record the spec and make the name referenceable in the body.

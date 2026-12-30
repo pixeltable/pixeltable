@@ -470,7 +470,7 @@ class TestConcurrentOps:
         validate_update_status(t.insert({'balloon': i} for i in range(2)), expected_rows=2)
 
         rename_on_another_thread('balloon', 'zeppelin')
-        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name balloon'):
+        with pxt_raises(pxt.ErrorCode.COLUMN_NOT_FOUND, match='Unknown column name balloon', guide='tables'):
             t.insert(balloon=2)
         assert sorted(t.select(t.zeppelin).collect()['zeppelin']) == [0, 1]
 

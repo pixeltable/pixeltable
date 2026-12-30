@@ -78,7 +78,9 @@ def udf(*args, **kwargs):  # type: ignore[no-untyped-def]
         description = kwargs.pop('description', None)
         if len(kwargs) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_CONFIGURATION, f'Invalid udf kwargs: {", ".join(kwargs.keys())}'
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'Invalid udf kwargs: {", ".join(kwargs.keys())}. `pxt.udf()` on a table takes `return_value` and '
+                '`description`.',
             )
         return from_table(args[0], return_value, description)
 
@@ -97,10 +99,17 @@ def udf(*args, **kwargs):  # type: ignore[no-untyped-def]
         force_stored = kwargs.pop('_force_stored', False)
         if len(kwargs) > 0:
             raise excs.RequestError(
-                excs.ErrorCode.INVALID_CONFIGURATION, f'Invalid @udf decorator kwargs: {", ".join(kwargs.keys())}'
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                f'Invalid @udf decorator kwargs: {", ".join(kwargs.keys())}. The keyword arguments of `@pxt.udf` are '
+                '`batch_size`, `substitute_fn`, `is_method`, `is_property`, `is_deterministic`, `resource_pool`, '
+                '`run_in_thread`, `type_substitutions` and `display_name`.',
             )
         if len(args) > 0:
-            raise excs.RequestError(excs.ErrorCode.INVALID_CONFIGURATION, 'Unexpected @udf decorator arguments.')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_CONFIGURATION,
+                'Unexpected @udf decorator arguments. `@pxt.udf` takes keyword arguments only, as in '
+                '`@pxt.udf(batch_size=16)`.',
+            )
 
         def decorator(decorated_fn: Callable) -> CallableFunction:
             return make_function(
@@ -361,7 +370,8 @@ def expr_udf(*args: Any, **kwargs: Any) -> Any:
         if unknown:
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_CONFIGURATION,
-                f'Invalid @expr_udf decorator kwargs: {", ".join(sorted(unknown))}',
+                f'Invalid @expr_udf decorator kwargs: {", ".join(sorted(unknown))}. The keyword arguments of '
+                '`@pxt.expr_udf` are `param_types`, `is_method` and `is_property`.',
             )
         param_types = kwargs.get('param_types')
         is_method = kwargs.get('is_method', False)

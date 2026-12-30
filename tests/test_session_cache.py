@@ -483,7 +483,9 @@ class TestCredentialChoice:
     def test_no_credential(self) -> None:
         """The error says what the credential was for, and every way to provide one, without a home path."""
         with pxt_raises(
-            excs.ErrorCode.MISSING_CREDENTIALS, match=r'API key or sign-in is required to reach the home bucket\.'
+            excs.ErrorCode.MISSING_CREDENTIALS,
+            match=r'API key or sign-in is required to reach the home bucket\.',
+            guide='cloud',
         ) as info:
             management_client.resolve('reach the home bucket')
         message = info.value.message

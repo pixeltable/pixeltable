@@ -56,8 +56,10 @@ class Docs(TableModel, name='docs'):
 - A primary key is declared when the table is created.
 - `pxt schema update` refuses a model that adds a primary key to an existing table:
   `Cannot add primary key column ... after table creation`.
-- To add a primary key to an existing table `t`, create a new table from its rows, such as
-  `pxt.create_table('my_project/keyed', source=t.select(t.id, t.title), primary_key='id')`.
+- To add a primary key to an existing table `t`, create a new table with the key, such as
+  `keyed = pxt.create_table('my_project/keyed', {'id': pxt.Int, 'title': pxt.String}, primary_key='id')`, and insert
+  the rows that have a key with `keyed.insert(t.where(t.id != None).select(t.id, t.title))`. The insert fails if two
+  rows have the same key.
 - `batch_update()`, `pxt get`, `pxt errors`, `add_update_route()` and `add_delete_route()` require a primary key.
 - Inserting a row whose key already exists fails with `CONSTRAINT_VIOLATION` (`Duplicate primary key value`).
 
@@ -122,6 +124,13 @@ docs.delete(where=docs.id == 3)
   a few thousand rows over several calls.
 - On a table without a primary key, add a computed column with the condition, as in
   `t.add_computed_column(wide=t.img.width > 100)`, then pass `where=t.wide == True`.
+- On a query, `where()` chooses the rows for `update()`, `delete()` and `recompute_columns()`; after `select()`,
+  `order_by()`, `limit()`, `sample()`, `group_by()`, `distinct()` or `join()` they raise `Cannot use`.
+- To update the 10 rows with the largest `qty`, or rows from a join or `sample()`, collect their keys first, as in
+  `keys = t.order_by(t.qty, asc=False).limit(10).select(t.id).collect()['id']`, then pass `where=t.id.isin(keys)`.
+- To update such rows by a composite primary key, build the condition with `|` as shown above.
+- To update such rows without a primary key, choose them by a condition on their columns: values that are not unique
+  also match other rows.
 - Known issue (PXT-1760): an insert or an update that changes 0 rows still creates a table version; a delete that
   matches no row does not.
 - Each `insert()`, `update()`, `batch_update()` and `delete()` is atomic.

@@ -632,7 +632,8 @@ class ColumnRef(Expr):
             if col_id not in target.cols_by_id:
                 raise excs.NotFoundError(
                     excs.ErrorCode.COLUMN_NOT_FOUND,
-                    f'Column was dropped (no record for column ID {col_id} in table {target.versioned_name!r})',
+                    f'Column was dropped (no record for column ID {col_id} in table {target.versioned_name!r}). '
+                    f'{catalog.DROPPED_COLUMN_HINT}',
                 )
             tvp = catalog.TableVersionPath(target.handle)
             col_md = tvp.get_column_md(qcolid)
@@ -645,7 +646,8 @@ class ColumnRef(Expr):
             if col is None:
                 raise excs.NotFoundError(
                     excs.ErrorCode.COLUMN_NOT_FOUND,
-                    f'Column was dropped (no record for column ID {col_id} in table {tv.versioned_name!r})',
+                    f'Column was dropped (no record for column ID {col_id} in table {tv.versioned_name!r}). '
+                    f'{catalog.DROPPED_COLUMN_HINT}',
                 )
             col_md = col.column_version_md()
 

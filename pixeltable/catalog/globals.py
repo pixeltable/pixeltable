@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
     from .column import Column
     from .path import Path
+    from .table_path import TablePath
     from .types import ColumnVersionMd
 
 _T = TypeVar('_T')
@@ -34,6 +35,31 @@ COLUMN_SPEC_HINT = (
 AGGREGATE_IN_COLUMN_HINT = 'To aggregate over other rows, call a `@pxt.query` function in the column.'
 
 NULLABLE_HINT = 'Pass a value, or declare the column nullable, as in `pxt.String | None`.'
+
+
+DROPPED_COLUMN_HINT = "Build the expression or query again from the table's current columns."
+
+
+def unbound_column_hint(expr: exprs.Expr, tbls: list[TablePath]) -> str | None:
+    """Return a hint for the first column of expr that is missing from its table in tbls or is from another version
+    of it. Return None if the unbound columns of expr belong to other tables."""
+    for col_md in expr.unbound_columns(tbls):
+        if col_md.name is None:
+            continue
+        if any(tbl.has_column(col_md.qcolid) for tbl in tbls):
+            return (
+                f'Column {col_md.name!r} is from a different version of the table, such as a snapshot. Use the column '
+                f'of the table object in this call, as in `t.{col_md.name}`.'
+            )
+        if any(tbl.find_tbl_version(col_md.qcolid.tbl_id) is not None for tbl in tbls):
+            return (
+                f'Column {col_md.name!r} is not in the table at this version, for example because `drop_column()` '
+                "removed it. Build the expression from the table's current columns."
+            )
+    return None
+
+
+COLUMN_NAME_HINT = 'A column name starts with a letter and contains only ASCII letters, digits and underscores.'
 
 # name of the position column in a component view
 _POS_COLUMN_NAME = 'pos'
@@ -103,7 +129,10 @@ class OnErrorParam(enum.Enum):
     @classmethod
     def fail_on_exception(cls, v: str) -> bool:
         if not cls.is_valid(v):
-            raise ValueError(f'Invalid value for on_error: {v}')
+            raise excs.RequestError(
+                excs.ErrorCode.INVALID_ARGUMENT,
+                f"Invalid value for on_error: {v!r}. Pass `on_error='abort'` or `on_error='ignore'`.",
+            )
         return v.lower() == cls.ABORT.value
 
 

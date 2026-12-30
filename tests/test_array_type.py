@@ -112,6 +112,9 @@ class TestArrayType:
         validate_update_status(
             t.insert({'array': np.ones((2, 2), dtype=dtype)} for dtype in [np.bool, np.int32, np.str_]), 3
         )
+        with pxt_raises(excs.ErrorCode.UNSUPPORTED_OPERATION, match=r'unsupported dtype complex128\.'):
+            t.insert(array=np.array([1j, 2j]))
+        validate_update_status(t.insert(array=np.array([1j, 2j]).imag.astype(np.float32)), 1)
 
     @pytest.mark.parametrize('do_reload_catalog', [False, True], ids=['no_reload_catalog', 'reload_catalog'])
     def test_array_shape_validation(self, do_reload_catalog: bool, init_env: None, db_root: DatabaseRoot) -> None:
@@ -282,6 +285,10 @@ class TestArrayType:
                 pxt.Array[type_]
             with pxt_raises(excs.ErrorCode.INVALID_TYPE, match=exc_regex):
                 pxt.Array[(1,), type_]
+
+        # a Pixeltable type without a NumPy dtype
+        with pytest.raises(ValueError, match=r'Unsupported dtype: Timestamp\.'):
+            pxt.Array[(1,), pxt.Timestamp]
 
     def test_array_literal(self) -> None:
         test_cases: list[Iterable] = [

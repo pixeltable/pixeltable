@@ -172,6 +172,16 @@ def model_base(cls_name: str = 'TableModel') -> type[TableModelMeta]:
         destructive = [(name, d) for name, d in diffs.items() if d.resolution == 'update_destructive']
         if len(destructive) > 0 and not allow_destructive:
             detail = '\n'.join(line for name, d in destructive for line in format_diff(name, d))
+            for _, d in destructive:
+                added = [op.name for op in d.ops if op.target == 'column' and op.op == 'add']
+                dropped = [op.name for op in d.ops if op.target == 'column' and op.op == 'drop']
+                if len(added) > 0 and len(dropped) > 0:
+                    is_single_rename = len(added) == 1 and len(dropped) == 1
+                    old_name, new_name = (dropped[0], added[0]) if is_single_rename else ('old_name', 'new_name')
+                    detail += (
+                        '\nIf you renamed a column in the model, keep its data: before you apply the other changes, '
+                        f'call `pxt.get_table({d.path!r}).rename_column({old_name!r}, {new_name!r})`.'
+                    )
             raise excs.RequestError(
                 excs.ErrorCode.DESTRUCTIVE_SCHEMA_CHANGE,
                 f'The following updates would result in destructive catalog changes.\n{detail}\n{PY_DESTRUCTIVE_HINT}',

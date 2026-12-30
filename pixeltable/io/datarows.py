@@ -38,7 +38,8 @@ def _infer_schema_from_rows(
                     raise excs.RequestError(
                         excs.ErrorCode.INVALID_TYPE,
                         f'Could not infer type for column `{col_name}`; the value in row {n} '
-                        f'has an unsupported type: {type(value)}',
+                        f'has an unsupported type: {type(value)}. Convert the values to a supported type, such as '
+                        '`str`, `int`, `float`, `bool`, `datetime`, a dict or a list.',
                     )
                 if col_name not in schema:
                     schema[col_name] = col_type

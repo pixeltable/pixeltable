@@ -113,9 +113,19 @@ class JsonMapper(Expr):
             try:
                 ordered = sorted(rows, key=lambda row: row.vals[target_slot], reverse=not self.asc)
             except TypeError as e:
+                keys = [row.vals[target_slot] for row in rows]
+                type_names = sorted({type(k).__name__ for k in keys if k is not None})
+                if any(k is None for k in keys):
+                    reason = 'one of them is null. Drop the elements with a null sort key first, with `filter()`.'
+                elif len(type_names) == 1:
+                    reason = (
+                        f'values of type `{type_names[0]}` cannot be compared. Return a number or a string from the '
+                        'key function instead.'
+                    )
+                else:
+                    reason = f'they mix the types {", ".join(f"`{name}`" for name in type_names)}.'
                 raise excs.RequestError(
-                    excs.ErrorCode.INVALID_ARGUMENT,
-                    'sort(): the sort keys are not orderable (e.g. a mix of incompatible types or a null value)',
+                    excs.ErrorCode.INVALID_ARGUMENT, f'sort(): the sort keys are not orderable: {reason}'
                 ) from e
             data_row[self.slot_idx] = [row.vals[element_slot] for row in ordered]
 

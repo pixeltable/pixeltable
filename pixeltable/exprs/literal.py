@@ -29,7 +29,7 @@ class Literal(Expr):
             # try to determine a type for val
             col_type = ts.ColumnType.infer_literal_type(val)
             if col_type is None:
-                raise TypeError(f'Not a valid literal: {val}')
+                raise TypeError(f'Not a valid literal: {ts.unsupported_value_hint(val)}')
         super().__init__(col_type)
         if isinstance(val, datetime.datetime):
             # Normalize the datetime to UTC: all timestamps are stored as UTC (both in the database and in literals)

@@ -247,6 +247,14 @@ def _match_existing(
     return is_expected_type, has_other_base
 
 
+def _other_type_hint(obj: SchemaObject, expected_obj_type: type[SchemaObject]) -> str:
+    # if_exists='replace' replaces a table, view or snapshot with another one, but not a directory with a table
+    if isinstance(obj, Dir) == (expected_obj_type is Dir):
+        return "Choose another path, or pass `if_exists='replace'` to drop it and create a new one."
+    drop_fn = 'pxt.drop_dir()' if isinstance(obj, Dir) else 'pxt.drop_table()'
+    return f'Choose another path, or drop the {obj._display_name()} first with `{drop_fn}`, which deletes it.'
+
+
 class ProhibitedWriteError(Exception):
     """Raised when a write is attempted while _frozen == True."""
 
@@ -2467,7 +2475,11 @@ class Catalog(CatalogBase):
             q = sql.select(sql.func.count()).select_from(schema.Table).where(active_tbl_clause(dir_id=dir_id))
             num_tbls = conn.execute(q).scalar()
             if num_subdirs + num_tbls > 0:
-                raise excs.RequestError(excs.ErrorCode.UNSUPPORTED_OPERATION, f'Directory {dir_path!r} is not empty.')
+                raise excs.RequestError(
+                    excs.ErrorCode.UNSUPPORTED_OPERATION,
+                    f'Directory {dir_path!r} is not empty. To drop it with all of its tables and their data, pass '
+                    '`force=True` or run `pxt drop-dir PATH -r`.',
+                )
 
         # drop existing subdirs
         assert self._is_dir_locked(dir_id), (dir_id, self._xact_locks)
@@ -2944,10 +2956,12 @@ class Catalog(CatalogBase):
 
         row = conn.execute(q).one_or_none()
         if row is None:
-            if key.effective_version is not None:
+            tbl_exists_q = sql.select(schema.Table.id).where(schema.Table.id == key.tbl_id)
+            if key.effective_version is not None and conn.execute(tbl_exists_q).one_or_none() is not None:
                 raise excs.NotFoundError(
                     excs.ErrorCode.TABLE_NOT_FOUND,
-                    f'Version {key.effective_version} of table {key.tbl_id} does not exist',
+                    f'Version {key.effective_version} of table {key.tbl_id} does not exist: `revert()` removed it. '
+                    'Get the current version with `pxt.get_table()`, without a version in the path.',
                 )
             raise excs.table_was_dropped(key.tbl_id)
         tbl_record, version_record, schema_version_record = _unpack_row(
@@ -3401,12 +3415,22 @@ class Catalog(CatalogBase):
             return None
 
         is_expected_type, has_other_base = _match_existing(obj, expected_obj_type, expected_snapshot, base)
+        is_ancestor = base is not None and obj._id in tuple(version.id for version in base.get_tbl_versions())
+
+        if is_ancestor and if_exists in (IfExistsParam.ERROR, IfExistsParam.IGNORE):
+            raise excs.AlreadyExistsError(
+                excs.ErrorCode.PATH_ALREADY_EXISTS,
+                f'Path {path!r} is an existing {obj._display_name()}, and the new '
+                f'{"snapshot" if expected_snapshot else "view"} is based on it. Choose another path.',
+            )
 
         # IfExistsParam.ERROR: Error given there is existing schema object
         if if_exists == IfExistsParam.ERROR:
             msg = f'Path {path!r} is an existing {obj._display_name()}.'
             if not is_expected_type:
-                raise excs.AlreadyExistsError(excs.ErrorCode.PATH_ALREADY_EXISTS, msg)
+                raise excs.AlreadyExistsError(
+                    excs.ErrorCode.PATH_ALREADY_EXISTS, f'{msg} {_other_type_hint(obj, expected_obj_type)}'
+                )
             if has_other_base:
                 msg += " It has a different base table; pass `if_exists='replace'` to drop it and create a new one."
             else:
@@ -3426,13 +3450,16 @@ class Catalog(CatalogBase):
                 else:
                     obj_type_str = expected_obj_type.__name__
                 raise excs.AlreadyExistsError(
-                    excs.ErrorCode.PATH_ALREADY_EXISTS, f'Path {path!r} already exists and is not a {obj_type_str}'
+                    excs.ErrorCode.PATH_ALREADY_EXISTS,
+                    f'Path {path!r} already exists and is not a {obj_type_str}. '
+                    f'{_other_type_hint(obj, expected_obj_type)}',
                 )
             if has_other_base:
                 obj_type_str = 'snapshot' if expected_snapshot else 'view'
                 raise excs.AlreadyExistsError(
                     excs.ErrorCode.PATH_ALREADY_EXISTS,
-                    f'Path {path!r} already exists as a {obj_type_str} with a different base table',
+                    f'Path {path!r} already exists as a {obj_type_str} with a different base table. Choose another '
+                    "path, or pass `if_exists='replace'` to drop it and create a new one.",
                 )
             return obj
 
@@ -3445,22 +3472,21 @@ class Catalog(CatalogBase):
         if expected_obj_type == Dir and not isinstance(obj, Dir):
             raise excs.AlreadyExistsError(
                 excs.ErrorCode.PATH_ALREADY_EXISTS,
-                f'Path {path!r} already exists as a {obj._display_name()}; expected a directory',
+                f'Path {path!r} already exists as a {obj._display_name()}; expected a directory. '
+                f'{_other_type_hint(obj, expected_obj_type)}',
             )
         if expected_obj_type != Dir and isinstance(obj, Dir):
             raise excs.AlreadyExistsError(
                 excs.ErrorCode.PATH_ALREADY_EXISTS,
-                f'Path {path!r} already exists as a directory; expected a table, view or snapshot',
+                f'Path {path!r} already exists as a directory; expected a table, view or snapshot. '
+                f'{_other_type_hint(obj, expected_obj_type)}',
             )
 
-        # Check for circularity
-        if base is not None:
-            assert isinstance(obj, LocalTable)  # or else it would have been caught above
-            if obj._id in tuple(version.id for version in base.get_tbl_versions()):
-                raise excs.RequestError(
-                    excs.ErrorCode.UNSUPPORTED_OPERATION,
-                    "Cannot use if_exists='replace' with the same name as one of the view's own ancestors.",
-                )
+        if is_ancestor:
+            raise excs.RequestError(
+                excs.ErrorCode.UNSUPPORTED_OPERATION,
+                "Cannot use if_exists='replace' with the same name as one of the view's own ancestors.",
+            )
 
         # drop the existing schema object
         if isinstance(obj, Dir):

@@ -575,7 +575,10 @@ class ObjectOps:
         error_col_name = f'Column {col_name!r}: ' if col_name is not None else ''
         raise excs.RequestError(
             excs.ErrorCode.INVALID_ARGUMENT,
-            f'{error_col_name}`destination` must be a valid reference to a supported destination, got {dest!r}',
+            f'{error_col_name}`destination` must be a valid reference to a supported destination, got {dest!r}. A '
+            'destination is a local directory or an object store URL, such as `s3://bucket/prefix` or '
+            '`gs://bucket/prefix`; a plain HTTP URL cannot receive files.',
+            guide='tables',
         )
 
     @classmethod

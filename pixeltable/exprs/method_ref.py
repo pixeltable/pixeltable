@@ -2,9 +2,11 @@ from typing import Any
 
 import sqlalchemy as sql
 
+import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 from pixeltable.exprs import Expr, FunctionCall
-from pixeltable.func import FunctionRegistry
+from pixeltable.func import AggregateFunction, FunctionRegistry
+from pixeltable.utils.misc import closest_name
 
 from .data_row import DataRow
 from .row_builder import RowBuilder
@@ -30,15 +32,35 @@ class MethodRef(Expr):
         self.fn = FunctionRegistry.get().lookup_type_method(base_expr.col_type.type_enum, method_name)
         if self.fn is None:
             # This has to be an `AttributeError`, or tab-completion won't work properly in ipython.
-            type_name = base_expr.col_type.type_name()
-            hint = (
-                ''
-                if base_expr.col_type.is_invalid_type()
-                else f'. `pxt functions --on {type_name}` lists the methods and properties of {type_name}.'
-            )
+            hint = ''
+            if not base_expr.col_type.is_invalid_type():
+                methods = {fn.name: fn for fn in FunctionRegistry.get().get_type_methods(base_expr.col_type.type_enum)}
+                suggestion = closest_name(method_name, methods)
+                if self._is_aggregate(base_expr, method_name):
+                    hint = f'. To aggregate the values of all rows, call `pxtf.{method_name}(...)` on the expression.'
+                elif suggestion is not None:
+                    parens = '' if methods[suggestion].is_property else '()'
+                    hint = f'. Did you mean `{suggestion}{parens}`?'
+                else:
+                    hint = '.'
+                type_name = base_expr.col_type.type_name()
+                hint += f' `pxt functions --on {type_name}` lists the methods and properties of {type_name}.'
             raise AttributeError(f'Unknown method (of type {base_expr.col_type}): {method_name}{hint}')
         self.components = [base_expr]
         self._expr_id = self._create_id()
+
+    def _is_aggregate(self, base_expr: Expr, name: str) -> bool:
+        """Return True if name is an aggregate in pixeltable.functions that accepts base_expr."""
+        from pixeltable.functions import globals
+
+        fn = getattr(globals, name, None)
+        if not isinstance(fn, AggregateFunction):
+            return False
+        try:
+            fn(base_expr)
+        except excs.Error:
+            return False
+        return True
 
     def _as_dict(self) -> dict:
         return {'method_name': self.method_name, **super()._as_dict()}

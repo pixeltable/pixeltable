@@ -331,7 +331,8 @@ def _validate_mapper_fn_expr(mapper_name: str, fn_expr: exprs.Expr) -> None:
         if e.is_std_agg_fn_call and e._has_relative_path():
             raise excs.RequestError(
                 excs.ErrorCode.INVALID_EXPRESSION,
-                f'{mapper_name}(): aggregate function applied to the lambda parameter: {e!s}',
+                f'{mapper_name}(): aggregate function applied to the lambda parameter: {e!s}. An aggregate combines '
+                'rows; for a list in each element, use a Json method, as in `x.scores.max()`.',
             )
 
 
