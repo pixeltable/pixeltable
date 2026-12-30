@@ -920,7 +920,7 @@ ResponseOutputItem = TypedDict(
         'revised_prompt': str | None,
         'size': str | None,
         'svg_usage': dict[str, Any] | None,
-        'execution': str,
+        'execution': str | None,
         'environment': pxt.Json | None,
         'operation': pxt.Json,
         'max_output_length': int | None,
@@ -929,6 +929,15 @@ ResponseOutputItem = TypedDict(
         'approve': bool,
         'reason': str | None,
         'tools': list[dict[str, Any]],
+        'deadline': str,
+        'current_time': str,
+        'file_id': str | None,
+        'video_id': str | None,
+        'compression': float | None,
+        'start_seconds': float | None,
+        'end_seconds': float | None,
+        'frames': dict[str, Any] | None,
+        'modalities': list[str] | None,
     },
     total=False,
 )
@@ -1401,6 +1410,7 @@ class ImagesResponse(TypedDict):
     size: str | None
     safety_identifier: NotRequired[str | None]  # openai>=3.33
     svg_usage: NotRequired[SvgUsage | None]  # openai>=3.46
+    model: NotRequired[str | None]  # openai>=3.68
 
 
 @pxt.udf(is_deterministic=False)
