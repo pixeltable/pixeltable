@@ -887,8 +887,10 @@ class TestExprs:
             datetime.date.today(),
             uuid.uuid4(),  # constant uuid
             b'1$\x01\x03',  # binary data
+            LiteralCase(input=Path('a.txt'), expected_output='a.txt'),
             # various json literals
             LiteralCase(input=(100, 200), expected_output=[100, 200]),
+            LiteralCase(input={'path': Path('a.txt')}, expected_output={'path': 'a.txt'}),
             LiteralCase(
                 input={'a': 'str100', 'b': 3.14, 'c': [1, 2, 3], 'd': {'e': (0.99, 100.1)}},
                 expected_output={'a': 'str100', 'b': 3.14, 'c': [1, 2, 3], 'd': {'e': [0.99, 100.1]}},

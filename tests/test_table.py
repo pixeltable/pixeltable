@@ -3177,11 +3177,13 @@ class TestTable:
         # update every type with a literal
         test_cases = [
             ('c1', 'new string'),
+            ('c1', Path('a.txt')),
             # TODO: ('c1n', None),
             ('c3', -1.0),
             ('c4', True),
             ('c5', datetime.datetime.now()),
             ('c6', [{'x': 1, 'y': 2}]),
+            ('c6', {'path': Path('a.txt')}),
         ]
         count = t.count()
         for col_name, literal in test_cases:
@@ -3716,7 +3718,7 @@ class TestTable:
         ]
         if db_root.id == 'local' or method == 'batch_update':
             # TODO(PXT-1720): proxy and hosted update() uploads local files
-            new_vals.insert(1, (img_path, img_size))
+            new_vals[1:1] = [(img_path, img_size), (Path(url_img_path), url_img_size)]
         prev_size: tuple[int, int] | None = img_size
         for val, size in new_vals:
             version_before = t.get_metadata()['version']
@@ -3894,6 +3896,22 @@ class TestTable:
             update_row(doc=bad_doc_url)
         assert t.select(t.video_size, t.doc_size).collect()[0] == {'video_size': None, 'doc_size': None}
 
+    def test_media_relative_path(self, db_root: DatabaseRoot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A relative path refers to a file in the client's working directory."""
+        p = db_root.make_catalog_path
+        sizes = {'a.png': (31, 17), 'b.png': (23, 29)}
+        for name, size in sizes.items():
+            PIL.Image.new('RGB', size).save(tmp_path / name)
+        t = pxt.create_table(p('relative_path'), {'id': pxt.Int, 'img': pxt.Image | None}, primary_key='id')
+        t.add_computed_column(w=t.img.width)
+        monkeypatch.chdir(tmp_path)
+        for i, path_type in enumerate((str, Path)):
+            t.insert([{'id': i, 'img': path_type('a.png')}])
+            assert t.where(t.id == i).select(t.w).collect()[0] == {'w': 31}
+            t.batch_update([{'id': i, 'img': path_type('b.png')}])
+            assert t.where(t.id == i).select(t.w).collect()[0] == {'w': 23}
+            assert t.compute([{'id': i, 'img': path_type('a.png')}])[0]['w'] == 31
+
     @pytest.mark.db_roots('local', reason='reads local paths')
     @pytest.mark.parametrize('method', ['update', 'batch_update'])
     def test_update_media_files(
@@ -3944,10 +3962,7 @@ class TestTable:
             else:
                 t.batch_update([{'id': 0, 'img1': img_path, 'img2': img_path, 'doc': img_path}])
         missing_path = tmp_path / 'missing.jpg'
-        missing_vals: list[str | Path] = [str(missing_path), missing_path.as_uri()]
-        if method == 'batch_update':
-            # update() doesn't accept a Path
-            missing_vals.append(missing_path)
+        missing_vals: list[str | Path] = [str(missing_path), missing_path.as_uri(), missing_path]
         for missing_val in missing_vals:
             with pxt_raises(
                 pxt.ErrorCode.UNSUPPORTED_OPERATION,

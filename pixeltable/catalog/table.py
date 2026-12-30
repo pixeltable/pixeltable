@@ -1148,8 +1148,9 @@ class Table(SchemaObject):
         The update also recomputes all computed columns that transitively depend on the updated columns, including
         those in views.
 
-        A media value is a local path, a URL or a `PIL.Image.Image`, or the bytes of an image. If a file can't be
-        downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails and changes no row.
+        A media value is a local path (`str` or `pathlib.Path`), a URL or a `PIL.Image.Image`, or the bytes of an image.
+        If a file can't be downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails
+        and changes no row.
 
         Args:
             value_spec: a dictionary mapping column names to literal values or Pixeltable expressions.
@@ -1191,10 +1192,10 @@ class Table(SchemaObject):
         The update also recomputes all computed columns that transitively depend on the updated columns, including
         those in views.
 
-        A media value is a local path, a URL or a `PIL.Image.Image`, or the bytes of an image. If a file can't be
-        downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails and changes no row.
-        The same happens if a computed column raises an error, for example because it reads an invalid file from a
-        column with `media_validation='on_read'`.
+        A media value is a local path (`str` or `pathlib.Path`), a URL or a `PIL.Image.Image`, or the bytes of an image.
+        If a file can't be downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails
+        and changes no row. The same happens if a computed column raises an error, for example because it reads an
+        invalid file from a column with `media_validation='on_read'`.
 
         Args:
             rows: an Iterable of dictionaries containing values for the updated columns plus values for the primary key

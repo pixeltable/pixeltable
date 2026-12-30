@@ -105,8 +105,8 @@ docs.delete(where=docs.id == 3)
   in its views.
 - `batch_update()` matches rows by primary key.
 - `batch_update(if_not_exists='insert')` inserts the rows with unknown keys; `'ignore'` skips them.
-- `update()` and `batch_update()` take a media value in the same forms as `insert()`: a local path, a URL, a
-  `PIL.Image.Image`, or the bytes of an image.
+- `update()` and `batch_update()` take a media value in the same forms as `insert()`: a local path (`str` or
+  `pathlib.Path`), a URL, a `PIL.Image.Image`, or the bytes of an image.
 - With `media_validation='on_write'` (the default), `update()` and `batch_update()` fail on an invalid media file and
   change no row.
 - With `'on_read'`, an invalid media file is an error only in the computed columns that read it. `update()` stores the
