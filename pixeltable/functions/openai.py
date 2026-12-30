@@ -928,7 +928,7 @@ ResponseOutputItem = TypedDict(
         'approval_request_id': str | None,
         'approve': bool,
         'reason': str | None,
-        'tools': list[dict[str, Any]],
+        'tools': pxt.Json,
     },
     total=False,
 )
@@ -1401,6 +1401,7 @@ class ImagesResponse(TypedDict):
     size: str | None
     safety_identifier: NotRequired[str | None]  # openai>=3.33
     svg_usage: NotRequired[SvgUsage | None]  # openai>=3.46
+    model: NotRequired[str | None]  # openai>=3.67
 
 
 @pxt.udf(is_deterministic=False)

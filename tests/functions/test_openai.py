@@ -1020,40 +1020,12 @@ class TestOpenaiTypedDictAdherence:
 
     def test_response(self, init_env: None) -> None:
         skip_test_if_not_installed('openai')
-        import typing
-
-        from openai.types.responses import (
-            response,
-            response_output_item,
-            response_output_refusal,
-            response_output_text,
-            response_reasoning_item,
-            response_usage,
-        )
+        from openai.types.responses import response
 
         from pixeltable.functions import openai as pxt_openai
 
-        # ResponseOutputItem is an Annotated union
-        output_items = list(typing.get_args(typing.get_args(response_output_item.ResponseOutputItem)[0]))
-        assert_sdk_mirrors(
-            [
-                (pxt_openai.Response, [response.Response]),
-                (pxt_openai.ResponseOutputItem, output_items),
-                (
-                    pxt_openai.ResponseOutputContent,
-                    [
-                        response_output_text.ResponseOutputText,
-                        response_output_refusal.ResponseOutputRefusal,
-                        response_reasoning_item.Content,
-                    ],
-                ),
-                (pxt_openai.ResponseSummary, [response_reasoning_item.Summary]),
-                (pxt_openai.ResponseUsage, [response_usage.ResponseUsage]),
-                (pxt_openai.ResponseInputTokensDetails, [response_usage.InputTokensDetails]),
-                (pxt_openai.ResponseOutputTokensDetails, [response_usage.OutputTokensDetails]),
-            ],
-            synth=frozenset({'output_text'}),
-        )
+        # the check recurses into the output items, their content parts and the usage
+        assert_sdk_mirrors([(pxt_openai.Response, [response.Response])], synth=frozenset({'output_text'}))
 
     def test_exact_mirror_types(self, init_env: None) -> None:
         """JsonType equality for TypedDicts that are exact mirrors of an SDK Pydantic model."""
@@ -1228,7 +1200,7 @@ class TestOpenaiTypedDictAdherence:
         # size: pydantic_model_fields() drops its str | Literal[...] | None annotation; str | None is the mirror.
         overrides = {'data', 'size'}
         # declared by newer SDKs only, so a response from an older one lacks them
-        added_by_sdk = {'safety_identifier', 'svg_usage'}  # openai>=3.33 / >=3.46
+        added_by_sdk = {'safety_identifier', 'svg_usage', 'model'}  # openai>=3.33 / >=3.46 / >=3.67
         absent_from_sdk = added_by_sdk - set(SdkImagesResponse.model_fields)
         assert set(ours_fields) - absent_from_sdk == set(SdkImagesResponse.model_fields), (
             f'ImagesResponse field set drifted: ours={set(ours_fields)} sdk={set(SdkImagesResponse.model_fields)}'
