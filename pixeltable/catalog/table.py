@@ -1194,8 +1194,9 @@ class Table(SchemaObject):
 
         A media value is a local path (`str` or `pathlib.Path`), a URL or a `PIL.Image.Image`, or the bytes of an image.
         If a file can't be downloaded, or is invalid and the column has `media_validation='on_write'`, the update fails
-        and changes no row. The same happens if a computed column raises an error, for example because it reads an
-        invalid file from a column with `media_validation='on_read'`.
+        and changes no row. The same happens if a computed column of this table raises an error, for example because it
+        reads an invalid file from a column with `media_validation='on_read'`. A view stores the errors of its own
+        computed columns.
 
         Args:
             rows: an Iterable of dictionaries containing values for the updated columns plus values for the primary key

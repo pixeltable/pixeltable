@@ -3665,6 +3665,18 @@ class TestTable:
         assert t.count() == num_rows
         assert t.where(t.id == 0).collect()[0]['inv'] == 0.1
 
+        # an error in a view's computed column is stored in the view
+        if is_data_versioned:  # TODO(PXT-1101): update operational tables with views
+            t.drop_column('inv')
+            t.update({'val': 1}, where=t.id == 3)
+            v = pxt.create_view(p('op_update_view'), t)
+            v.add_computed_column(inv=reciprocal(v.val))
+            status = t.batch_update([{'id': 0, 'val': 0}, {'id': 1000, 'val': 0}], if_not_exists='insert')
+            assert status.num_excs == 2
+            assert status.cols_with_excs == ['op_update_view.inv']
+            assert t.where(t.val == 0).select(t.id).order_by(t.id).collect()['id'] == [0, 1000]
+            assert v.where(v.inv.errortype != None).select(v.id).order_by(v.id).collect()['id'] == [0, 1000]
+
     @pytest.mark.parametrize('method', ['update', 'batch_update'])
     @pytest.mark.parametrize('media_validation', ['on_write', 'on_read'])
     def test_update_media(

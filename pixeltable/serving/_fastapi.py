@@ -568,6 +568,9 @@ def _run_endpoint_op(
             result = endpoint_op(kwargs, media.url_for)
             # the response carries the urls before the client can fetch them, so the uploads only need to finish here
             media.flush()
+        if route.spec.route_type in ('insert', 'update'):
+            # the response of any other route can refer to an upload
+            _unlink_uploads(uploads)
         return result
     except Exception as e:
         _unlink_uploads(uploads)

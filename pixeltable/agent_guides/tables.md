@@ -114,6 +114,8 @@ docs.delete(where=docs.id == 3)
 - `update()` and `batch_update()` fail on a media URL that can't be downloaded, and change no row.
 - If the expression of a computed column raises, `batch_update()` fails and applies none of the rows; `update()` stores
   the error, as an insert with `on_error='ignore'` does.
+- If a view's computed column raises, `insert()`, `update()` and `batch_update()` on the base table succeed, and the
+  view stores the error.
 - Known issue (PXT-1720): on a table in a `pxt://` database, `update()` doesn't upload a local file; pass a URL or
   use `batch_update()`.
 - Each row inserted by `batch_update()` needs every non-nullable input column; a missing one raises

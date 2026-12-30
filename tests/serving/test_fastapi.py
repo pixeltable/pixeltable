@@ -28,6 +28,7 @@ import pixeltable.functions as pxtf
 import pixeltable.functions.json as pxt_json
 from pixeltable.env import Env
 from pixeltable.functions.video import frame_iterator
+from pixeltable.utils.local_store import TempStore
 from pixeltable.utils.object_stores import ObjectOps
 from pixeltable_cli.types import ServiceSpec
 from tests.utils import (
@@ -3491,6 +3492,17 @@ class TestFastAPI:
         assert resp.status_code == 200, resp.text
         assert t.where(t.id == 1).select(t.text, t.width).collect()[0] == {'text': 'no image', 'width': new_img.width}
 
+        # a successful upload leaves no temp file
+        router = FastAPIRouter()
+        router.add_insert_route(t, path='/insert', inputs=['id'], uploadfile_inputs=['image'], outputs=['id'])
+        router.add_update_route(t, path='/update', uploadfile_inputs=['image'], outputs=['id'])
+        upload = make_media_poster(make_test_client(router), new_path, 'image', 'image/jpeg', True)
+        num_tmp_files = TempStore.count()
+        for path in ('/insert', '/update'):
+            resp = upload(path, 3)
+            assert resp.status_code == 200, resp.text
+            assert TempStore.count() == num_tmp_files
+
         if db_root.id != 'local':
             # the error from a table proxy has the path on the proxy's server
             return
@@ -3508,8 +3520,8 @@ class TestFastAPI:
         router.add_update_route(t, path='/text', inputs=['text'], outputs=['id'])
         resp = make_test_client(router).post('/text', json={'id': 1, 'text': 'b'})
         assert resp.status_code == 422, resp.text
-        msg = resp.json()['detail']['message']
-        assert msg.startswith(f"Column 'summary': Not a valid image: {t._id.hex}"), msg
+        assert resp.json()['detail']['message'].startswith("Column 'summary': Not a valid image: ")
+        assert str(Env.get().media_dir) not in resp.text
 
     def test_add_update_route_errors(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
