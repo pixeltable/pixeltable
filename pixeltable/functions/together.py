@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 @env.register_client('together', credential_param='api_key')
 def _(api_key: str) -> 'together.AsyncTogether':
+    env.Env.get().require_package('together')
     import together
 
     return together.AsyncTogether(api_key=api_key)

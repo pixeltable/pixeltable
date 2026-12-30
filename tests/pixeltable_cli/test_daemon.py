@@ -20,7 +20,8 @@ from typing import Any, Iterator
 import psutil
 import pytest
 
-from pixeltable_cli.client.utils import process_key, start_daemon
+from pixeltable_cli.client import main as cli_main
+from pixeltable_cli.client.utils import _announce_startup, process_key, start_daemon
 from pixeltable_cli.server import http_server
 from pixeltable_cli.utils import pidfile_path, working_dirs_path
 
@@ -629,6 +630,27 @@ class TestStartDaemon:
         _use_stand_in_daemon(monkeypatch, tmp_path, 'import time\ntime.sleep(10)\n')
         with pytest.raises(RuntimeError, match=r'within 2s \(pid \d+ still running; last health check: \S'):
             start_daemon(timeout=2.0)
+
+    def test_a_slow_start_is_announced_once_at_a_terminal(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _use_stand_in_daemon(monkeypatch, tmp_path, 'import time\ntime.sleep(10)\n')
+        for at_terminal in (False, True):
+            _announce_startup.cache_clear()
+            monkeypatch.setattr(sys.stderr, 'isatty', lambda at_terminal=at_terminal: at_terminal)
+            with pytest.raises(RuntimeError, match='within 3s'):
+                start_daemon(timeout=3.0)
+            assert capsys.readouterr().err.count('Starting the Pixeltable daemon.') == int(at_terminal)
+
+    def test_ctrl_c_ends_a_command_without_a_traceback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def interrupted(*_: Any) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(cli_main, 'dispatch', interrupted)
+        monkeypatch.setattr(sys, 'argv', ['pxt', 'ls'])
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main.main()
+        assert exc_info.value.code == 130
 
     def test_a_listener_on_the_port_keeps_the_wait_going(
         self, port: int, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch

@@ -241,6 +241,9 @@ class RequestError(Error):
     schema/validation codes -> 422, operation codes -> 400.
     """
 
+    # the optional package whose absence caused the error, if one did; for this process only, so not in to_dict()
+    missing_package: str | None = None
+
 
 class AuthorizationError(Error):
     """Caller lacks permission for the requested operation."""
