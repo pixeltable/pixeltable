@@ -115,7 +115,7 @@ class LocalStore(ObjectStoreBase):
 
     def contains_path(self, file_path: Path) -> bool:
         """Return True if the given path refers to a file managed by this LocalStore, else False."""
-        return str(file_path).startswith(str(self.__base_dir))
+        return file_path.resolve().is_relative_to(self.__base_dir.resolve())
 
     def resolve_url(self, file_url: str | None) -> Path | None:
         """Return path if the given url refers to a file managed by this LocalStore, else None.
@@ -131,8 +131,7 @@ class LocalStore(ObjectStoreBase):
         file_path = self.file_url_to_path(file_url)
         if file_path is None:
             return None
-        if not str(file_path).startswith(str(self.__base_dir)):
-            # not a tmp file
+        if not self.contains_path(file_path):
             return None
         return file_path
 

@@ -962,3 +962,24 @@ class TestDestination:
         with pytest.raises(urllib.error.HTTPError):
             ObjectOps.copy_object_to_local_file(url, dest_path)
         assert attempts == 1
+
+    def test_local_store_path_prefix(self, tmp_path: Path) -> None:
+        base_dir = tmp_path / 'media'
+        base_dir.mkdir()
+        sibling_dir = tmp_path / 'media_src'
+        sibling_dir.mkdir()
+
+        inside = base_dir / 'sub' / 'img.jpg'
+        sibling = sibling_dir / 'img.jpg'
+        escaped = base_dir / '..' / 'media_src' / 'img.jpg'
+
+        store = LocalStore(base_dir)
+        assert store.contains_path(inside)
+        assert not store.contains_path(sibling)
+        assert not store.contains_path(escaped)
+
+        assert store.resolve_url(inside.as_uri()) == inside
+        assert store.resolve_url(sibling.as_uri()) is None
+        assert store.resolve_url(escaped.as_uri()) is None
+        assert store.resolve_url(None) is None
+        assert store.resolve_url('https://example.com/img.jpg') is None
