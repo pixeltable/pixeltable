@@ -21,8 +21,8 @@ from .utils import DatabaseRoot
 
 REPO = pathlib.Path(__file__).parent.parent
 SDK = REPO / 'packages' / 'typescript-sdk'
-# the first release whose Node.js strips TypeScript types without a flag
-NODE_MIN_VERSION = (22, 18)
+# the TypeScript SDK's floor, as in pixeltable/catalog/model/typescript.py
+NODE_MIN_VERSION = (22, 19)
 
 pytestmark = pytest.mark.db_roots('proxy', reason='the TypeScript SDK reaches a database through a proxy')
 

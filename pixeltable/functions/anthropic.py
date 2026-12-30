@@ -25,6 +25,7 @@ _logger = logging.getLogger(__name__)
 
 @env.register_client('anthropic', credential_param='api_key')
 def _(api_key: str) -> 'anthropic.AsyncAnthropic':
+    env.Env.get().require_package('anthropic')
     import anthropic
     import httpx2
 

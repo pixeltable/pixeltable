@@ -5,6 +5,7 @@ stdlib plus psutil, so importing this on every `pxt` invocation stays cheap."""
 
 import contextlib
 import errno
+import functools
 import http.client
 import io
 import json
@@ -231,6 +232,13 @@ def _await_health(timeout: float) -> dict[str, Any] | None:
 _STARTUP_HEALTH_TIMEOUT_SECS = 120.0
 
 
+@functools.cache  # once per command
+def _announce_startup() -> None:
+    """Tell a user at a terminal why the command is waiting."""
+    if sys.stderr.isatty():
+        print('pxt: Starting the Pixeltable daemon. This can take a minute the first time...', file=sys.stderr)
+
+
 def start_daemon(timeout: float = _STARTUP_HEALTH_TIMEOUT_SECS) -> dict[str, Any]:
     """Start a daemon, wait for it to serve /api/health, and return what it reported.
 
@@ -270,12 +278,15 @@ def start_daemon(timeout: float = _STARTUP_HEALTH_TIMEOUT_SECS) -> dict[str, Any
         reason = e.strerror or e.__class__.__name__
         raise RuntimeError(f'pxt daemon log unavailable ({log_path}): {reason}') from None
 
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    deadline = start + timeout
     listening = failed = False
     while True:
         health, failure = _probe_health(0.3)
         if health is not None:
             return health
+        if time.monotonic() - start > 2:
+            _announce_startup()
         exit_code = daemon.poll()
         if exit_code not in (None, 0) and not listening:
             # A daemon that loses the race for the port to another one starting at the same time exits with an error,
@@ -378,6 +389,7 @@ def ensure_running() -> str:
             # It may just be slow to answer, so give it a grace window before concluding it is hung;
             # a daemon that comes up in the meantime goes through the same checks as one that
             # answered right away.
+            _announce_startup()
             health = _await_health(_STARTUP_GRACE_PERIOD_SECS)
             if health is None:
                 terminate_and_wait(daemon, DAEMON_STOP_TIMEOUT_SECS)

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 @env.register_client('deepseek', credential_param='api_key')
 def _(api_key: str, base_url: str = 'https://api.deepseek.com') -> 'openai.AsyncOpenAI':
+    env.Env.get().require_package('openai')
     import httpx2
     import openai
 

@@ -951,6 +951,8 @@ _DEFAULT_EMBEDDING_DIMENSIONALITY_BY_MODEL: dict[str, int] = {
 
 @embed_content.conditional_return_type
 def _(model: str, config: dict | None) -> ts.ArrayType:
+    # first, since without any google package installed, the import's error names only `google`
+    env.Env.get().require_package('google.genai')
     config_ = _embedding_config(config)
     dim = config_.output_dimensionality
     if dim is None and model in _DEFAULT_EMBEDDING_DIMENSIONALITY_BY_MODEL:

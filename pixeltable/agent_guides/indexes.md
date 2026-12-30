@@ -75,8 +75,9 @@ top = notes.order_by(sim, asc=False).limit(3).select(notes.text, score=sim).coll
   `pxtf.huggingface.clip.using(model_id='openai/clip-vit-base-patch32')`,
   `pxtf.openai.embeddings.using(model='text-embedding-3-small')`.
 - `clip()` without `.using()` is not a valid embedding.
-- `sentence_transformer.using()` and `clip.using()` load the model to find the embedding's length, so importing a
-  file that calls them loads the model.
+- `sentence_transformer.using()` loads the model to find the embedding's length, so importing a file that calls it
+  loads the model.
+- `clip.using()` reads only the model's config, which needs `transformers` but not `torch`.
 - `embedding=` applies to every parameter type in the function's signatures: a CLIP index on an `Image` column
   supports both `similarity(string=...)` and `similarity(image=...)`.
 - `string_embed=`, `image_embed=`, `audio_embed=`, `video_embed=` and `document_embed=` each set the function for

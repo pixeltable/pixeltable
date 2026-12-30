@@ -10,6 +10,7 @@ from tool.ci_tool import (
     EXPENSIVE_PLATFORMS,
     LARGE_PLATFORM,
     MAIN_PLATFORM,
+    NODE_VERSIONS,
     RESOURCE_INTENSIVE_MARKERS,
     TRIGGERS,
     VERY_EXPENSIVE_MARKERS,
@@ -35,6 +36,11 @@ class TestBuildConfigs:
         configs = build_configs(trigger, force_all=False, has_aws_credentials=False)
         assert sum(cfg.test_category == 'lint' for cfg in configs) == 1
         assert any(cfg.test_category == 'py' and cfg.os == MAIN_PLATFORM for cfg in configs)
+
+    @pytest.mark.parametrize('trigger', TRIGGERS)
+    def test_typescript_sdk_runs_on_every_trigger(self, trigger: str) -> None:
+        configs = build_configs(trigger, force_all=False, has_aws_credentials=False)
+        assert sorted(cfg.node_version for cfg in configs if cfg.test_category == 'typescript') == sorted(NODE_VERSIONS)
 
     @pytest.mark.parametrize('trigger', FULL_TRIGGERS)
     def test_basic_platforms_get_a_full_install(self, trigger: str) -> None:

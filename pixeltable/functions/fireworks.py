@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 @env.register_client('fireworks', credential_param='api_key')
 def _(api_key: str) -> 'fireworks.AsyncFireworks':
+    env.Env.get().require_package('fireworks')
     import fireworks
 
     return fireworks.AsyncFireworks(api_key=api_key)

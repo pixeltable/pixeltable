@@ -7,6 +7,7 @@ first `pip install transformers` (or in some cases, `sentence-transformers`, as 
 UDFs).
 """
 
+import functools
 import itertools
 import threading
 from typing import Any, Callable, Iterator, Literal, TypedDict, TypeVar
@@ -20,7 +21,7 @@ import pixeltable.exceptions as excs
 import pixeltable.type_system as ts
 from pixeltable import env, telemetry, telemetry_schemas
 from pixeltable.func import Batch
-from pixeltable.functions.model_support import detect_torch_device, normalize_image_mode, resolve_torch_device
+from pixeltable.functions.model_support import normalize_image_mode, resolve_torch_device
 from pixeltable.utils.local_store import TempStore
 
 T = TypeVar('T')
@@ -203,11 +204,16 @@ def _(image: Batch[PIL.Image.Image], *, model_id: str) -> Batch[pxt.Array[(None,
 
 @clip.conditional_return_type
 def _(model_id: str) -> ts.ArrayType:
-    device = detect_torch_device(allow_mps=False)
-    from transformers import CLIPModel
+    env.Env.get().require_package('transformers')
+    return ts.ArrayType((_clip_projection_dim(model_id),), dtype=ts.FloatType(), nullable=False)
 
-    model = _lookup_model(model_id, CLIPModel.from_pretrained, device=device)
-    return ts.ArrayType((model.config.projection_dim,), dtype=ts.FloatType(), nullable=False)
+
+@functools.lru_cache  # from_pretrained() asks the Hugging Face hub on every call, and each load of a table calls this
+def _clip_projection_dim(model_id: str) -> int:
+    # from the model's config, one small file, rather than the model, which needs torch
+    from transformers import CLIPConfig
+
+    return CLIPConfig.from_pretrained(model_id).projection_dim
 
 
 class DetrForObjectDetectionResponse(TypedDict):
