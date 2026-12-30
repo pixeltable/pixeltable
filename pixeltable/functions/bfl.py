@@ -109,7 +109,8 @@ class _BflClient:
 
                         match status:
                             case 'Ready':
-                                sample_url = data.get('result', {}).get('sample')
+                                result = data.get('result')
+                                sample_url = result.get('sample') if isinstance(result, dict) else None
                                 if not sample_url:
                                     raise BflUnexpectedError(f'BFL task {task_id}: missing sample URL in result')
                                 return await self._download_image(task_id, sample_url)
