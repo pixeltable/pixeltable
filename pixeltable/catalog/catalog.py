@@ -2038,7 +2038,6 @@ class Catalog(CatalogBase):
             )
 
         else:
-            assert is_data_versioned, 'TODO: implement for operational tables [PXT-1101]'
             return self._create_view(
                 path=path,
                 base=base._first_tbl,
@@ -2489,7 +2488,10 @@ class Catalog(CatalogBase):
 
     @telemetry.spanned('pixeltable.catalog.get_view_ids', level=telemetry.DEBUG)
     def get_view_ids(self, tbl_id: UUID) -> list[UUID]:
-        """Return the ids of views that directly reference the given table"""
+        """Return the ids of views that directly reference the given table, excluding views that are being dropped.
+
+        Raises NotFoundError (TABLE_NOT_FOUND) if the table doesn't exist or is being dropped.
+        """
         telemetry.add_attrs(telemetry.func_span(), **telemetry_schemas.CatalogAttrs(table_id=str(tbl_id)))
         conn = get_runtime().conn
         # check whether this table still exists
@@ -3164,8 +3166,8 @@ class Catalog(CatalogBase):
         assert res.rowcount == 1, res.rowcount
 
     @telemetry.spanned('pixeltable.catalog.delete_tbl_md')
-    def delete_tbl_md(self, tbl_id: UUID) -> None:
-        """Delete all of the table's metadata from the store.
+    def delete_tbl_md(self, tbl_id: UUID) -> schema.TableMd:
+        """Delete all of the table's metadata from the store and return the deleted TableMd.
 
         Deleting a mutable view of a mutable base also advances the base's view_sn, which requires an EXCLUSIVE or
         stronger lock on the base's store table.
@@ -3196,6 +3198,7 @@ class Catalog(CatalogBase):
             base_id, base_version = tbl_md.view_md.base_versions[0]
             if base_version is None:
                 self._incr_view_sn(UUID(base_id))
+        return tbl_md
 
     def read_md_for_export(self, tbl: LocalTable) -> list[TableVersionMd]:
         """

@@ -12,6 +12,7 @@ import uuid
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import pixeltable.exceptions as excs
 import pixeltable.metadata.schema as schema
 from pixeltable.runtime import get_runtime
 from pixeltable.utils import fault_injection
@@ -149,11 +150,8 @@ class CreateTableMdOp(TableOp):
         pass
 
     def undo(self, tv: TableVersion | None) -> None:
-        from pixeltable.store import StoreBase
-
         assert get_runtime().in_xact
-        get_runtime().catalog.delete_tbl_md(uuid.UUID(self.tbl_id))
-        StoreBase.drop(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_table(uuid.UUID(self.tbl_id), self.is_view)
 
 
 @dataclasses.dataclass
@@ -166,15 +164,61 @@ class DeleteTableMdOp(TableOp):
     is_view: bool
 
     def exec(self, tv: TableVersion | None) -> None:
-        from pixeltable.store import StoreBase
-
         assert get_runtime().in_xact
-        cat = get_runtime().catalog
-        cat.delete_tbl_md(uuid.UUID(self.tbl_id))
-        StoreBase.drop(uuid.UUID(self.tbl_id), self.is_view)
+        _delete_table(uuid.UUID(self.tbl_id), self.is_view)
 
     def undo(self, tv: TableVersion | None) -> None:
         raise AssertionError()
+
+
+def _view_base(view_md: schema.ViewMd) -> tuple[uuid.UUID, bool]:
+    """Return the id of the view's base, and whether the base is itself a view."""
+    base_versions = view_md.base_versions
+    return uuid.UUID(base_versions[0][0]), len(base_versions) > 1
+
+
+def _delete_table(tbl_id: uuid.UUID, is_view: bool) -> None:
+    """Delete the table's metadata and store table.
+
+    If the table was the last mutable view of an operational base, also drop the base's xact_id column.
+    """
+    from pixeltable.store import StoreBase
+
+    cat = get_runtime().catalog
+    tbl_md = cat.delete_tbl_md(tbl_id)
+    StoreBase.drop(tbl_id, is_view)
+
+    if tbl_md.view_md is not None and not tbl_md.is_data_versioned:
+        base_id, base_is_view = _view_base(tbl_md.view_md)
+        try:
+            other_views_remain = len(cat.get_view_ids(base_id)) > 0
+        except excs.NotFoundError:
+            # Dropping the base table also drops its xact_id column.
+            return
+        if not other_views_remain:
+            StoreBase.drop_xact_id_col(base_id, is_view=base_is_view)
+
+
+@dataclasses.dataclass
+class AddBaseXactIdColOp(TableOp):
+    """Add the xact_id column to the store table of a mutable view's operational base, if it doesn't exist."""
+
+    needs_tv: ClassVar[bool] = True
+    # Adding the column requires ACCESS EXCLUSIVE on the base. Use a separate finalization transaction
+    # so we can release that lock before loading the view.
+    needs_xact: ClassVar[bool] = False
+
+    def exec(self, tv: TableVersion | None) -> None:
+        from pixeltable.store import StoreBase
+
+        assert not get_runtime().in_xact
+        base_id, base_is_view = _view_base(tv.view_md)
+        with get_runtime().catalog.begin_finalize_xact(base_id):
+            StoreBase.add_xact_id_col(base_id, is_view=base_is_view)
+
+    def undo(self, tv: TableVersion | None) -> None:
+        # CreateTableMdOp.undo() drops xact_id column when possible
+        pass
 
 
 @dataclasses.dataclass

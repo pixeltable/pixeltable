@@ -7,7 +7,11 @@ from typing import Callable, Sequence
 import pytest
 
 import pixeltable as pxt
+from pixeltable.catalog import RowCountStats
+from pixeltable.utils.fault_injection import FaultLocation
 
+from .coordinator import MultiThreadedScenario
+from .fault_injection import BlockFault
 from .utils import DatabaseRoot, DummyIterator, pxt_raises, run_workers, validate_update_status
 
 
@@ -83,6 +87,84 @@ class TestConcurrentOps:
             assert row['offset'] == row['value'] + 100
 
         assert all(c >= 0 for c in select_counts)
+
+    def test_concurrent_writes_with_views(self, db_root: DatabaseRoot, is_data_versioned: bool) -> None:
+        """Each concurrent writer propagates only its own changes to the views."""
+        p = db_root.make_catalog_path
+        num_threads, rows_per_thread = 4, 20
+        t = pxt.create_table(
+            p('t_writes'), {'id': pxt.Int, 'value': pxt.Int}, primary_key='id', _is_data_versioned=is_data_versioned
+        )
+        v = pxt.create_view(p('t_writes_view'), t.where(t.value % 2 == 0), additional_columns={'doubled': t.value * 2})
+        vv = pxt.create_view(p('t_writes_view_view'), v, additional_columns={'tripled': v.value * 3})
+        errors: list[Exception] = []
+        lock = threading.Lock()
+
+        def worker(tid: int) -> None:
+            try:
+                ids = range(tid * rows_per_thread, (tid + 1) * rows_per_thread)
+                for i in ids:
+                    status = t.insert([{'id': i, 'value': i}])
+                    validate_update_status(status, expected_row_counts=RowCountStats(inserted_rows=1))
+                # moves every row of this thread in or out of the views
+                status = t.update({'value': t.value + 1}, where=(t.id >= ids.start) & (t.id < ids.stop))
+                validate_update_status(status, expected_row_counts=RowCountStats(updated_rows=rows_per_thread))
+                status = t.delete(where=t.id == ids.start)
+                validate_update_status(status, expected_row_counts=RowCountStats(deleted_rows=1))
+            except Exception as e:
+                with lock:
+                    errors.append(e)
+
+        threads = [threading.Thread(target=worker, args=(tid,)) for tid in range(num_threads)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self._assert_no_errors(errors)
+
+        expected = sorted(
+            (i, i + 1)
+            for tid in range(num_threads)
+            for i in range(tid * rows_per_thread + 1, (tid + 1) * rows_per_thread)
+            if (i + 1) % 2 == 0
+        )
+        assert sorted((r['id'], r['value']) for r in v.select(v.id, v.value).collect()) == expected
+        assert sorted(r['doubled'] for r in v.select(v.doubled).collect()) == sorted(val * 2 for _, val in expected)
+        assert sorted(r['tripled'] for r in vv.select(vv.tripled).collect()) == sorted(val * 3 for _, val in expected)
+
+    # TODO(PXT-1947): Handle concurrent updates to different inputs of the same view predicate.
+    @pytest.mark.skip(reason='Known problem with operational tables PXT-1947')
+    @pytest.mark.db_roots('local', reason='fault injection, thread coordination')
+    def test_concurrent_writes_to_filter_inputs_of_view(self, uses_db: None, fault_injection: None) -> None:
+        """Concurrent writes to a base table and to its view each change one input of a child view's filter.
+
+        Each write propagates under its own REPEATABLE READ snapshot, which doesn't see the other's write, so neither
+        loads the row that satisfies the filter after both commit.
+        """
+        t = pxt.create_table('t', {'x': pxt.Int}, _is_data_versioned=False)
+        t.insert([{'x': 0}])
+        v = pxt.create_view('v', t, additional_columns={'y': pxt.Int | None})
+        v.update({'y': 0})
+        w = pxt.create_view('w', v.where((v.x > 0) & (v.y > 0)))
+
+        # pause each write after its own row writes, before it propagates and commits
+        block_t = BlockFault(filter=lambda kwargs: kwargs['tbl_id'] == t._id)
+        block_v = BlockFault(filter=lambda kwargs: kwargs['tbl_id'] == v._id)
+        loc = FaultLocation.TABLE_VERSION_BEFORE_PROPAGATE_TO_VIEWS
+        (
+            MultiThreadedScenario()
+            .then_inject_fault(thread_id=0, loc=loc, fault=block_t)
+            .then_run_until(thread_id=0, name='update t.x', event=block_t.reached, fn=lambda: t.update({'x': 1}))
+            .then_inject_fault(thread_id=1, loc=loc, fault=block_v)
+            .then_run_until(thread_id=1, name='update v.y', event=block_v.reached, fn=lambda: v.update({'y': 1}))
+            .then_unblock(thread_id=2, fault=block_t)
+            .then_unblock(thread_id=2, fault=block_v)
+            .execute()
+        )
+
+        res = v.select(v.x, v.y).collect()
+        assert (res['x'], res['y']) == ([1], [1])
+        assert w.count() == 1
 
     NUM_THREADS = 4
     ITERATIONS = 20
