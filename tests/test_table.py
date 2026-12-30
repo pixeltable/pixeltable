@@ -1231,6 +1231,9 @@ class TestTable:
                 op()
         with pytest.raises(AttributeError, match=r'Unknown column: REGOIN\. .* Did you mean `region`\?$'):
             _ = t.REGOIN
+        # two swapped letters in a short name
+        with pytest.raises(AttributeError, match=r'Unknown column: qyt\. .* Did you mean `qty`\?$'):
+            _ = t.qyt
         with pytest.raises(AttributeError, match=r'Unknown column: warehouse\. .*`total`\.$'):
             _ = t.warehouse
 

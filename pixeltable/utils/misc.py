@@ -26,12 +26,16 @@ def closest_name(name: str, candidates: Iterable[str]) -> str | None:
 
 
 def _edit_distance(a: str, b: str) -> int:
-    """Return the Levenshtein distance between a and b."""
+    """Return the edit distance between a and b, counting a swap of two adjacent characters as one edit."""
+    prev_prev_row: list[int] = []
     prev_row = list(range(len(b) + 1))
     for i, char_a in enumerate(a, start=1):
         row = [i]
         for j, char_b in enumerate(b, start=1):
             replace_cost = 0 if char_a == char_b else 1
-            row.append(min(prev_row[j] + 1, row[j - 1] + 1, prev_row[j - 1] + replace_cost))
-        prev_row = row
+            distance = min(prev_row[j] + 1, row[j - 1] + 1, prev_row[j - 1] + replace_cost)
+            if i > 1 and j > 1 and char_a == b[j - 2] and a[i - 2] == char_b:
+                distance = min(distance, prev_prev_row[j - 2] + 1)
+            row.append(distance)
+        prev_prev_row, prev_row = prev_row, row
     return prev_row[-1]

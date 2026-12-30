@@ -125,7 +125,7 @@ docs.delete(where=docs.id == 3)
 - On a table without a primary key, add a computed column with the condition, as in
   `t.add_computed_column(wide=t.img.width > 100)`, then pass `where=t.wide == True`.
 - On a query, `where()` chooses the rows for `update()`, `delete()` and `recompute_columns()`; after `select()`,
-  `order_by()`, `limit()`, `sample()`, `group_by()` or `join()` they raise `Cannot use`.
+  `order_by()`, `limit()`, `sample()`, `group_by()`, `distinct()` or `join()` they raise `Cannot use`.
 - To update the 10 rows with the largest `qty`, or rows from a join or `sample()`, collect their keys first, as in
   `keys = t.order_by(t.qty, asc=False).limit(10).select(t.id).collect()['id']`, then pass `where=t.id.isin(keys)`.
 - To update such rows by a composite primary key, build the condition with `|` as shown above.

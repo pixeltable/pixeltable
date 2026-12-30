@@ -1162,9 +1162,10 @@ class TestQuery:
         num_zero_rows = t.where(t.c3 == 0.0).count()
         simple_cases: list[tuple[pxt.Query, str]] = [
             (t.select(t.c2), 'select'),
-            (t.group_by(t.c2), 'group_by'),
+            (t.group_by(t.c2), 'group_by` or `distinct'),
+            (t.select(t.c2).distinct(), 'group_by` or `distinct'),
             # a group_by() over a base table
-            (v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2), 'group_by'),
+            (v2.select(pxt.functions.video.make_video(v2.pos, v2.frame)).group_by(t2), 'group_by` or `distinct'),
             (t.order_by(t.c2), 'order_by'),
         ]
         ops: list[tuple[str, Callable[[pxt.Query], Any]]] = [

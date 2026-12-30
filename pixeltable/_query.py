@@ -939,9 +939,9 @@ class Query(QueryBase):
         hint = where_hint
         guide: excs.GuideTopic | None = None
         if self.group_by_clause is not None or self.grouping_tbl_key is not None:
-            clause = 'group_by'
+            clause = '`group_by` or `distinct`'
         elif self.limit_val is not None:
-            clause = 'order_by' if self.order_by_clause is not None else 'limit'
+            clause = '`order_by`' if self.order_by_clause is not None else '`limit`'
             if self._has_primary_key():
                 hint += (
                     f' To {verb} only the first n rows of `t.order_by(...)`, collect their primary keys from '
@@ -949,10 +949,10 @@ class Query(QueryBase):
                 )
             guide = 'tables'
         elif self.order_by_clause is not None:
-            clause = 'order_by'
+            clause = '`order_by`'
             hint = f'Leave out `order_by()`: {where_hint}'
         elif self.sample_clause is not None:
-            clause = 'sample'
+            clause = '`sample`'
             if self._has_primary_key():
                 hint += (
                     f' To {verb} only the sampled rows, collect their primary keys from `t.sample(...)` and pass them '
@@ -960,10 +960,10 @@ class Query(QueryBase):
                 )
             guide = 'tables'
         elif self.select_list is not None:
-            clause = 'select'
+            clause = '`select`'
             hint = f'Leave out `select()`: {where_hint}'
         elif self._has_joins():
-            clause = 'join'
+            clause = '`join`'
             if self._has_primary_key():
                 hint += (
                     ' To choose rows by another table, collect their primary keys from the join query and pass them to '
@@ -972,7 +972,7 @@ class Query(QueryBase):
             guide = 'tables'
         if clause is not None:
             raise excs.RequestError(
-                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after `{clause}`. {hint}', guide=guide
+                excs.ErrorCode.UNSUPPORTED_OPERATION, f'Cannot use `{op_name}` after {clause}. {hint}', guide=guide
             )
 
         # TODO: Reconcile these with Table.__check_mutable()
