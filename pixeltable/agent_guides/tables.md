@@ -88,6 +88,9 @@ docs.delete(where=docs.id == 3)
 - When `source_format=` is omitted or `None`, Pixeltable infers the format from the extension of the file name (the last component of a path or URL), after removing one trailing compression suffix (`.gz`, `.bz2`, `.xz`, `.zst`, or `.zip`). A directory name is not an extension.
 - For a file path or URL, `schema_overrides=` sets column types.
 - JSON imports recognize `.jsonl` from the filename, including when a URL has a query string or fragment.
+- In an `Int` column, `pxt.io.import_pandas()` and `insert()` convert an integral `Decimal` to an integer. A
+  `Decimal` NaN or a float NaN in that `Int` column is null when the column is nullable, and a non-nullable `Int`
+  rejects it with `expected non-None value`. A fractional or infinite `Decimal` in an `Int` column raises `INVALID_TYPE`.
 - `insert()` refuses a row with a key that is not a column name (`Unknown column name`); add the column first.
 - `insert()` refuses a value for a computed column, such as a primary key declared with `value=uuid7()`: leave the
   column out, and read its values with `return_rows=True`.

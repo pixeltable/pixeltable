@@ -1,6 +1,7 @@
 import datetime
 import pathlib
 import uuid
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -418,19 +419,70 @@ class TestPandas:
             )
         assert 'Primary key column `ts_n` cannot contain null values.' in str(exc_info.value)
 
-    def test_import_pandas_lossy_float_to_int(self, db_root: DatabaseRoot) -> None:
+    @pytest.mark.parametrize(
+        'fractional, integral',
+        [(1.9, [1.0, 2.0]), (Decimal('-1.9'), [Decimal('1.0'), Decimal('2.0')])],
+        ids=['float', 'decimal'],
+    )
+    def test_import_pandas_lossy_to_int(
+        self, db_root: DatabaseRoot, fractional: float | Decimal, integral: list[float] | list[Decimal]
+    ) -> None:
         p = db_root.make_catalog_path
 
-        # a non-integral float must not be silently truncated when the column is declared as an int
-        df = pd.DataFrame({'pk': [1.9, 2.1], 'v': ['a', 'b']})
+        df = pd.DataFrame({'pk': [fractional]})
         with pxt_raises(pxt.ErrorCode.INVALID_TYPE) as exc_info:
             _ = pxt.io.import_pandas(p('lossy'), df, schema_overrides={'pk': ts.IntType()}, primary_key='pk')
         assert 'cannot be converted to int without loss' in str(exc_info.value)
 
-        # integral floats are still converted losslessly
-        df = pd.DataFrame({'pk': [1.0, 2.0], 'v': ['a', 'b']})
+        df = pd.DataFrame({'pk': integral})
         t = pxt.io.import_pandas(p('lossless'), df, schema_overrides={'pk': ts.IntType()}, primary_key='pk')
         assert sorted(r['pk'] for r in t.collect()) == [1, 2]
+
+    def test_import_pandas_decimal_nan_is_null(self, db_root: DatabaseRoot) -> None:
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [1], 'n': [Decimal('NaN')]})
+        t = pxt.io.import_pandas(
+            p('nan'), df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType(nullable=True)}, primary_key='pk'
+        )
+        assert t.collect()[0]['n'] is None
+
+    @pytest.mark.parametrize('value', [Decimal('NaN'), float('nan')], ids=['decimal-nan', 'float-nan'])
+    def test_non_nullable_int_rejects_nan(self, db_root: DatabaseRoot, value: Decimal | float) -> None:
+        """A NaN in a non-nullable Int is missing and is rejected, and no row is stored."""
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [1], 'n': [value]})
+        path = p('nan')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            _ = pxt.io.import_pandas(
+                path, df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType()}, primary_key='pk'
+            )
+        assert pxt.get_table(path).count() == 0
+
+        inserted = pxt.create_table(p('ins'), {'pk': pxt.Int, 'n': pxt.Int}, primary_key='pk')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            inserted.insert(df, schema_overrides={'pk': ts.IntType(), 'n': ts.IntType()})
+        assert inserted.count() == 0
+
+        pk = pxt.create_table(p('pk'), {'pk': pxt.Int}, primary_key='pk')
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            pk.insert(pd.DataFrame({'pk': [value]}), schema_overrides={'pk': ts.IntType()})
+        assert pk.count() == 0
+
+    def test_insert_decimal_nan_into_non_nullable_int(self, db_root: DatabaseRoot) -> None:
+        """insert() rejects a Decimal NaN in a non-nullable Int even without schema_overrides."""
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('ins'), {'pk': pxt.Int, 'n': pxt.Int}, primary_key='pk')
+        df = pd.DataFrame({'pk': [1, 2], 'n': [Decimal('1'), Decimal('NaN')]})
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='expected non-None', guide='tables'):
+            t.insert(df)
+        assert t.count() == 0
+
+    @pytest.mark.parametrize('value', [Decimal('Infinity'), Decimal('-Infinity')], ids=['infinity', 'neg-infinity'])
+    def test_import_pandas_infinite_decimal_to_int(self, db_root: DatabaseRoot, value: Decimal) -> None:
+        p = db_root.make_catalog_path
+        df = pd.DataFrame({'pk': [value]})
+        with pxt_raises(pxt.ErrorCode.INVALID_TYPE, match='cannot be converted to int without loss'):
+            _ = pxt.io.import_pandas(p('inf'), df, schema_overrides={'pk': ts.IntType()}, primary_key='pk')
 
 
 def _assert_equals_with_nans(a: list[float], b: list[float]) -> bool:
