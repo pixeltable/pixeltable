@@ -91,6 +91,11 @@ class Trips(TableModel, name='trips'):
 - `pxtf.json.loads(s)` parses a JSON string, and fails the row of an invalid string.
 - `pxtf.json.make_list(value)` is an aggregate that collects values into a list.
 
+## Exporting JSON Lines
+
+- `pxt.io.export_json()` raises an error on a row with a non-finite number. Filter that row or replace its non-finite
+  values before exporting. A failed export leaves an existing destination file intact.
+
 ## Converting to other types
 
 `astype()` sets the type of a Json value and checks the value when the expression runs. It converts only these

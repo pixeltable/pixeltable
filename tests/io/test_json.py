@@ -13,6 +13,7 @@ from ..utils import (
     DatabaseRoot,
     create_all_datatypes_tbl,
     get_image_files,
+    pxt_raises,
     rerun_on_network_error,
     validate_update_status,
 )
@@ -64,6 +65,18 @@ class TestJson:
         t = create_all_datatypes_tbl(name=p('all_datatype_tbl'), non_serializable_json=True)
         with pytest.raises(pxt.Error, match='not JSON-serializable'):
             pxt.io.export_json(t, tmp_path / 'should_fail.jsonl')
+
+    def test_export_infinite_float_preserves_destination(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
+        t = pxt.create_table(db_root.make_catalog_path('export_nonfinite'), {'row_id': pxt.Int, 'score': pxt.Float})
+        t.insert([{'row_id': 1, 'score': 1.5}, {'row_id': 2, 'score': float('inf')}])
+        destination = tmp_path / 'export.jsonl'
+        pxt.io.export_json(t.where(t.row_id == 1), destination)
+        original = destination.read_bytes()
+        assert json.loads(original) == {'row_id': 1, 'score': 1.5}
+
+        with pxt_raises(pxt.ErrorCode.INVALID_DATA_FORMAT, match='non-finite number in row 2'):
+            pxt.io.export_json(t.order_by(t.row_id), destination)
+        assert destination.read_bytes() == original
 
     def test_export_with_nulls(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         """Verify null handling across multiple types."""
