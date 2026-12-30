@@ -54,6 +54,11 @@ class TableOp:
     # safe enough to make required in a few months or so.
     tbl_version: int | None
 
+    # Unique identifier shared by all TableOps in a single schema-change batch. Prevents a delayed finalizer from
+    # matching pending ops of a later schema change even when revert() reuses tbl_version. Optional for backward
+    # compatibility with legacy TableOps.
+    batch_id: str | None
+
     def to_dict(self) -> dict:
         result = dataclasses.asdict(self, dict_factory=schema.md_dict_factory)
         result['_classname'] = self.__class__.__name__
@@ -67,8 +72,9 @@ class TableOp:
         # needs_xact in their pending table ops at that point will be extremely low.
         needs_xact_legacy = data.pop('needs_xact', None)
 
-        # TableOps serialized by older Pixeltable versions won't have tbl_version. Can go away after awhile.
+        # TableOps serialized by older Pixeltable versions won't have tbl_version or batch_id. Can go away after awhile.
         data.setdefault('tbl_version', None)
+        data.setdefault('batch_id', None)
 
         op_class = getattr(sys.modules[__name__], classname)
         op = schema.md_from_dict(op_class, data)
@@ -256,11 +262,13 @@ class TableOpsBuilder:
 
     _tbl_id: str
     _tbl_version: int
+    _batch_id: str
     _ops: list[TableOp]
 
     def __init__(self, tbl_id: str, tbl_version: int) -> None:
         self._tbl_id = tbl_id
         self._tbl_version = tbl_version
+        self._batch_id = str(uuid.uuid4())
         self._ops = []
 
     def add(self, cls: type[TableOp], **kwargs: Any) -> 'TableOpsBuilder':
@@ -271,6 +279,7 @@ class TableOpsBuilder:
                 num_ops=0,  # backfilled in build()
                 status=OpStatus.PENDING,
                 tbl_version=self._tbl_version,
+                batch_id=self._batch_id,
                 **kwargs,
             )
         )

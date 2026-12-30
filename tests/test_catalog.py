@@ -10,15 +10,17 @@ import sqlalchemy.exc as sql_exc
 
 import pixeltable as pxt
 import pixeltable.exceptions as excs
+import pixeltable.metadata.schema as schema
 from pixeltable import telemetry_schemas
 from pixeltable.catalog.locking import TblOpClass, get_store_tbl_name
+from pixeltable.catalog.tbl_ops import CreateStoreColumnsOp, CreateTableMdOp, OpStatus, TableOp
 from pixeltable.catalog.view import View
 from pixeltable.env import Env, store_app_name
 from pixeltable.runtime import get_runtime
 from pixeltable.utils.fault_injection import FaultLocation
 
 from .coordinator import MultiThreadedScenario
-from .fault_injection import BlockFault, ExceptionFault
+from .fault_injection import BlockFault, ExceptionFault, Fault
 from .utils import DatabaseRoot, RecordingSubscriber, no_local_db_env, pxt_raises, reload_catalog, run_in_new_process
 
 _logger = logging.getLogger('pixeltable_test')
@@ -160,6 +162,301 @@ class TestCatalog:
         assert isinstance(op, CreateTableMdOp)
         assert op.needs_xact  # now a ClassVar
         assert 'needs_xact' not in op.to_dict()
+
+    def test_table_op_from_dict_legacy_no_batch_id(self) -> None:
+        """Verifies that a legacy TableOp dict without 'batch_id' deserializes with batch_id=None."""
+        legacy_op = TableOp.from_dict(
+            {
+                'op_sn': 0,
+                'status': 0,
+                'tbl_id': 'b8037eea-404d-47c9-97fc-b4976bbb5466',
+                'num_ops': 2,
+                'tbl_version': 1,
+                '_classname': 'CreateTableMdOp',
+                'is_view': False,
+            }
+        )
+        assert isinstance(legacy_op, CreateTableMdOp)
+        assert legacy_op.tbl_version == 1
+        assert legacy_op.batch_id is None
+
+        # Round-trip with a non-None batch_id
+        op_with_batch = TableOp.from_dict(
+            {
+                'op_sn': 0,
+                'status': 0,
+                'tbl_id': 'b8037eea-404d-47c9-97fc-b4976bbb5466',
+                'num_ops': 2,
+                'tbl_version': 1,
+                'batch_id': 'batch-123',
+                '_classname': 'CreateTableMdOp',
+                'is_view': False,
+            }
+        )
+        assert op_with_batch.batch_id == 'batch-123'
+        assert TableOp.from_dict(op_with_batch.to_dict()).batch_id == 'batch-123'
+
+    @pytest.mark.db_roots('local', reason='fault-injection/catalog-internals test against PendingTableOp')
+    def test_pending_ops_revert_batch_id_isolation(self, uses_db: None, fault_injection: None) -> None:
+        """Verifies that post-revert pending ops reusing tbl_version get a new batch_id and are immune to stale
+        finalizer UPDATE/DELETE statements carrying the pre-revert batch_id."""
+
+        class _CallbackFault(Fault):
+            def __init__(self, callback: Callable[[], None]) -> None:
+                super().__init__(recurring=False, filter=None)
+                self._callback = callback
+
+            def __call__(self, loc: FaultLocation, kwargs: dict[str, Any]) -> None:
+                self._callback()
+
+        def read_live_ops(tbl_id: Any) -> list[TableOp]:
+            with Env.get().engine.connect() as conn:
+                rows = conn.execute(
+                    sql.select(schema.PendingTableOp)
+                    .where(schema.PendingTableOp.tbl_id == tbl_id)
+                    .order_by(schema.PendingTableOp.op_sn)
+                ).fetchall()
+            return [TableOp.from_dict(dict(row.op)) for row in rows]
+
+        t = pxt.create_table('test', {'a': pxt.Int | None})
+
+        # Capture pending ops for pre-revert add_column (tbl_version=1).
+        pre_ops: list[TableOp] = []
+        get_runtime().fault_manager.inject_fault(
+            FaultLocation.CATALOG_FINALIZE_PENDING_OPS_NON_XACT,
+            _CallbackFault(lambda: pre_ops.extend(read_live_ops(t._id))),
+        )
+        t.add_column(b=pxt.Int | None)
+        assert len(pre_ops) >= 2
+        assert all(op.tbl_version == 1 for op in pre_ops)
+        pre_batch_ids = {op.batch_id for op in pre_ops}
+        assert len(pre_batch_ids) == 1
+        pre_batch_id = pre_ops[0].batch_id
+        assert pre_batch_id is not None
+
+        # Revert decrements tbl_version back to 0 so the next add_column reuses tbl_version=1.
+        t.revert()
+
+        post_ops: list[TableOp] = []
+
+        def check_post_revert_isolation() -> None:
+            post_ops.extend(read_live_ops(t._id))
+            assert len(post_ops) >= 2
+            assert all(op.tbl_version == 1 for op in post_ops)
+            post_batch_ids = {op.batch_id for op in post_ops}
+            assert len(post_batch_ids) == 1
+            post_batch_id = post_ops[0].batch_id
+            assert post_batch_id is not None
+            assert post_batch_id != pre_batch_id
+
+            cat = get_runtime().catalog
+            stale_non_final = next(op for op in pre_ops if op.op_sn < op.num_ops - 1 and not op.needs_xact)
+            stale_final = pre_ops[-1]
+            live_non_final = post_ops[stale_non_final.op_sn]
+            live_final = post_ops[-1]
+            assert live_non_final.status == OpStatus.PENDING
+
+            # Stale finalizer statements (same tbl_version, old batch_id) must affect 0 rows.
+            with Env.get().engine.begin() as conn:
+                upd_rc = conn.execute(
+                    cat._pending_table_ops_update_stmt(t._id, stale_non_final, OpStatus.COMPLETED, is_final_op=False)
+                ).rowcount
+                del_rc = conn.execute(
+                    cat._pending_table_ops_update_stmt(t._id, stale_final, OpStatus.COMPLETED, is_final_op=True)
+                ).rowcount
+            assert upd_rc == 0
+            assert del_rc == 0
+
+            # Stale _set_pending_op_status(is_final_op=True) must leave live ops and ROLLFORWARD state untouched.
+            with cat.begin_finalize_xact(t._id) as conn:
+                finished = cat._set_pending_op_status(t._id, stale_final, OpStatus.COMPLETED, is_final_op=True)
+                assert not finished
+                tbl_md = conn.execute(sql.select(schema.Table.md).where(schema.Table.id == t._id)).scalar_one()
+                assert tbl_md['tbl_state'] == schema.TableState.ROLLFORWARD.value
+
+            after_stale = read_live_ops(t._id)
+            assert len(after_stale) == len(post_ops)
+            assert after_stale[live_non_final.op_sn].status == OpStatus.PENDING
+
+            # Matching finalizer statements (same tbl_version AND matching batch_id) must still update and delete.
+            with Env.get().engine.connect() as conn:
+                txn = conn.begin()
+                try:
+                    upd_rc = conn.execute(
+                        cat._pending_table_ops_update_stmt(t._id, live_non_final, OpStatus.COMPLETED, is_final_op=False)
+                    ).rowcount
+                    assert upd_rc == 1
+                    updated_row = conn.execute(
+                        sql.select(schema.PendingTableOp.op).where(
+                            schema.PendingTableOp.tbl_id == t._id, schema.PendingTableOp.op_sn == live_non_final.op_sn
+                        )
+                    ).scalar_one()
+                    assert updated_row['status'] == OpStatus.COMPLETED.value
+
+                    del_rc = conn.execute(
+                        cat._pending_table_ops_update_stmt(t._id, live_final, OpStatus.COMPLETED, is_final_op=True)
+                    ).rowcount
+                    assert del_rc == len(post_ops)
+                finally:
+                    txn.rollback()
+
+        get_runtime().fault_manager.inject_fault(
+            FaultLocation.CATALOG_FINALIZE_PENDING_OPS_NON_XACT, _CallbackFault(check_post_revert_isolation)
+        )
+        t.add_column(c=pxt.String | None)
+        assert len(post_ops) >= 2
+        assert t.columns() == ['a', 'c']
+        t.insert([{'a': 1, 'c': 'ok'}])
+        assert t.select(t.a, t.c).collect()[0] == {'a': 1, 'c': 'ok'}
+
+    @pytest.mark.db_roots('local', reason='catalog-internals test against PendingTableOp SQL guards')
+    def test_pending_ops_legacy_batch_id_update_stmt(self, uses_db: None) -> None:
+        """Verifies backward-compatible batch_id matching between legacy (batch_id=None) and new TableOps."""
+        t = pxt.create_table('test', {'a': pxt.Int | None})
+        cat = get_runtime().catalog
+        tbl_id = t._id
+
+        legacy_op = CreateStoreColumnsOp(
+            tbl_id=str(tbl_id),
+            op_sn=0,
+            num_ops=1,
+            status=OpStatus.PENDING,
+            tbl_version=1,
+            batch_id=None,
+            column_ids=[1],
+        )
+        new_op = CreateStoreColumnsOp(
+            tbl_id=str(tbl_id),
+            op_sn=0,
+            num_ops=1,
+            status=OpStatus.PENDING,
+            tbl_version=1,
+            batch_id='live-batch-id',
+            column_ids=[1],
+        )
+
+        # Case 1: legacy row without 'batch_id' key in JSONB
+        legacy_row_missing_key = legacy_op.to_dict()
+        legacy_row_missing_key.pop('batch_id', None)
+        with Env.get().engine.connect() as conn:
+            txn = conn.begin()
+            try:
+                conn.execute(
+                    sql.insert(schema.PendingTableOp).values(tbl_id=tbl_id, op_sn=0, op=legacy_row_missing_key)
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, new_op, OpStatus.COMPLETED, is_final_op=False)
+                    ).rowcount
+                    == 0
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, new_op, OpStatus.COMPLETED, is_final_op=True)
+                    ).rowcount
+                    == 0
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=False)
+                    ).rowcount
+                    == 1
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=True)
+                    ).rowcount
+                    == 1
+                )
+            finally:
+                txn.rollback()
+
+        # Case 2: legacy row with JSON null 'batch_id'
+        with Env.get().engine.connect() as conn:
+            txn = conn.begin()
+            try:
+                conn.execute(sql.insert(schema.PendingTableOp).values(tbl_id=tbl_id, op_sn=0, op=legacy_op.to_dict()))
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=False)
+                    ).rowcount
+                    == 1
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=True)
+                    ).rowcount
+                    == 1
+                )
+            finally:
+                txn.rollback()
+
+        # Case 3: new row with non-null 'batch_id' must NOT be matched by a legacy finalizer (batch_id=None)
+        with Env.get().engine.connect() as conn:
+            txn = conn.begin()
+            try:
+                conn.execute(sql.insert(schema.PendingTableOp).values(tbl_id=tbl_id, op_sn=0, op=new_op.to_dict()))
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=False)
+                    ).rowcount
+                    == 0
+                )
+                assert (
+                    conn.execute(
+                        cat._pending_table_ops_update_stmt(tbl_id, legacy_op, OpStatus.COMPLETED, is_final_op=True)
+                    ).rowcount
+                    == 0
+                )
+            finally:
+                txn.rollback()
+
+    @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
+    def test_concurrent_delayed_finalizer_after_revert(self, uses_db: None, fault_injection: None) -> None:
+        """A delayed finalizer from a pre-revert add_column must not delete a post-revert add_column's pending ops
+        when revert() reuses tbl_version."""
+        t = pxt.create_table('test', {'a': pxt.Int | None})
+
+        # Pause Thread 0 on the 2nd non-xact op of add_column(b=Json): CreateStoreIdxsOp(idx_ids=[]), the final op.
+        t0_hits = 0
+
+        def on_second_hit(_: dict[str, Any]) -> bool:
+            nonlocal t0_hits
+            t0_hits += 1
+            return t0_hits == 2
+
+        t0_fault = BlockFault(filter=on_second_hit)
+        t1_fault = BlockFault()
+
+        (
+            MultiThreadedScenario()
+            .then_inject_fault(thread_id=0, loc=FaultLocation.CATALOG_FINALIZE_PENDING_OPS_NON_XACT, fault=t0_fault)
+            .then_run_until(
+                thread_id=0,
+                name='add_column b (pause on final op)',
+                event=t0_fault.reached,
+                fn=lambda: t.add_column(b=pxt.Json | None),
+            )
+            .then_run(thread_id=1, name='revert b', fn=t.revert)
+            .then_inject_fault(thread_id=1, loc=FaultLocation.CATALOG_FINALIZE_PENDING_OPS_NON_XACT, fault=t1_fault)
+            .then_run_until(
+                thread_id=1,
+                name='add_column c (pause before CreateStoreColumnsOp)',
+                event=t1_fault.reached,
+                fn=lambda: t.add_column(c=pxt.String | None),
+            )
+            # Release Thread 0 while Thread 1's post-revert pending ops (same tbl_version=1) are live.
+            # Thread 0's delayed finalizer must not delete Thread 1's pending ops or mark the table LIVE before
+            # column 'c' exists in the store table.
+            .then_unblock(thread_id=2, fault=t0_fault)
+            .then_run(thread_id=0, name='read c before thread 1 unblocks', fn=lambda: t.select(t.c).collect())
+            .then_unblock(thread_id=2, fault=t1_fault)
+            .execute()
+        )
+
+        assert t.columns() == ['a', 'c']
+        t.insert([{'a': 1, 'c': 'hello'}])
+        assert t.where(t.c == 'hello').select(t.a, t.c).collect()[0] == {'a': 1, 'c': 'hello'}
 
     @pytest.mark.db_roots('local', reason='fault-injection/concurrency test against the in-process catalog internals')
     def test_finalize_pending_ops_retriable_error(self, uses_db: None, fault_injection: None) -> None:
