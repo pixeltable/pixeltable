@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Literal, TypedDict, cast
 
@@ -4320,6 +4321,64 @@ class TestTable:
             pinned_view.collect()
         with pxt_raises(pxt.ErrorCode.PATH_NOT_FOUND, match='does not exist'):
             pxt.get_table(p('test_revert_pinned_view:2'))
+
+    @pytest.mark.db_roots('local', reason='pinned handles do not carry their creation timestamp over the proxy')
+    def test_revert_pinned_version_reuse(self, db_root: DatabaseRoot) -> None:
+        """A handle pinned to a reverted version must not serve the later version that reuses its number."""
+
+        def rows(tbl: pxt.Table) -> list[int]:
+            return sorted(r['a'] for r in tbl.collect())
+
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_reuse'), {'a': pxt.Int})
+        pxt.create_view(p('test_reuse_view'), t)
+        t.insert([{'a': 1}])
+        t.insert([{'a': 2}])
+        pinned_v1 = pxt.get_table(p('test_reuse:1'))
+        pinned = pxt.get_table(p('test_reuse:2'))
+        pinned_view = pxt.get_table(p('test_reuse_view:2'))
+        assert rows(pinned) == [1, 2]
+        assert rows(pinned_view) == [1, 2]
+
+        t.revert()
+        t.insert([{'a': 3}])
+        for _ in range(2):
+            for tbl in (pinned, pinned_view):
+                with pxt_raises(pxt.ErrorCode.TABLE_NOT_FOUND, match='Version 2 of table'):
+                    tbl.collect()
+            # new handles see the new version, and don't revive the old ones
+            assert rows(pxt.get_table(p('test_reuse:2'))) == [1, 3]
+            assert rows(pxt.get_table(p('test_reuse_view:2'))) == [1, 3]
+        assert rows(pinned_v1) == [1]
+
+    @pytest.mark.db_roots('local', reason='relies on each thread having its own catalog')
+    def test_revert_pinned_version_reuse_other_catalog(self, db_root: DatabaseRoot) -> None:
+        """New handles must resolve to the current version even if the reverted one is still cached."""
+
+        def rows(name: str) -> list[int]:
+            return sorted(r['a'] for r in pxt.get_table(p(name)).collect())
+
+        p = db_root.make_catalog_path
+        t = pxt.create_table(p('test_reuse'), {'a': pxt.Int})
+        pxt.create_view(p('test_reuse_view1'), t)
+        pxt.create_view(p('test_reuse_view2'), t)
+        t.insert([{'a': 1}])
+        t.insert([{'a': 2}])
+        # cache version 2 of the base table and of one view
+        assert rows('test_reuse:2') == [1, 2]
+        assert rows('test_reuse_view1:2') == [1, 2]
+
+        def revert_and_insert() -> None:
+            other_t = pxt.get_table(p('test_reuse'))
+            other_t.revert()
+            other_t.insert([{'a': 3}])
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(revert_and_insert).result()
+
+        assert rows('test_reuse_view2:2') == [1, 3]
+        assert rows('test_reuse:2') == [1, 3]
+        assert rows('test_reuse_view1:2') == [1, 3]
 
     def test_add_column(self, test_tbl: pxt.Table, db_root: DatabaseRoot) -> None:
         t = test_tbl

@@ -23,8 +23,13 @@ class TableVersionHandle:
 
     key: TableVersionKey
 
-    def __init__(self, key: TableVersionKey):
+    # creation timestamp of the pinned version; tells it apart from a later version that reuses its number after a
+    # revert. None if live or unknown (eg, reconstructed from a key).
+    created_at: float | None
+
+    def __init__(self, key: TableVersionKey, *, created_at: float | None = None):
         self.key = key
+        self.created_at = created_at
 
     def __deepcopy__(self, memo: dict[int, object] | None = None) -> TableVersionHandle:
         return self
@@ -59,7 +64,17 @@ class TableVersionHandle:
         Inside a transaction, always defers to the catalog, which returns the version consistent with the
         transaction's view. Outside a transaction, a snapshot version can be served from the catalog's cache without
         starting a transaction; a live version (effective_version is None) is always fetched from the database.
+
+        Raises if the version was reverted, including when a later operation reused its number.
         """
+        tv = self._resolve()
+        if self.created_at is not None and tv.created_at != self.created_at:
+            raise excs.NotFoundError(
+                excs.ErrorCode.TABLE_NOT_FOUND, f'Version {self.effective_version} of table {self.id} does not exist'
+            )
+        return tv
+
+    def _resolve(self) -> TableVersion:
         runtime = get_runtime()
         cat = runtime.catalog
         if runtime.in_xact:
@@ -67,8 +82,7 @@ class TableVersionHandle:
             # not yet valid.
             return cat._get_tbl_version(self.key, validate_initialized=False)
 
-        # TODO: a pinned handle must also raise after another process reverts its version,
-        # or after a later insert reuses the version number
+        # TODO: a pinned handle must also raise after another process reverts its version
         if self.effective_version is not None:
             cached_tv = cat._tbl_versions.get(self.key)
             if cached_tv is not None:
