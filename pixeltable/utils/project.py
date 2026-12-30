@@ -57,7 +57,9 @@ def _gitignore_spec(dir_path: Path) -> PathSpec | None:
     if not os.path.isfile(gitignore):
         return None
     try:
-        lines = gitignore.read_text().splitlines()
+        # git reads .gitignore as UTF-8 and skips a BOM; the locale (cp1252 on Windows) would garble a non-ASCII
+        # pattern so it no longer matches, or fail to decode it
+        lines = gitignore.read_text(encoding='utf-8-sig').splitlines()
     except FileNotFoundError:
         return None  # removed after is_file()
     except OSError as e:
@@ -664,7 +666,7 @@ def _locked_pixeltable(project_dir: Path) -> tuple[str, str] | None:
         return ('version', ', '.join(versions)) if versions else None
     requirements = project_dir / 'requirements.txt'
     if requirements.is_file():
-        for line in requirements.read_text().splitlines():
+        for line in requirements.read_text(encoding='utf-8').splitlines():
             stripped = line.strip()
             if (match := _REQUIREMENT_PIN.match(stripped) or _REQUIREMENT_WHEEL.match(stripped)) is not None:
                 return 'version', match.group(1)
