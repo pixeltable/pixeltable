@@ -3491,6 +3491,26 @@ class TestFastAPI:
         assert resp.status_code == 200, resp.text
         assert t.where(t.id == 1).select(t.text, t.width).collect()[0] == {'text': 'no image', 'width': new_img.width}
 
+        if db_root.id != 'local':
+            # the error from a table proxy has the path on the proxy's server
+            return
+
+        # the error for an invalid stored file doesn't contain the media directory
+        t = pxt.create_table(
+            p('test_serve/on_read_items'),
+            {'id': pxt.Int, 'text': pxt.String | None, 'image': pxt.Image | None},
+            primary_key='id',
+            media_validation='on_read',
+        )
+        t.add_computed_column(summary=pxtf.string.format('{0} {1}', t.text, t.image.width))
+        t.insert([{'id': 1, 'text': 'a', 'image': b'not an image'}], on_error='ignore')
+        router = FastAPIRouter()
+        router.add_update_route(t, path='/text', inputs=['text'], outputs=['id'])
+        resp = make_test_client(router).post('/text', json={'id': 1, 'text': 'b'})
+        assert resp.status_code == 422, resp.text
+        msg = resp.json()['detail']['message']
+        assert msg.startswith(f"Column 'summary': Not a valid image: {t._id.hex}"), msg
+
     def test_add_update_route_errors(self, db_root: DatabaseRoot, tmp_path: pathlib.Path) -> None:
         p = db_root.make_catalog_path
         skip_test_if_not_installed('fastapi')

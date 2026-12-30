@@ -534,12 +534,13 @@ class _ResponseMedia:
 
 
 def _restore_client_names(text: str, uploads: dict[Path, str]) -> str:
-    """Replace the temp path of each upload in text with the client's file name."""
+    """Replace the temp path of each upload in text with the client's file name, and remove the media directory from
+    paths of stored files."""
     text = replace_paths(text, {str(path): client_name for path, client_name in uploads.items()})
     for path, client_name in uploads.items():
         # an error from a table proxy has only the name of the temp file
         text = text.replace(path.name, client_name)
-    return text
+    return text.replace(f'{Env.get().media_dir}{os.sep}', '')
 
 
 def _unlink_uploads(uploads: dict[Path, str]) -> None:
