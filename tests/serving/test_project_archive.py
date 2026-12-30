@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
 import logging
 import os
 import tarfile
@@ -25,6 +27,7 @@ from pixeltable.service.management_protocol import (
 )
 from pixeltable.utils.project import (
     _archive_files,
+    _installed_git_commit,
     check_hosted_pixeltable,
     create_image_context,
     create_project_archive,
@@ -544,6 +547,15 @@ def _write(project: Path, name: str, content: str) -> None:
             wheel.write_bytes(b'')
 
 
+class _DirectUrlDistribution:
+    def __init__(self, direct_url: str | None) -> None:
+        self.direct_url = direct_url
+
+    def read_text(self, filename: str) -> str | None:
+        assert filename == 'direct_url.json'
+        return self.direct_url
+
+
 class TestLockedPixeltable:
     """A hosted image runs the pixeltable of the CLI that deploys it, so a lockfile pinning another is refused."""
 
@@ -586,6 +598,86 @@ class TestLockedPixeltable:
         source = 'source = { git = "https://github.com/pixeltable/pixeltable?rev=8b86426f#8b86426f930cb3dd" }'
         _write(tmp_path, 'uv.lock', f'[[package]]\nname = "pixeltable"\nversion = "0.7.15.dev9+8b86426f"\n{source}\n')
         image_input_files(tmp_path)
+
+    @pytest.mark.parametrize(
+        ('name', 'content'),
+        [
+            ('requirements.txt', 'pixeltable @ git+https://github.com/pixeltable/pixeltable@041500416ddf\n'),
+            (
+                'uv.lock',
+                '[[package]]\nname = "pixeltable"\nversion = "0.7.27"\n'
+                'source = { git = "https://github.com/pixeltable/pixeltable?tag=v0.7.27'
+                '#041500416ddfe1f6107346bf299302ecb1a0265f" }\n',
+            ),
+        ],
+        ids=['requirements', 'uv'],
+    )
+    def test_release_tag_git_pin_matches_installed_commit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, content: str
+    ) -> None:
+        monkeypatch.setattr(pixeltable, '__version__', '0.7.27')
+        direct_url = json.dumps(
+            {
+                'url': 'https://github.com/pixeltable/pixeltable.git',
+                'vcs_info': {
+                    'vcs': 'git',
+                    'commit_id': '041500416ddfe1f6107346bf299302ecb1a0265f',
+                    'requested_revision': 'v0.7.27',
+                },
+            }
+        )
+        monkeypatch.setattr(importlib.metadata, 'distribution', lambda _name: _DirectUrlDistribution(direct_url))
+        _write(tmp_path, name, content)
+        image_input_files(tmp_path)
+        check_hosted_pixeltable(tmp_path)
+
+    def test_release_tag_git_pin_refuses_another_installed_commit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pixeltable, '__version__', '0.7.27')
+        direct_url = json.dumps(
+            {
+                'vcs_info': {
+                    'vcs': 'git',
+                    'commit_id': '041500416ddfe1f6107346bf299302ecb1a0265f',
+                    'requested_revision': 'v0.7.27',
+                }
+            }
+        )
+        monkeypatch.setattr(importlib.metadata, 'distribution', lambda _name: _DirectUrlDistribution(direct_url))
+        _write(tmp_path, 'requirements.txt', 'pixeltable @ git+https://github.com/pixeltable/pixeltable@deadbeef1234\n')
+        with pxt_raises(excs.ErrorCode.INVALID_CONFIGURATION, match='locks pixeltable'):
+            image_input_files(tmp_path)
+
+    @pytest.mark.parametrize(
+        ('direct_url', 'expected'),
+        [
+            (
+                json.dumps(
+                    {
+                        'vcs_info': {
+                            'vcs': 'git',
+                            'commit_id': '041500416ddfe1f6107346bf299302ecb1a0265f',
+                            'requested_revision': 'v0.7.27',
+                        }
+                    }
+                ),
+                '041500416ddfe1f6107346bf299302ecb1a0265f',
+            ),
+            (None, None),
+            ('not json', None),
+            ('[]', None),
+            (json.dumps({'url': 'file:///pixeltable', 'dir_info': {'editable': True}}), None),
+            (json.dumps({'vcs_info': {'vcs': 'hg', 'commit_id': '041500416ddfe1f6107346bf299302ecb1a0265f'}}), None),
+            (json.dumps({'vcs_info': {'vcs': 'git', 'commit_id': 'unknown'}}), None),
+        ],
+        ids=['git', 'no-file', 'invalid-json', 'not-an-object', 'directory', 'other-vcs', 'invalid-commit'],
+    )
+    def test_installed_git_commit(
+        self, monkeypatch: pytest.MonkeyPatch, direct_url: str | None, expected: str | None
+    ) -> None:
+        monkeypatch.setattr(importlib.metadata, 'distribution', lambda _name: _DirectUrlDistribution(direct_url))
+        assert _installed_git_commit() == expected
 
     def test_development_build_without_a_pin_is_refused_for_hosting(self, tmp_path: Path) -> None:
         _write(tmp_path, 'requirements.txt', 'numpy\n')
