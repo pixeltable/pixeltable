@@ -308,12 +308,38 @@ class TestString:
         assert len(t.where(t.s.fullmatch('F')).collect()) == 1
         assert len(t.where(t.s.fullmatch('f', case=False)).collect()) == 1
 
-    def test_pad(self, uses_db: None) -> None:
+    @pytest.mark.parametrize(
+        ('side', 'fillchar', 'expected'),
+        [
+            ('left', ' ', '   ab'),
+            ('right', ' ', 'ab   '),
+            ('both', ' ', '  ab '),
+            ('left', '_', '___ab'),
+            ('right', '_', 'ab___'),
+            ('both', '_', '__ab_'),
+        ],
+    )
+    def test_pad(self, uses_db: None, side: str, fillchar: str, expected: str) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
-        validate_update_status(t.insert({'s': s} for s in self.TEST_STRS), expected_rows=len(self.TEST_STRS))
-        res = t.select(t.s, out=t.s.pad(width=100, side='both')).collect()
-        for row in res:
-            assert row['out'] == row['s'].center(100)
+        t.insert([{'s': 'ab'}, {'s': ''}, {'s': None}, {'s': 'abcdef'}])
+        res = t.select(t.s, out=t.s.pad(width=5, side=side, fillchar=fillchar)).collect()
+        assert {row['s']: row['out'] for row in res} == {
+            'ab': expected,
+            '': fillchar * 5,
+            None: None,
+            'abcdef': 'abcdef',
+        }
+
+    def test_pad_default_side(self, uses_db: None) -> None:
+        t = pxt.create_table('test_tbl', {'s': pxt.String})
+        t.insert([{'s': 'ab'}])
+        assert t.select(out=t.s.pad(width=5)).collect()['out'] == ['   ab']
+
+    def test_pad_invalid_side(self, uses_db: None) -> None:
+        t = pxt.create_table('test_tbl', {'s': pxt.String})
+        t.insert([{'s': 'ab'}])
+        with pxt_raises(pxt.ErrorCode.UNSUPPORTED_OPERATION, match='Invalid side: invalid'):
+            t.select(out=t.s.pad(width=5, side='invalid')).collect()
 
     def test_normalize(self, uses_db: None) -> None:
         t = pxt.create_table('test_tbl', {'s': pxt.String | None})
